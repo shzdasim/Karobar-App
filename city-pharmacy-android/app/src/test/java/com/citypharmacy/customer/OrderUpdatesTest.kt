@@ -321,4 +321,20 @@ class OrderUpdatesTest {
         assertTrue(parsed.isPrescriptionRejected)
         assertEquals("blurry photo", parsed.prescriptionRejectReason)
     }
+
+    @Test
+    fun prescriptionDoctorPatientNamesParseFromStatusDoc() {
+        val parsed = OrderStatusParser.parse("k", mapOf(
+            "status" to "received",
+            "prescription_status" to "pending_review",
+            "prescription_doctor_name" to "Dr. Ahmed Khan",
+            "prescription_patient_name" to "Ali Ahmed",
+        ))
+        assertEquals("Dr. Ahmed Khan", parsed.prescriptionDoctorName)
+        assertEquals("Ali Ahmed", parsed.prescriptionPatientName)
+        // Legacy status docs without the fields parse blank, never crash.
+        val legacy = OrderStatusParser.parse("k", mapOf("status" to "received"))
+        assertEquals("", legacy.prescriptionDoctorName)
+        assertEquals("", legacy.prescriptionPatientName)
+    }
 }

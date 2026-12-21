@@ -116,7 +116,8 @@ class CityPharmacyRepository(
         customer: CustomerDetails,
         fulfilment: Fulfilment,
         lines: List<CartLine>,
-        prescriptionRefs: List<String>,
+        prescriptionDoctorName: String = "",
+        prescriptionPatientName: String = "",
         prescriptionFiles: List<PrescriptionFileMetadata> = emptyList(),
         idempotencyKey: String = UUID.randomUUID().toString(),
         orderNote: String = "",
@@ -183,7 +184,14 @@ class CityPharmacyRepository(
                     "qty" to line.qty,
                 )
             },
-            "prescription_refs" to prescriptionRefs.map { it.trim() }.filter { it.isNotEmpty() },
+            // Doctor + patient names (Malik 2026-12-21) replace the
+            // single prescription-reference field. Typed names never
+            // lift the narcotic hold — pharmacist view + accept does.
+            // prescription_refs stays as an empty legacy key so older
+            // desktop builds parse the payload unchanged.
+            "prescription_doctor_name" to prescriptionDoctorName.trim(),
+            "prescription_patient_name" to prescriptionPatientName.trim(),
+            "prescription_refs" to emptyList<String>(),
             "prescription_files" to prescriptionFiles.map { file ->
                 mapOf(
                     "storage_path" to file.storagePath,

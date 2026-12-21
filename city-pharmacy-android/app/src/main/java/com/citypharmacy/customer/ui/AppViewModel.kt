@@ -103,6 +103,10 @@ data class UiState(
     val orderStatuses: Map<String, OrderStatus> = emptyMap(),
     val selectedOrderKey: String? = null,
     val refillReminders: List<RefillReminder> = emptyList(),
+    /** Saved doctor / patient names for checkout prefill (this phone). */
+    val savedDoctorName: String = "",
+    val savedPatientName: String = "",
+    /** Legacy saved references (pre-2026-12-21); no longer shown. */
     val savedPrescriptionRefs: List<String> = emptyList(),
     val reviewPromptedKeys: Set<String> = emptySet(),
     /** One-line confirmation (reorder, reminder set…), dismissible. */
@@ -247,6 +251,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             refillReminders = RefillReminders.decode(
                 prefs.getString(RefillScheduler.KEY_REMINDERS, null)
             ),
+            savedDoctorName = prefs.getString(KEY_RX_DOCTOR, "") ?: "",
+            savedPatientName = prefs.getString(KEY_RX_PATIENT, "") ?: "",
             savedPrescriptionRefs = LocalCodec.decodeStrings(
                 prefs.getString(KEY_RX_REFS, null)
             ),
@@ -502,6 +508,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             prefs.edit().remove(KEY_LAST_ORDER).remove(KEY_PENDING_ORDER)
                 .remove(KEY_CART).remove(KEY_PLACED_ORDERS)
                 .remove(RefillScheduler.KEY_REMINDERS).remove(KEY_RX_REFS)
+                .remove(KEY_RX_DOCTOR).remove(KEY_RX_PATIENT)
                 .remove(KEY_REVIEW_PROMPTED).remove(KEY_ORDER_STAGES).apply()
             lastStageByOrder.clear()
             _state.update {
@@ -522,6 +529,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     placedOrders = emptyList(),
                     orderStatuses = emptyMap(),
                     refillReminders = emptyList(),
+                    savedDoctorName = "",
+                    savedPatientName = "",
                     savedPrescriptionRefs = emptyList(),
                     reviewPromptedKeys = emptySet(),
                     orderStatus = null,
@@ -1234,6 +1243,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putString(KEY_ADDRESSES, AddressBook.encode(addresses)).apply()
     }
 
+    fun savePrescriptionNames(doctorName: String, patientName: String) {
+        val doctor = doctorName.trim()
+        val patient = patientName.trim()
+        if (doctor.isBlank() || patient.isBlank()) return
+        prefs.edit().putString(KEY_RX_DOCTOR, doctor)
+            .putString(KEY_RX_PATIENT, patient).apply()
+        _state.update {
+            it.copy(savedDoctorName = doctor, savedPatientName = patient)
+        }
+    }
+
     fun savePrescriptionRef(ref: String) {
         val clean = ref.trim()
         if (clean.isBlank()) return
@@ -1699,7 +1719,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun submitOrder(
         customer: CustomerDetails,
         fulfilment: Fulfilment,
-        prescriptionRefs: List<String>,
+        prescriptionDoctorName: String = "",
+        prescriptionPatientName: String = "",
         orderNote: String = "",
         couponCode: String = "",
     ) {
@@ -1733,6 +1754,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(submitError = quote.minimumLabel) }
             return
         }
+        // Doctor + patient names are required whenever a prescription
+        // is relevant (narcotic paid or free-deal line).
+        if (s.requiresPrescription &&
+            (prescriptionDoctorName.isBlank() || prescriptionPatientName.isBlank())
+        ) {
+            _state.update {
+                it.copy(submitError =
+                    "Please enter the doctor name and patient name on the prescription.")
+            }
+            return
+        }
         // Free-deal narcotics go through the same Rx gate as paid ones.
         if (s.requiresPrescription &&
             (s.uploadedPrescriptionFiles.isEmpty() || s.hasUnfinishedPrescriptionUploads)
@@ -1754,8 +1786,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runCatching {
                 repository.submitOrder(
-                    customer, fulfilment, s.cart, prescriptionRefs, prescriptionFiles,
-                    key, orderNote = orderNote, couponCode = cleanCoupon,
+                    customer, fulfilment, s.cart,
+                    prescriptionDoctorName = if (s.requiresPrescription) {
+                        prescriptionDoctorName.trim()
+                    } else {
+                        ""
+                    },
+                    prescriptionPatientName = if (s.requiresPrescription) {
+                        prescriptionPatientName.trim()
+                    } else {
+                        ""
+                    },
+                    prescriptionFiles = prescriptionFiles,
+                    idempotencyKey = key,
+                    orderNote = orderNote, couponCode = cleanCoupon,
                 )
             }.onSuccess { submittedKey ->
                 // Local order history for My Orders / reorder / refill.
@@ -1786,7 +1830,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     .putString(KEY_LAST_ORDER, submittedKey)
                     .putString(KEY_PLACED_ORDERS, OrderHistory.encode(orders))
                     .apply()
-                prescriptionRefs.forEach { savePrescriptionRef(it) }
+                if (s.requiresPrescription) {
+                    savePrescriptionNames(prescriptionDoctorName, prescriptionPatientName)
+                }
                 // Uploaded objects referenced by the order stay for the
                 // pharmacy; local camera captures are cleaned up. If the
                 // cart ended up non-narcotic, its uploads were not sent
@@ -2115,6 +2161,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private const val KEY_ADDRESSES = "saved_addresses_v1"
         private const val KEY_PLACED_ORDERS = "placed_orders_v1"
         private const val KEY_RX_REFS = "prescription_refs_v1"
+        private const val KEY_RX_DOCTOR = "prescription_doctor_name_v1"
+        private const val KEY_RX_PATIENT = "prescription_patient_name_v1"
         private const val KEY_REVIEW_PROMPTED = "review_prompted_v1"
         private const val KEY_ORDER_STAGES = "order_stages_v1"
     }

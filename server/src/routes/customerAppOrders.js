@@ -251,11 +251,13 @@ router.post('/customer-app/orders/:id/prescription-view',
       const loaded = await loadCustomerOr404(req, res);
       if (!loaded) return undefined;
       const refs = svc.parseRefs(loaded.order.prescription_refs);
+      const names = svc.prescriptionNamesFromOrder(loaded.order);
+      const hasNames = svc.hasPrescriptionDetails(loaded.order);
       const ref = String((req.body || {}).ref || refs[0] || '').trim();
-      if (!ref || !refs.includes(ref)) {
+      if ((!ref || !refs.includes(ref)) && !hasNames) {
         return res.status(422).json({
-          message: 'Prescription reference not found on this order.',
-          errors: { ref: ['Prescription reference not found on this order.'] },
+          message: 'No prescription details on this order to view.',
+          errors: { ref: ['No prescription details on this order.'] },
         });
       }
       // Audit BEFORE returning the ref: if the audit write fails, the
@@ -263,23 +265,33 @@ router.post('/customer-app/orders/:id/prescription-view',
       await svc.auditOrder(actorOf(req), loaded.order, 'prescription_viewed',
         `Prescription viewed by ${req.user?.name || req.user?.id} for order ${loaded.order.reference}`,
         null, {
-          reference: loaded.order.reference, ref,
+          reference: loaded.order.reference, ref: ref || null,
+          prescription_doctor_name: names.doctor || null,
+          prescription_patient_name: names.patient || null,
           viewer_user_id: req.user?.id ?? null,
           viewer_name: req.user?.name || null,
         });
+      // Viewing stamps viewed_by/at — pharmacist accept requires the
+      // acceptor to have viewed the prescription details themselves.
+      await pool.query(
+        'UPDATE order_requests SET prescription_viewed_by = ?, prescription_viewed_at = NOW(), updated_at = NOW() WHERE id = ?',
+        [req.user.id, loaded.order.id]);
       return res.json({
         order_id: loaded.order.id,
         reference: loaded.order.reference,
-        ref,
-        // Legacy reference-only evidence: a text reference, no
-        // uploaded file behind it. Marked as such everywhere so it
-        // is never mistaken for a pharmacist-reviewed upload. No
-        // public/guessable URL is ever minted.
-        evidence: 'reference_only',
+        ref: ref || null,
+        prescription_doctor_name: names.doctor || null,
+        prescription_patient_name: names.patient || null,
+        // Typed details / legacy reference evidence: no uploaded file
+        // behind it. Marked as such everywhere so it is never
+        // mistaken for a pharmacist-reviewed upload, and it never
+        // lifts the hold without view + accept. No public/guessable
+        // URL is ever minted.
+        evidence: hasNames ? 'details_only' : 'reference_only',
         prescription_status: svc.prescriptionStatusFor(loaded.order),
         path: null,
         available: false,
-        message: 'Reference-only prescription (no uploaded file); reference recorded and view audited.',
+        message: 'Prescription details viewed and audited. Accept the prescription to lift the narcotic hold.',
       });
     } catch (e) { return next(e); }
   });
@@ -346,10 +358,12 @@ router.get('/customer-app/orders/:id/prescription-files/:index',
     } catch (e) { return next(e); }
   });
 
-// Pharmacist accept: the ONLY way uploaded files release a narcotic
-// hold. The acceptor must have viewed a file themselves (viewed stamp
-// + audit), and every attached file must be downloaded — nobody
-// accepts a prescription they could not see.
+// Pharmacist accept: the ONLY way a narcotic hold is released —
+// uploaded files, typed doctor/patient names, and legacy typed
+// references all need it. The acceptor must have viewed the
+// prescription themselves (viewed stamp + audit), and every attached
+// file must be downloaded — nobody accepts a prescription they could
+// not see.
 router.post('/customer-app/orders/:id/prescription-accept',
   requirePerm('customer_app.orders.manage'),
   async (req, res, next) => {
@@ -358,10 +372,13 @@ router.post('/customer-app/orders/:id/prescription-accept',
       if (!loaded) return undefined;
       const order = loaded.order;
       const files = rxFiles.parsePrescriptionFiles(order.prescription_files);
-      if (!files.length) {
+      const hasEvidence = files.length > 0
+        || svc.hasPrescriptionDetails(order)
+        || svc.parseRefs(order.prescription_refs).length > 0;
+      if (!hasEvidence) {
         return res.status(422).json({
-          message: 'This order has no uploaded prescription files to accept.',
-          errors: { prescription_files: ['No uploaded prescription files.'] },
+          message: 'This order has no prescription to accept. Ask the customer to upload it, or record the doctor and patient names first.',
+          errors: { prescription_files: ['No prescription on this order.'] },
         });
       }
       if (['delivered', 'rejected', 'cancelled', 'invoiced'].includes(order.status)) {
@@ -408,7 +425,10 @@ router.post('/customer-app/orders/:id/prescription-accept',
         + (wasHeld ? ' — narcotic hold lifted' : ''),
         { prescription_status: status, prescription_hold: wasHeld },
         { prescription_status: 'accepted', prescription_hold: false,
-          files: files.length, viewed_by: order.prescription_viewed_by,
+          files: files.length,
+          prescription_doctor_name: order.prescription_doctor_name || null,
+          prescription_patient_name: order.prescription_patient_name || null,
+          viewed_by: order.prescription_viewed_by,
           viewed_at: order.prescription_viewed_at });
       const final = await svc.loadCustomerOrder(pool, order.id);
       await syncOrderStatus(final);
@@ -487,10 +507,12 @@ function sendHoldError(res, order, items) {
   });
 }
 
-// Record a prescription reference against a held (or any open) order:
-// the customer sends the photo / shows the original, the pharmacist
-// records the reference here and the hold lifts. Audited; refs are
-// desk-only references, never public URLs.
+// Record prescription details against a held (or any open) order:
+// doctor name + patient name (Malik 2026-12-21, replacing the single
+// prescription-reference field; a legacy ref may still be sent by old
+// clients and is stored as before). Recording typed details NEVER
+// lifts the narcotic hold — the pharmacist must view the prescription
+// and explicitly accept it. Audited.
 router.post('/customer-app/orders/:id/prescription-refs',
   requirePerm('customer_app.orders.manage'),
   async (req, res, next) => {
@@ -505,12 +527,27 @@ router.post('/customer-app/orders/:id/prescription-refs',
         });
       }
       const body = req.body || {};
+      const doctorName = String(body.prescription_doctor_name
+        ?? body.doctor_name ?? '').trim().slice(0, 255);
+      const patientName = String(body.prescription_patient_name
+        ?? body.patient_name ?? '').trim().slice(0, 255);
       const incoming = (Array.isArray(body.refs) ? body.refs : [body.ref])
         .map((r) => String(r || '').trim().slice(0, 500)).filter(Boolean);
-      if (!incoming.length) {
+      if (Boolean(doctorName) !== Boolean(patientName)) {
         return res.status(422).json({
-          message: 'A prescription reference is required.',
-          errors: { ref: ['A prescription reference is required.'] },
+          message: doctorName
+            ? 'Enter the patient name on the prescription.'
+            : 'Enter the doctor name on the prescription.',
+          errors: {
+            [doctorName ? 'prescription_patient_name'
+              : 'prescription_doctor_name']: ['Both doctor and patient names are required.'],
+          },
+        });
+      }
+      if (!doctorName && !incoming.length) {
+        return res.status(422).json({
+          message: 'Enter the doctor name and patient name on the prescription.',
+          errors: { prescription_doctor_name: ['Doctor and patient names are required.'] },
         });
       }
       const wasHeld = svc.prescriptionHoldFor(order, loaded.items);
@@ -523,35 +560,41 @@ router.post('/customer-app/orders/:id/prescription-refs',
         });
       }
       const hasFiles = rxFiles.parsePrescriptionFiles(order.prescription_files).length > 0;
-      const flags = svc.parseFlags(order.desk_flags)
-        .filter((f) => f !== 'narcotic_prescription_hold');
+      const flags = svc.parseFlags(order.desk_flags);
       const hasNarcotic = loaded.items.some((i) => svc.isNarcotic(i));
       if (hasNarcotic && !flags.includes('narcotic_prescription_attached')) {
         flags.push('narcotic_prescription_attached');
       }
-      // Reference-only legacy path, marked. With uploaded files
-      // present a text reference is recorded as evidence but does
-      // NOT lift the hold — only pharmacist accept does.
       if (!hasFiles && !flags.includes('prescription_reference_only')) {
         flags.push('prescription_reference_only');
       }
+      // The hold flag is NOT removed here: typed details never lift
+      // it. Serializer recomputes the live hold from review state.
+      const nextDoctor = doctorName || order.prescription_doctor_name || null;
+      const nextPatient = patientName || order.prescription_patient_name || null;
       await pool.query(
         `UPDATE order_requests SET prescription_refs = ?, desk_flags = ?,
+           prescription_doctor_name = ?, prescription_patient_name = ?,
            prescription_status = ?, updated_at = NOW() WHERE id = ?`,
         [JSON.stringify(refs), JSON.stringify(flags),
-          hasFiles ? svc.prescriptionStatusFor(order) : 'reference_only',
+          nextDoctor, nextPatient,
+          hasFiles || svc.prescriptionStatusFor(order) === 'accepted'
+            ? svc.prescriptionStatusFor(order) : 'reference_only',
           order.id]);
       const afterRefs = await svc.loadCustomerOrder(pool, order.id);
       const stillHeld = svc.prescriptionHoldFor(afterRefs.order, afterRefs.items);
       await svc.auditOrder(actorOf(req), order, 'prescription_recorded',
-        `Prescription reference recorded for ${order.reference} by ${req.user?.name || req.user?.id}`
-        + (hasFiles
-          ? ' (uploaded files present — hold lifts only on pharmacist accept)'
-          : ' (reference-only)')
-        + (wasHeld && !stillHeld ? ' — narcotic hold lifted' : ''),
-        { prescription_refs: svc.parseRefs(order.prescription_refs), prescription_hold: wasHeld },
-        { prescription_refs: refs, prescription_hold: stillHeld,
-          evidence: hasFiles ? 'files' : 'reference_only' });
+        `Prescription details recorded for ${order.reference} by ${req.user?.name || req.user?.id}`
+        + ' (typed details — hold lifts only on pharmacist view + accept)',
+        { prescription_refs: svc.parseRefs(order.prescription_refs),
+          prescription_doctor_name: order.prescription_doctor_name || null,
+          prescription_patient_name: order.prescription_patient_name || null,
+          prescription_hold: wasHeld },
+        { prescription_refs: refs,
+          prescription_doctor_name: nextDoctor,
+          prescription_patient_name: nextPatient,
+          prescription_hold: stillHeld,
+          evidence: hasFiles ? 'files' : (nextDoctor ? 'details_only' : 'reference_only') });
       const final = await svc.loadCustomerOrder(pool, order.id);
       // Relay status writeback (best-effort; never fails the desk action).
       await syncOrderStatus(final);
@@ -1018,7 +1061,10 @@ router.post('/customer-app/orders/:id/invoice-prefill',
         payable_subtotal: totals.payable_subtotal,
         confirmed_total: totals.confirmed_total,
         remarks: `Order ${order.reference} (customer app, ${order.fulfilment})`.slice(0, 255),
-        patient_name: (order.customer_name || '').slice(0, 255) || null,
+        doctor_name: (order.prescription_doctor_name || '').slice(0, 255) || null,
+        patient_name: (order.prescription_patient_name
+          || order.customer_name || '').slice(0, 255) || null,
+        prescription_no: svc.parseRefs(order.prescription_refs)[0] || null,
         patient_address: (order.customer_address || '').slice(0, 500) || null,
         items: allocated.invoiceItems,
       });
@@ -1091,11 +1137,15 @@ router.post('/customer-app/orders/:id/convert-to-invoice',
         total_receive: paymentReceived ? totals.confirmed_total : 0,
         payment_method: 'cash',
         remarks: `Order ${order.reference} (customer app, ${order.fulfilment})`.slice(0, 255),
-        patient_name: (order.customer_name || '').slice(0, 255) || null,
+        patient_name: (body.patient_name || order.prescription_patient_name
+          || order.customer_name || '').slice(0, 255) || null,
         patient_address: (order.customer_address || '').slice(0, 500) || null,
-        doctor_name: body.doctor_name ? String(body.doctor_name).slice(0, 255) : null,
+        doctor_name: (body.doctor_name || order.prescription_doctor_name)
+          ? String(body.doctor_name || order.prescription_doctor_name).slice(0, 255)
+          : null,
         prescription_no: body.prescription_no
-          ? String(body.prescription_no).slice(0, 255) : null,
+          ? String(body.prescription_no).slice(0, 255)
+          : (svc.parseRefs(order.prescription_refs)[0] || null),
         delivery_fee: totals.delivery_fee,
         // Deal + coupon discount as the invoice bill discount; free
         // lines are 0-price items. Invoice total then equals the

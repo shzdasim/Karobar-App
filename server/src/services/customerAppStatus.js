@@ -7,7 +7,8 @@
 // Rules of the road:
 // - Customer-safe whitelist only: status, totals the customer agreed,
 //   line states. No stock counts, costs, supplier/batch data, desk
-//   flags or prescription refs ever leave the shop PC here.
+//   flags or prescription refs ever leave the shop PC here (the
+//   customer's own doctor/patient names echo back to them).
 // - Best-effort, always: a relay failure must NEVER fail the desk
 //   action that triggered it (accept/pack/convert on a busy counter
 //   cannot wait on Firebase). syncOrderStatus catches everything,
@@ -111,6 +112,11 @@ function buildStatusDoc(serialized, orderRow = {}) {
     // (pending_review/accepted/rejected/reference_only/none) — never
     // file paths or refs.
     prescription_status: s.prescription_status || 'none',
+    // The customer's own typed prescription names, echoed back so the
+    // tracking screen shows whose prescription the pharmacy is
+    // reviewing. Never refs/file paths.
+    prescription_doctor_name: s.prescription_doctor_name || null,
+    prescription_patient_name: s.prescription_patient_name || null,
     prescription_reject_reason: s.prescription_reject_reason || null,
     prescription_reviewed_at: isoInstant(s.prescription_reviewed_at),
     lines: (s.lines || []).map((l) => ({

@@ -961,16 +961,15 @@ fun FavouritesScreen(viewModel: AppViewModel) {
  * PRESCRIPTION tab, Phase 4: 3 steps Upload -> Notification ->
  * Delivery, Gallery/Camera/PDF tiles reusing the exact checkout
  * upload flow (attachments carry into checkout), the clear-image
- * guide, saved prescription references (local), and Talk to
+ * guide, saved doctor / patient names (local), and Talk to
  * Pharmacist. Policy unchanged: only controlled (narcotic)
  * medicines need a prescription, and none are supplied without one;
  * the order itself is placed at checkout with the medicine in cart.
  */
 @Composable
 fun PrescriptionTabScreen(state: UiState, viewModel: AppViewModel) {
-    var refText by remember {
-        mutableStateOf(state.savedPrescriptionRefs.firstOrNull() ?: "")
-    }
+    var doctorText by remember { mutableStateOf(state.savedDoctorName) }
+    var patientText by remember { mutableStateOf(state.savedPatientName) }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
             .padding(CityDimens.screenPadding),
@@ -1081,47 +1080,38 @@ fun PrescriptionTabScreen(state: UiState, viewModel: AppViewModel) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    "Prescription reference",
+                    "Doctor & patient names",
                     style = MaterialTheme.typography.titleMedium,
                     color = CityGreen,
                     fontWeight = FontWeight.ExtraBold,
                 )
                 Text(
-                    "Save it on this phone so checkout fills it for you " +
-                        "(e.g. doctor name + date, or prescription no.).",
+                    "Save them on this phone so checkout fills them for you. " +
+                        "They are required when your order needs a prescription.",
                     color = CityInactive,
                     style = MaterialTheme.typography.bodySmall,
                 )
                 OutlinedTextField(
-                    refText, { refText = it },
-                    label = { Text("Prescription reference") },
+                    doctorText, { doctorText = it },
+                    label = { Text("Doctor name") },
+                    modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(CityDimens.fieldRadius),
+                )
+                OutlinedTextField(
+                    patientText, { patientText = it },
+                    label = { Text("Patient name") },
                     modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(),
                     singleLine = true,
                     shape = RoundedCornerShape(CityDimens.fieldRadius),
                 )
                 SecondaryButton(
-                    "Save reference",
-                    enabled = refText.isNotBlank(),
-                    onClick = { viewModel.savePrescriptionRef(refText) },
+                    "Save names",
+                    enabled = doctorText.isNotBlank() && patientText.isNotBlank(),
+                    onClick = {
+                        viewModel.savePrescriptionNames(doctorText, patientText)
+                    },
                 )
-                state.savedPrescriptionRefs.forEach { ref ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Filled.Description, null, tint = CityGreen,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            ref,
-                            modifier = Modifier.weight(1f)
-                                .clickable { refText = ref },
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        TextButton(onClick = { viewModel.deletePrescriptionRef(ref) }) {
-                            Text("Remove")
-                        }
-                    }
-                }
             }
         }
 

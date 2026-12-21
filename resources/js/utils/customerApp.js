@@ -246,7 +246,7 @@ export const FLAG_LABELS = {
   narcotic_prescription_attached: "Narcotic — prescription attached",
   prescription_pending_review: "Prescription awaiting review",
   prescription_rejected: "Prescription rejected",
-  prescription_reference_only: "Prescription reference only (no file)",
+  prescription_reference_only: "Prescription details only (no file)",
   confirm_call_required: "Confirm call required",
   possible_duplicate: "Possible duplicate",
   refused_cod_history: "Refused COD before",

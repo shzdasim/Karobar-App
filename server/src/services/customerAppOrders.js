@@ -20,9 +20,12 @@
 //                orderable, no prescription gate, no pickup-only rule.
 // A narcotic line ordered WITHOUT a prescription is not rejected and
 // never dispensed: the order imports HELD (prescription_hold) and the
-// desk cannot accept/pack/convert/dispatch it until a prescription is
-// recorded (routes/customerAppOrders.js guards every one of those
-// paths, convert included).
+// desk cannot accept/pack/convert/dispatch it until a pharmacist has
+// VIEWED and explicitly ACCEPTED the prescription (Malik 2026-12-21:
+// doctor name + patient name replace the single prescription-reference
+// field; typed names or a legacy typed reference NEVER lift the hold
+// by themselves). routes/customerAppOrders.js guards every one of
+// those paths, convert included.
 'use strict';
 
 const crypto = require('crypto');
@@ -88,6 +91,29 @@ function pinCoord(v) {
   return Number.isFinite(n) ? Math.round(n * 1e7) / 1e7 : String(v);
 }
 
+// Doctor / patient names on the prescription (Malik 2026-12-21: two
+// fields instead of one prescription-reference field). Accepts the
+// flat payload keys the Android app sends, plus a nested
+// prescription { doctor_name, patient_name } shape. Trimmed, capped
+// at the column width; '' when absent (legacy payloads).
+function prescriptionName(p, which) {
+  const flat = which === 'doctor'
+    ? p?.prescription_doctor_name : p?.prescription_patient_name;
+  const nested = which === 'doctor'
+    ? p?.prescription?.doctor_name : p?.prescription?.patient_name;
+  return String(flat ?? nested ?? '').trim().slice(0, 255);
+}
+function prescriptionNamesFromOrder(order) {
+  return {
+    doctor: String(order?.prescription_doctor_name || '').trim(),
+    patient: String(order?.prescription_patient_name || '').trim(),
+  };
+}
+function hasPrescriptionDetails(order) {
+  const n = prescriptionNamesFromOrder(order);
+  return Boolean(n.doctor && n.patient);
+}
+
 function customerOrderPayloadHash(p) {
   const canonical = {
     v: Number(p.v) || 1,
@@ -113,6 +139,8 @@ function customerOrderPayloadHash(p) {
       || String(a.sell_kind).localeCompare(String(b.sell_kind))),
     prescription_refs: (Array.isArray(p.prescription_refs) ? p.prescription_refs : [])
       .map(String).sort(),
+    prescription_doctor_name: prescriptionName(p, 'doctor'),
+    prescription_patient_name: prescriptionName(p, 'patient'),
     prescription_files: (Array.isArray(p.prescription_files) ? p.prescription_files : [])
       .map((f) => ({
         storage_path: String(f?.storage_path || ''),
@@ -306,9 +334,18 @@ async function importCustomerOrder(db, payload, actor = {}) {
   // path/type/size violation (customerAppPrescriptions.js).
   const prescriptionFiles = rxFiles.validatePrescriptionFiles(
     p.prescription_files, { uid: actor.relayUid || p.uid || null });
+  const prescriptionDoctorName = prescriptionName(p, 'doctor');
+  const prescriptionPatientName = prescriptionName(p, 'patient');
+  // Both names are required by the Android checkout and the desk
+  // record form. Import itself never rejects for missing/partial
+  // names: a queued order must land HELD on the desk (where staff
+  // complete the details), never stranded in the relay.
+  const hasPrescriptionNames = Boolean(
+    prescriptionDoctorName && prescriptionPatientName);
   const prescriptionStatus = prescriptionFiles.length
     ? 'pending_review'
-    : (prescriptionRefs.length ? 'reference_only' : 'none');
+    : (prescriptionRefs.length || hasPrescriptionNames
+      ? 'reference_only' : 'none');
   const rawLines = Array.isArray(p.lines) ? p.lines : null;
   if (rawLines === null) {
     throw reject('lines_invalid', 'lines must be an array.', 'lines');
@@ -504,13 +541,11 @@ async function importCustomerOrder(db, payload, actor = {}) {
   // prescription_hold + the flag, and accept/pack/convert/dispatch are
   // all guarded until a prescription is recorded. Non-narcotic Rx and
   // controlled lines have no gate and no pickup-only rule at all.
-  // Uploaded files do NOT lift the hold by themselves: a pharmacist
-  // must view + explicitly accept them at the desk (audited). The
-  // legacy reference-only path (text ref, no file) still lifts it,
-  // marked prescription_reference_only so nobody mistakes it for a
-  // reviewed upload.
-  const prescriptionHold = hasNarcotic
-    && (prescriptionFiles.length > 0 || prescriptionRefs.length === 0);
+  // NOTHING the customer types lifts the hold — not the doctor /
+  // patient names, not a legacy typed reference, not the uploaded
+  // files themselves. Only a pharmacist viewing and explicitly
+  // accepting the prescription at the desk (audited) lifts it.
+  const prescriptionHold = hasNarcotic;
   // Prescription-photo-only orders have no priced lines yet: the
   // pharmacist builds the order at the desk, so min-order does not apply.
   const prescriptionOnly = lines.length === 0;
@@ -541,11 +576,13 @@ async function importCustomerOrder(db, payload, actor = {}) {
   if (Number(prior.n) === 0) flags.push('first_order');
   if (Number(prior.refused) > 0) flags.push('refused_cod_history');
   if (prescriptionHold) flags.push('narcotic_prescription_hold');
-  if (hasNarcotic && (prescriptionRefs.length || prescriptionFiles.length)) {
+  if (hasNarcotic && (prescriptionRefs.length || prescriptionFiles.length
+    || hasPrescriptionNames)) {
     flags.push('narcotic_prescription_attached');
   }
   if (prescriptionFiles.length) flags.push('prescription_pending_review');
-  if (prescriptionRefs.length && !prescriptionFiles.length) {
+  if ((prescriptionRefs.length || hasPrescriptionNames)
+    && !prescriptionFiles.length) {
     flags.push('prescription_reference_only');
   }
   if (prescriptionOnly) flags.push('rx');
@@ -593,16 +630,19 @@ async function importCustomerOrder(db, payload, actor = {}) {
          (reference, channel, booker_user_id, customer_id, status, delivery_note,
           estimated_total, confirmed_total, delivery_fee, idempotency_key, payload_hash,
           customer_name, customer_phone, customer_address, customer_area,
-          fulfilment, payment_method, prescription_refs, source_catalogue_version,
+          fulfilment, payment_method, prescription_refs,
+          prescription_doctor_name, prescription_patient_name,
+          source_catalogue_version,
           duplicate_flag, desk_flags, relay_uid, prescription_files,
           prescription_status, deal_discount, applied_deals_json,
           coupon_id, coupon_code, coupon_discount,
           customer_address_label, address_lat, address_lng, received_at)
        VALUES (?, 'customer_app', NULL, NULL, 'received', ?, ?, ?, ?, ?, ?,
-               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [reference, note, subtotal, confirmedTotal, deliveryFee, idemKey, payloadHash,
         name, phone, address, area, fulfilment, paymentMethod,
         JSON.stringify(prescriptionRefs),
+        prescriptionDoctorName || null, prescriptionPatientName || null,
         p.catalogue_version_seen ? String(p.catalogue_version_seen).slice(0, 64) : null,
         duplicateFlag, JSON.stringify(flags),
         actor.relayUid ? String(actor.relayUid).slice(0, 128) : null,
@@ -683,6 +723,8 @@ async function importCustomerOrder(db, payload, actor = {}) {
       free_lines: freeLines.length,
       delivery_fee: deliveryFee, confirmed_total: confirmedTotal,
       lines: lines.length, prescription_refs: prescriptionRefs.length,
+      prescription_doctor_name: prescriptionDoctorName || null,
+      prescription_patient_name: prescriptionPatientName || null,
       prescription_files: prescriptionFiles.length,
       prescription_status: prescriptionStatus,
       has_narcotic: hasNarcotic, prescription_hold: prescriptionHold,
@@ -923,16 +965,21 @@ function parseAppliedDeals(value) {
 // pending_review; refs only = reference_only (legacy text path).
 function prescriptionStatusFor(order) {
   const stored = String(order?.prescription_status || '').trim();
+  // A pharmacist accept is final whatever evidence backed it (files,
+  // doctor/patient names, or a legacy typed reference).
+  if (stored === 'accepted') return 'accepted';
   const files = rxFiles.parsePrescriptionFiles(order?.prescription_files);
   if (files.length) {
-    return ['pending_review', 'accepted', 'rejected'].includes(stored)
+    return ['pending_review', 'rejected'].includes(stored)
       ? stored : 'pending_review';
   }
-  if (parseRefs(order?.prescription_refs).length > 0) return 'reference_only';
+  if (parseRefs(order?.prescription_refs).length > 0
+    || hasPrescriptionDetails(order)) return 'reference_only';
   return 'none';
 }
 function prescriptionEvidenceFor(order) {
   if (rxFiles.parsePrescriptionFiles(order?.prescription_files).length) return 'files';
+  if (hasPrescriptionDetails(order)) return 'details_only';
   if (parseRefs(order?.prescription_refs).length > 0) return 'reference_only';
   return 'none';
 }
@@ -941,16 +988,10 @@ function prescriptionHoldFor(order, items) {
   const dispensingNarcotic = (items || []).some((it) => lineEffectiveQty(it) > 0
     && it.line_state !== 'unavailable' && isNarcotic(it));
   if (!dispensingNarcotic) return false;
-  // Uploaded files: only a pharmacist's explicit accept (after
-  // viewing, audited) releases the hold. A text reference recorded
-  // alongside uploaded files does NOT bypass review.
-  if (prescriptionEvidenceFor(order) === 'files') {
-    return prescriptionStatusFor(order) !== 'accepted';
-  }
-  // Legacy reference-only path: a recorded reference releases the
-  // hold (marked reference_only in the serialization).
-  if (prescriptionEvidenceFor(order) === 'reference_only') return false;
-  return true;
+  // Typed doctor/patient names and legacy typed references NEVER lift
+  // the hold (Malik 2026-12-21). Only a pharmacist's explicit accept
+  // after viewing the prescription (audited) does.
+  return prescriptionStatusFor(order) !== 'accepted';
 }
 
 function prescriptionHoldReasonFor(order, items) {
@@ -962,6 +1003,12 @@ function prescriptionHoldReasonFor(order, items) {
       + (order?.prescription_reject_reason
         ? ` (${order.prescription_reject_reason})` : '')
       + '. Never dispense without an accepted prescription.';
+  }
+  if (status === 'reference_only') {
+    return 'Narcotic medicine held: doctor / patient details recorded, '
+      + 'but the pharmacist must view the prescription and accept it '
+      + 'before accepting, packing or invoicing — typed details alone '
+      + 'never lift this hold.';
   }
   if (status === 'pending_review') {
     return 'Narcotic medicine held: prescription uploaded and awaiting '
@@ -1032,7 +1079,9 @@ function serializeCustomerOrder(order, items, invoice) {
   if (prescriptionHold) flags.push('narcotic_prescription_hold');
   if (prescriptionStatus === 'pending_review') flags.push('prescription_pending_review');
   if (prescriptionStatus === 'rejected') flags.push('prescription_rejected');
-  if (prescriptionEvidence === 'reference_only') flags.push('prescription_reference_only');
+  if (['reference_only', 'details_only'].includes(prescriptionEvidence)) {
+    flags.push('prescription_reference_only');
+  }
   // Invoice truth (2026-12-19): once invoiced, invoice_total (after
   // the invoice discount_amount, plus its delivery_fee) is what the
   // customer pays — `total` below is that, not the pre-invoice
@@ -1082,6 +1131,8 @@ function serializeCustomerOrder(order, items, invoice) {
     payment_method: order.payment_method || null,
     note: order.delivery_note || null,
     prescription_refs: parseRefs(order.prescription_refs),
+    prescription_doctor_name: order.prescription_doctor_name || null,
+    prescription_patient_name: order.prescription_patient_name || null,
     // Uploaded files, desk-safe: index-addressed metadata only, no
     // storage/local paths. Bytes come from the audited endpoint
     // GET /customer-app/orders/:id/prescription-files/:index.
@@ -1207,6 +1258,9 @@ module.exports = {
   prescriptionHoldFor,
   prescriptionStatusFor,
   prescriptionEvidenceFor,
+  prescriptionName,
+  prescriptionNamesFromOrder,
+  hasPrescriptionDetails,
   prescriptionHoldReasonFor,
   normalizePhone,
   customerOrderPayloadHash,

@@ -193,6 +193,8 @@ object OrderStatusParser {
         invoiceItems = parseInvoiceItems(map["invoice_items"]),
         customerReceivedAt = instantString(map["customer_received_at"]) ?: "",
         prescriptionStatus = cleanString(map["prescription_status"]) ?: "",
+        prescriptionDoctorName = cleanString(map["prescription_doctor_name"]) ?: "",
+        prescriptionPatientName = cleanString(map["prescription_patient_name"]) ?: "",
         prescriptionRejectReason = cleanString(map["prescription_reject_reason"]) ?: "",
         prescriptionReviewedAt = instantString(map["prescription_reviewed_at"]) ?: "",
     )

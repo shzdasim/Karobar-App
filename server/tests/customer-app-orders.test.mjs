@@ -264,16 +264,46 @@ test('non-narcotic Rx (schedule_g and schedule_h) orders freely: delivery, no ph
   assert.deepEqual(withPhoto.json.prescription_refs, ['rx/test/abc.jpg']);
 });
 
-test('narcotic with prescription accepts, no hold', async () => {
+test('narcotic with doctor/patient names imports HELD until pharmacist view + accept', async () => {
   const r = await importOrder(orderPayload({
     lines: [{ product_id: P.narcotic, sell_kind: 'unit', qty: 1, price_seen: 500 }],
-    prescription_refs: ['rx/test/narcotic.jpg'],
+    prescription_doctor_name: 'Dr. Ahmed Khan',
+    prescription_patient_name: 'Ali Ahmed',
   }));
   assert.equal(r.status, 201, r.text);
-  assert.equal(r.json.prescription_hold, false);
+  assert.equal(r.json.prescription_doctor_name, 'Dr. Ahmed Khan');
+  assert.equal(r.json.prescription_patient_name, 'Ali Ahmed');
+  assert.equal(r.json.prescription_evidence, 'details_only');
+  // Typed names NEVER lift the hold by themselves (Malik 2026-12-21).
+  assert.equal(r.json.prescription_hold, true);
   assert.equal(r.json.lines[0].narcotic, true);
   assert.equal(r.json.lines[0].requires_prescription, true);
   assert.ok(r.json.flags.includes('narcotic_prescription_attached'));
+  // Accept without viewing first is refused; view + accept lifts.
+  const blindAccept = await api(adminToken,
+    `/api/customer-app/orders/${r.json.id}/prescription-accept`,
+    { method: 'POST', body: {} });
+  assert.equal(blindAccept.status, 422, blindAccept.text);
+  assert.equal(blindAccept.json.code, 'prescription_not_viewed');
+  const view = await api(adminToken,
+    `/api/customer-app/orders/${r.json.id}/prescription-view`,
+    { method: 'POST', body: {} });
+  assert.equal(view.status, 200, view.text);
+  assert.equal(view.json.prescription_doctor_name, 'Dr. Ahmed Khan');
+  assert.equal(view.json.prescription_patient_name, 'Ali Ahmed');
+  const rxAccept = await api(adminToken,
+    `/api/customer-app/orders/${r.json.id}/prescription-accept`,
+    { method: 'POST', body: {} });
+  assert.equal(rxAccept.status, 200, rxAccept.text);
+  assert.equal(rxAccept.json.prescription_hold, false);
+  assert.equal(rxAccept.json.prescription_status, 'accepted');
+  // Invoice prefill carries doctor + patient.
+  const prefill = await api(adminToken,
+    `/api/customer-app/orders/${r.json.id}/invoice-prefill`,
+    { method: 'POST', body: {} });
+  assert.equal(prefill.status, 200, prefill.text);
+  assert.equal(prefill.json.doctor_name, 'Dr. Ahmed Khan');
+  assert.equal(prefill.json.patient_name, 'Ali Ahmed');
 });
 
 test('narcotic without prescription imports HELD: never accepted/packed/converted until recorded', async () => {
@@ -311,17 +341,35 @@ test('narcotic without prescription imports HELD: never accepted/packed/converte
   assert.equal(Number(dbq(`SELECT quantity FROM products WHERE id=${P.narcotic};`)),
     qtyBefore, 'held order moved no stock');
 
-  // Empty ref rejected; recording a real one lifts the hold (audited).
+  // Empty / half-filled details rejected; recording doctor + patient
+  // names does NOT lift the hold — view + accept does (audited).
   const empty = await api(adminToken, `/api/customer-app/orders/${id}/prescription-refs`,
     { method: 'POST', body: { ref: '  ' } });
   assert.equal(empty.status, 422);
+  const half = await api(adminToken, `/api/customer-app/orders/${id}/prescription-refs`,
+    { method: 'POST', body: { prescription_doctor_name: 'Dr. Ahmed Khan' } });
+  assert.equal(half.status, 422);
   const recorded = await api(adminToken, `/api/customer-app/orders/${id}/prescription-refs`,
-    { method: 'POST', body: { ref: 'rx/test/recorded-at-desk.jpg' } });
+    { method: 'POST', body: {
+      prescription_doctor_name: 'Dr. Ahmed Khan',
+      prescription_patient_name: 'Ali Ahmed',
+    } });
   assert.equal(recorded.status, 200, recorded.text);
-  assert.equal(recorded.json.prescription_hold, false);
-  assert.deepEqual(recorded.json.prescription_refs, ['rx/test/recorded-at-desk.jpg']);
-  assert.ok(!recorded.json.flags.includes('narcotic_prescription_hold'));
+  assert.equal(recorded.json.prescription_doctor_name, 'Dr. Ahmed Khan');
+  assert.equal(recorded.json.prescription_patient_name, 'Ali Ahmed');
+  assert.equal(recorded.json.prescription_hold, true,
+    'typed names alone never lift the hold');
+  assert.ok(recorded.json.flags.includes('narcotic_prescription_hold'));
   assert.ok(recorded.json.flags.includes('narcotic_prescription_attached'));
+  const view = await api(adminToken,
+    `/api/customer-app/orders/${id}/prescription-view`,
+    { method: 'POST', body: {} });
+  assert.equal(view.status, 200, view.text);
+  const rxAccept = await api(adminToken,
+    `/api/customer-app/orders/${id}/prescription-accept`,
+    { method: 'POST', body: {} });
+  assert.equal(rxAccept.status, 200, rxAccept.text);
+  assert.equal(rxAccept.json.prescription_hold, false);
   const audit = dbq(`SELECT COUNT(*) FROM document_histories
     WHERE entity_type='customer_app_order' AND entity_id=${id}
       AND action='prescription_recorded';`);

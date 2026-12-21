@@ -549,6 +549,43 @@ fun ReceivedConfirmation(
 }
 
 
+/** Doctor / patient names on the order, once the desk syncs them. */
+@Composable
+fun PrescriptionDetailsCard(status: OrderStatus) {
+    if (status.prescriptionDoctorName.isBlank()
+        && status.prescriptionPatientName.isBlank()) return
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Prescription",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.ExtraBold,
+                color = CityGreen)
+            if (status.prescriptionDoctorName.isNotBlank()) {
+                Text("Doctor: ${status.prescriptionDoctorName}",
+                    style = MaterialTheme.typography.bodyMedium)
+            }
+            if (status.prescriptionPatientName.isNotBlank()) {
+                Text("Patient: ${status.prescriptionPatientName}",
+                    style = MaterialTheme.typography.bodyMedium)
+            }
+            when (status.prescriptionStatus.lowercase()) {
+                "pending_review", "reference_only" -> Text(
+                    "Awaiting pharmacist review.",
+                    color = CityGold, fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.bodySmall)
+                "accepted" -> Text(
+                    "Accepted by the pharmacist.",
+                    color = CityGreen, fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
 /** Prescription rejected: reason + upload genuine/new for same order. */
 @Composable
 fun PrescriptionRejectedCard(state: UiState, viewModel: AppViewModel, status: OrderStatus) {
@@ -1516,6 +1553,7 @@ private fun OrderHistoryCard(
                     marking = status.idempotencyKey in state.receivedMarkingKeys,
                     onMarkReceived = { viewModel.markOrderReceived(status) },
                 )
+                PrescriptionDetailsCard(status)
                 PrescriptionRejectedCard(state, viewModel, status)
             }
             if (reminder != null) {

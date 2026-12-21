@@ -1301,8 +1301,9 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
     var latitude by remember { mutableStateOf(defaultAddress?.latitude) }
     var longitude by remember { mutableStateOf(defaultAddress?.longitude) }
     var selectedAddressId by remember { mutableStateOf(defaultAddress?.id) }
-    var prescriptionRef by remember {
-        mutableStateOf(state.savedPrescriptionRefs.firstOrNull() ?: "")
+    var doctorName by remember { mutableStateOf(state.savedDoctorName) }
+    var patientName by remember {
+        mutableStateOf(state.savedPatientName.ifBlank { state.account?.name ?: "" })
     }
     var orderNote by remember { mutableStateOf("") }
     var couponCode by remember { mutableStateOf("") }
@@ -1343,8 +1344,10 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
             !quote.meetsMinimum -> quote.minimumLabel
             cleanCoupon == null ->
                 "That coupon code has characters we cannot send. Please check it."
-            state.requiresPrescription && prescriptionRef.isBlank() ->
-                "A prescription reference is required for the controlled medicine in your order."
+            state.requiresPrescription && doctorName.isBlank() ->
+                "Please enter the doctor name on the prescription."
+            state.requiresPrescription && patientName.isBlank() ->
+                "Please enter the patient name on the prescription."
             state.requiresPrescription && state.uploadedPrescriptionFiles.isEmpty() ->
                 "Please attach a photo or PDF of your prescription for the controlled medicine in your order."
             state.requiresPrescription && state.hasUnfinishedPrescriptionUploads ->
@@ -1367,8 +1370,8 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
                     longitude = if (fulfilment == Fulfilment.DELIVERY) longitude else null,
                 ),
                 fulfilment = fulfilment,
-                prescriptionRefs = prescriptionRef
-                    .split('\n', ',').map { it.trim() }.filter { it.isNotEmpty() },
+                prescriptionDoctorName = doctorName,
+                prescriptionPatientName = patientName,
                 orderNote = orderNote,
                 couponCode = cleanCoupon ?: "",
             )
@@ -1644,36 +1647,30 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
                             } +
                             ". It can only be supplied against a valid prescription. " +
                             "Attach a clear photo or PDF of the prescription, write " +
-                            "the prescription reference, and keep the original " +
-                            "prescription ready — the pharmacy will verify it before supplying.",
+                            "the doctor name and patient name, and keep the original " +
+                            "prescription ready — the pharmacist will view and verify " +
+                            "it before supplying.",
                         fontSize = 13.sp,
                     )
-                    if (state.savedPrescriptionRefs.isNotEmpty()) {
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            "Saved prescription references",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp,
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            state.savedPrescriptionRefs.forEach { ref ->
-                                FilterChip(
-                                    selected = prescriptionRef == ref,
-                                    onClick = { prescriptionRef = ref },
-                                    label = { Text(ref) },
-                                )
-                            }
-                        }
-                    }
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
-                        prescriptionRef, { prescriptionRef = it },
-                        label = { Text("Prescription reference *") },
-                        placeholder = { Text("e.g. Dr. name + date, or prescription no.") },
-                        modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(), singleLine = true, shape = RoundedCornerShape(CityDimens.fieldRadius),
+                        doctorName, { doctorName = it },
+                        label = { Text("Doctor name *") },
+                        placeholder = { Text("e.g. Dr. Ahmed Khan") },
+                        modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(CityDimens.fieldRadius),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        keyboardActions = nextFieldActions(),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        patientName, { patientName = it },
+                        label = { Text("Patient name *") },
+                        placeholder = { Text("Name written on the prescription") },
+                        modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(CityDimens.fieldRadius),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = doneFieldActions { placeOrder() },
                     )
@@ -2081,6 +2078,7 @@ private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
                     marking = status.idempotencyKey in state.receivedMarkingKeys,
                     onMarkReceived = { viewModel.markOrderReceived(status) },
                 )
+                PrescriptionDetailsCard(status)
                 PrescriptionRejectedCard(state, viewModel, status)
                 Text(
                     "Keep your phone reachable so the pharmacy can confirm.",

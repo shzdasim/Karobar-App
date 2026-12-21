@@ -53,8 +53,12 @@ function buildOrderAlertMessage(order, items = []) {
   lines.push(`Total to collect: ${money(total)}`);
   lines.push((order.fulfilment || order.fulfilment_type) === 'pickup'
     ? 'Pickup from shop' : 'Home delivery (COD)');
-  if (order.prescription_status === 'pending_review'
-      || order.prescription_status === 'rejected') {
+  if (order.prescription_doctor_name || order.prescription_patient_name) {
+    lines.push(`Prescription: Dr. ${order.prescription_doctor_name || '—'}`
+      + ` · Patient: ${order.prescription_patient_name || '—'}`);
+  }
+  if (['pending_review', 'rejected', 'reference_only']
+    .includes(order.prescription_status)) {
     lines.push('⚠️ Prescription awaiting pharmacist review — order is HELD.');
   }
   lines.push('Open Karobar → Online Orders to confirm.');

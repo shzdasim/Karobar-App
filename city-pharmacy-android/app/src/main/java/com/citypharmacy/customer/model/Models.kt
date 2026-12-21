@@ -218,6 +218,8 @@ data class OrderStatus(
     /** ISO instant the customer confirmed receipt; "" = not confirmed. */
     val customerReceivedAt: String = "",
     val prescriptionStatus: String = "",
+    val prescriptionDoctorName: String = "",
+    val prescriptionPatientName: String = "",
     val prescriptionRejectReason: String = "",
     val prescriptionReviewedAt: String = "",
 ) {

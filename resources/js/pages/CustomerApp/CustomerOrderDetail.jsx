@@ -67,7 +67,8 @@ export default function CustomerOrderDetail() {
   const [refuseReason, setRefuseReason] = useState("");
   const [refuseBlocklist, setRefuseBlocklist] = useState(false);
   const [rxView, setRxView] = useState(null); // {ref, message, available}
-  const [rxRefDraft, setRxRefDraft] = useState("");
+  const [rxDoctorDraft, setRxDoctorDraft] = useState("");
+  const [rxPatientDraft, setRxPatientDraft] = useState("");
   const [rxBlobs, setRxBlobs] = useState({}); // file index -> object URL (audited view)
   const [rxRejectOpen, setRxRejectOpen] = useState(false);
   const [rxRejectReason, setRxRejectReason] = useState("");
@@ -227,12 +228,17 @@ export default function CustomerOrderDetail() {
   };
 
   const recordPrescription = () => {
-    const ref = rxRefDraft.trim();
-    if (!ref) { toast.error("Enter the prescription reference first."); return; }
+    const doctor = rxDoctorDraft.trim();
+    const patient = rxPatientDraft.trim();
+    if (!doctor || !patient) {
+      toast.error("Enter both the doctor name and patient name.");
+      return;
+    }
     run("record-rx",
-      () => axios.post(`/api/customer-app/orders/${order.id}/prescription-refs`, { ref }),
-      () => `Prescription recorded for ${order.reference} — hold lifted.`)
-      .then((d) => { if (d) setRxRefDraft(""); });
+      () => axios.post(`/api/customer-app/orders/${order.id}/prescription-refs`,
+        { prescription_doctor_name: doctor, prescription_patient_name: patient }),
+      () => `Prescription details recorded for ${order.reference} — view and accept it to lift the hold.`)
+      .then((d) => { if (d) { setRxDoctorDraft(""); setRxPatientDraft(""); } });
   };
 
   // Move to Sale Invoice: fetch the prefill, stash it for the form,
@@ -498,18 +504,26 @@ export default function CustomerOrderDetail() {
                 {canManage && (order.prescription_files || []).length > 0 && (
                   <p className="text-sm font-semibold text-rose-800 dark:text-rose-200">
                     View the uploaded prescription below, then Accept it to lift
-                    the hold (or Reject it with a reason). A text reference alone
-                    cannot lift this hold.
+                    the hold (or Reject it with a reason). Typed doctor / patient
+                    names alone cannot lift this hold.
                   </p>
                 )}
-                {canManage && !(order.prescription_files || []).length && (
+                {canManage && !(order.prescription_files || []).length
+                  && !(order.prescription_doctor_name && order.prescription_patient_name) && (
                   <div className="flex flex-wrap items-center gap-2">
                     <GlassInput
-                      value={rxRefDraft}
-                      onChange={(e) => setRxRefDraft(e.target.value)}
-                      placeholder="Prescription reference (photo ref / original seen)…"
-                      className="flex-1 min-w-[220px] text-sm"
-                      aria-label="Prescription reference"
+                      value={rxDoctorDraft}
+                      onChange={(e) => setRxDoctorDraft(e.target.value)}
+                      placeholder="Doctor name"
+                      className="flex-1 min-w-[180px] text-sm"
+                      aria-label="Doctor name"
+                    />
+                    <GlassInput
+                      value={rxPatientDraft}
+                      onChange={(e) => setRxPatientDraft(e.target.value)}
+                      placeholder="Patient name"
+                      className="flex-1 min-w-[180px] text-sm"
+                      aria-label="Patient name"
                     />
                     <GlassBtn disabled={busy !== null} onClick={recordPrescription}>
                       <ReceiptsIcon className="w-4 h-4" />
@@ -522,7 +536,9 @@ export default function CustomerOrderDetail() {
 
             {/* Prescriptions: uploaded files + legacy references */}
             {((order.prescription_files || []).length > 0
-              || (order.prescription_refs || []).length > 0) && (
+              || (order.prescription_refs || []).length > 0
+              || order.prescription_doctor_name
+              || order.prescription_patient_name) && (
               <div className="rounded-xl border border-gray-200 dark:border-slate-700 p-3.5 space-y-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <h4 className="text-sm font-bold text-gray-900 dark:text-white">
@@ -530,7 +546,7 @@ export default function CustomerOrderDetail() {
                     {(order.prescription_files || []).length > 0
                       ? ` files (${order.prescription_files.length})` : ""}
                   </h4>
-                  {order.prescription_status === "pending_review" && (
+                  {["pending_review", "reference_only"].includes(order.prescription_status) && (
                     <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-amber-500/10 text-amber-800 dark:text-amber-300 border border-amber-500/30">
                       Awaiting pharmacist review
                     </span>
@@ -547,12 +563,23 @@ export default function CustomerOrderDetail() {
                         ? ` — ${order.prescription_reject_reason}` : ""}
                     </span>
                   )}
-                  {order.prescription_evidence === "reference_only" && (
+                  {["reference_only", "details_only"].includes(order.prescription_evidence) && (
                     <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-slate-500/10 text-slate-700 dark:text-slate-300 border border-slate-500/30">
-                      Reference only — no uploaded file
+                      {order.prescription_evidence === "details_only"
+                        ? "Doctor / patient details — no uploaded file"
+                        : "Reference only — no uploaded file"}
                     </span>
                   )}
                 </div>
+
+                {(order.prescription_doctor_name || order.prescription_patient_name) && (
+                  <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
+                    <span><span className="font-bold">Doctor:</span>{" "}
+                      {order.prescription_doctor_name || "—"}</span>
+                    <span><span className="font-bold">Patient:</span>{" "}
+                      {order.prescription_patient_name || "—"}</span>
+                  </div>
+                )}
 
                 {(order.prescription_files || []).map((file) => (
                   <div key={file.index} className="space-y-2">
@@ -597,11 +624,24 @@ export default function CustomerOrderDetail() {
                   </div>
                 ))}
 
-                {canManage && (order.prescription_files || []).length > 0
-                  && ["pending_review", "rejected"].includes(order.prescription_status)
+                {canManage
+                  && ((order.prescription_files || []).length > 0
+                    || order.prescription_doctor_name
+                    || (order.prescription_refs || []).length > 0)
+                  && ["pending_review", "rejected", "reference_only"].includes(order.prescription_status)
                   && !["delivered", "rejected", "cancelled", "invoiced"].includes(order.status) && (
                   <div className="space-y-2 pt-1 border-t border-gray-200/80 dark:border-slate-700/80">
                     <div className="flex flex-wrap items-center gap-2">
+                      {!(order.prescription_files || []).length && (
+                        <GlassBtn
+                          disabled={busy !== null}
+                          onClick={() => viewPrescription(
+                            (order.prescription_refs || [])[0] || "")}
+                        >
+                          <ViewIcon className="w-4 h-4" />
+                          View prescription details
+                        </GlassBtn>
+                      )}
                       <GlassBtn
                         variant="primary"
                         disabled={busy !== null}
@@ -610,6 +650,7 @@ export default function CustomerOrderDetail() {
                         <CheckCircleIcon className="w-4 h-4" />
                         {busy === "rx-accept" ? "Accepting…" : "Accept Prescription"}
                       </GlassBtn>
+                      {(order.prescription_files || []).length > 0 && (
                       <GlassBtn
                         disabled={busy !== null}
                         onClick={() => setRxRejectOpen((v) => !v)}
@@ -617,6 +658,7 @@ export default function CustomerOrderDetail() {
                       >
                         Reject Prescription
                       </GlassBtn>
+                      )}
                       <span className="text-xs text-gray-600 dark:text-slate-400">
                         View the prescription first — accept is audited to you.
                       </span>
@@ -656,9 +698,9 @@ export default function CustomerOrderDetail() {
                 ))}
                 {rxView && (
                   <p className="text-sm rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 px-3 py-2 text-amber-900 dark:text-amber-100" role="status">
-                    Reference-only prescription — no uploaded file behind this
-                    reference. This view has been audited. Ask the customer to
-                    show the original prescription at pickup, or upload it in the app.
+                    Prescription details viewed — no uploaded file behind them.
+                    This view has been audited. Check the original prescription
+                    (doctor / patient names above), then Accept to lift the hold.
                   </p>
                 )}
                 {!(order.lines || []).length && (

@@ -345,7 +345,7 @@ test('reject prescription: reason required, hold returns, text ref cannot bypass
   assert.equal(acceptRx.json.prescription_reject_reason, null);
 });
 
-test('reference-only legacy: narcotic + text ref releases hold, marked reference_only', async () => {
+test('reference-only legacy: narcotic + text ref stays HELD until pharmacist view + accept', async () => {
   const relay = mockRelay();
   const data = orderDoc('anon-rx-3', { prescription_refs: ['rx/legacy/abc.jpg'] });
   const outcome = await watcher.handleOrderData(data, relay, { storage: mockStorage });
@@ -353,7 +353,8 @@ test('reference-only legacy: narcotic + text ref releases hold, marked reference
   const id = Number(dbq(`SELECT id FROM order_requests
                          WHERE idempotency_key='${data.idempotency_key}';`));
   const detail = await api(adminToken, `/api/customer-app/orders/${id}`);
-  assert.equal(detail.json.prescription_hold, false);
+  assert.equal(detail.json.prescription_hold, true,
+    'legacy typed reference never lifts the hold by itself');
   assert.equal(detail.json.prescription_evidence, 'reference_only');
   assert.equal(detail.json.prescription_status, 'reference_only');
   assert.ok(detail.json.flags.includes('prescription_reference_only'));
@@ -363,6 +364,12 @@ test('reference-only legacy: narcotic + text ref releases hold, marked reference
   assert.equal(view.status, 200);
   assert.equal(view.json.evidence, 'reference_only');
   assert.equal(view.json.available, false);
+  const rxAccept = await api(adminToken,
+    `/api/customer-app/orders/${id}/prescription-accept`,
+    { method: 'POST', body: {} });
+  assert.equal(rxAccept.status, 200, rxAccept.text);
+  assert.equal(rxAccept.json.prescription_hold, false);
+  assert.equal(rxAccept.json.prescription_status, 'accepted');
 });
 
 test('download failure: order held pending, desk view retries on demand', async () => {
