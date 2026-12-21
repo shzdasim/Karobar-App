@@ -1,4 +1,5 @@
 // resources/js/Formula/PurchaseInvoice.js
+import { PURCHASE_TAX_DEFS, isClaimable } from "../utils/purchaseTax.js";
 
 /**
  * Safe numeric coercion that treats empty strings, null, undefined as 0.
@@ -106,11 +107,35 @@ export function recalcItem(item, changedField = null) {
 
   const subTotal = paidUnits * unitPurchase;
   const discountAmount = (subTotal * discountPct) / 100;
-  const netTotal = subTotal - discountAmount;
+  const netTotal = subTotal - discountAmount; // goods net — the tax base
 
-  const avgPrice = totalUnits > 0 ? netTotal / totalUnits : 0;
+  // Per-item taxes (Design 4): each amount = round2(goods net x rate%),
+  // same base for every kind, never compounded on another tax.
+  const taxAmounts = {};
+  for (const def of PURCHASE_TAX_DEFS) {
+    taxAmounts[def.amountField] = r2((netTotal * n(item[def.rateField])) / 100);
+  }
+  const gstClaimable = isClaimable(item.gst_claimable) ? 1 : 0;
+  // Landed cost: non-claimable GST + Further + FED are cost. Claimable GST
+  // is an input-tax receivable, Adv tax a receivable, WHT money kept back
+  // — none of those three ever enters avg cost / margin.
+  const landedTotal = netTotal
+    + (gstClaimable ? 0 : taxAmounts.gst_amount)
+    + taxAmounts.further_amount
+    + taxAmounts.fed_amount;
+  // Row payable: goods + every tax added, less WHT kept back.
+  const linePayable = netTotal
+    + taxAmounts.gst_amount + taxAmounts.further_amount
+    + taxAmounts.adv_tax_amount + taxAmounts.fed_amount
+    - taxAmounts.wht_amount;
 
-  const costForMargin = avgPrice > 0 ? avgPrice : unitPurchase;
+  const avgPrice = totalUnits > 0 ? landedTotal / totalUnits : 0;
+
+  const nonClaimableRate = (gstClaimable ? 0 : n(item.gst_rate))
+    + n(item.further_rate) + n(item.fed_rate);
+  const costForMargin = avgPrice > 0
+    ? avgPrice
+    : unitPurchase * (1 + nonClaimableRate / 100);
   
   // Retail Margin - calculated from unit sale price
   const margin = unitSale > 0 ? ((unitSale - costForMargin) / unitSale) * 100 : "";
@@ -141,9 +166,24 @@ export function recalcItem(item, changedField = null) {
     pack_bonus: preserve("pack_bonus", packBonus),
     unit_bonus: preserve("unit_bonus", unitBonus),
 
-    // Computed/summary fields
+    // Per-item tax snapshot (rates keep the raw text being typed)
+    gst_rate: preserve("gst_rate", n(item.gst_rate)),
+    gst_amount: taxAmounts.gst_amount,
+    gst_claimable: gstClaimable,
+    further_rate: preserve("further_rate", n(item.further_rate)),
+    further_amount: taxAmounts.further_amount,
+    adv_tax_rate: preserve("adv_tax_rate", n(item.adv_tax_rate)),
+    adv_tax_amount: taxAmounts.adv_tax_amount,
+    fed_rate: preserve("fed_rate", n(item.fed_rate)),
+    fed_amount: taxAmounts.fed_amount,
+    wht_rate: preserve("wht_rate", n(item.wht_rate)),
+    wht_amount: taxAmounts.wht_amount,
+
+    // Computed/summary fields. goods_net is the tax base; sub_total is
+    // the row payable (goods + taxes - WHT), as shown in the grid.
     quantity: totalUnits,
-    sub_total: r2(netTotal),
+    goods_net: r2(netTotal),
+    sub_total: r2(linePayable),
     avg_price: r2(avgPrice),
     margin: margin === "" ? "" : Number.isFinite(margin) ? r2(margin) : "",
     whole_sale_margin: wholeSaleMargin === "" ? "" : Number.isFinite(wholeSaleMargin) ? r2(wholeSaleMargin) : "",
@@ -151,56 +191,164 @@ export function recalcItem(item, changedField = null) {
 }
 
 /**
- * Sum all row subtotals.
+ * Goods net for one row. Rows edited in the grid carry goods_net from
+ * recalcItem; rows loaded from the server may not, so derive it the same
+ * way (paid units x unit price, less item discount).
  */
-function sumRows(items = []) {
-  return items.reduce((sum, it) => sum + n(it.sub_total), 0);
+function rowGoodsNet(it) {
+  if (it?.goods_net !== undefined && it?.goods_net !== null && it?.goods_net !== "") {
+    return n(it.goods_net);
+  }
+  const gross = n(it?.unit_quantity) * n(it?.unit_purchase_price);
+  if (gross > 0) return gross - (gross * n(it?.item_discount_percentage)) / 100;
+  // Bare row carrying only a sub_total (legacy/test shape): goods net is
+  // the payable with its tax amounts taken back off.
+  return n(it?.sub_total)
+    - n(it?.gst_amount) - n(it?.further_amount) - n(it?.adv_tax_amount)
+    - n(it?.fed_amount) + n(it?.wht_amount);
+}
+
+/** One tax amount for a row: stored amount wins, else rate x goods net. */
+function rowTaxAmount(it, def, goodsNet) {
+  if (it?.[def.amountField] !== undefined && it?.[def.amountField] !== null && it?.[def.amountField] !== "") {
+    return n(it[def.amountField]);
+  }
+  return r2((goodsNet * n(it?.[def.rateField])) / 100);
 }
 
 /**
- * Recalculate footer totals (discount, tax, total).
+ * Pro-rata bill-discount shares in whole paisa (largest remainder) —
+ * mirrors the server allocation exactly so row tax bases match.
+ */
+function allocateBillDiscount(goodsNets, goodsTotal, discountAmt) {
+  const shares = goodsNets.map(() => 0);
+  const discPaisa = Math.round(r2(discountAmt) * 100);
+  if (!(discPaisa > 0) || !(goodsTotal > 0)) return shares;
+  const exact = goodsNets.map((net) => (discPaisa * Math.max(0, net)) / goodsTotal);
+  let assigned = 0;
+  exact.forEach((x, i) => { shares[i] = Math.floor(x); assigned += shares[i]; });
+  const byRemainder = exact
+    .map((x, i) => ({ i, rem: x - Math.floor(x) }))
+    .sort((a, b) => (b.rem - a.rem) || (a.i - b.i));
+  for (let k = 0; assigned < discPaisa && k < byRemainder.length; k++, assigned++) {
+    shares[byRemainder[k].i] += 1;
+  }
+  return shares.map((paisa) => paisa / 100);
+}
+
+/**
+ * Recalculate footer totals (server contract).
+ *
+ * Tax base per row = goods net less its pro-rata bill-discount share;
+ * each amount = round2(base x rate%). Row amounts, Sub Total (payable),
+ * Avg and Margin are refreshed on that base.
+ * TOTAL = Goods - bill discount + GST + Further + Adv + FED - WHT
+ *         (+ legacy invoice tax, only when no per-item tax amount is
+ *          present, so old invoices keep their total and nothing
+ *          double-counts).
+ * Advance tax: the per-row Adv% sum when rows carry it, else the
+ * invoice-level 236H amount (auto preview / typed override) as before.
  */
 export function recalcFooter(form, changedField = null) {
-  const rowsTotal = sumRows(form.items);
+  const sourceItems = form.items || [];
+  const goodsNets = sourceItems.map(rowGoodsNet);
+  const goodsTotal = r2(goodsNets.reduce((sum, net) => sum + net, 0));
 
   let discountPct = n(form.discount_percentage);
   let discountAmt = n(form.discount_amount);
   let taxPct = n(form.tax_percentage);
   let taxAmt = n(form.tax_amount);
 
-  // --- Discount ---
+  // --- Bill discount (on goods) ---
   if (changedField === "discount_amount") {
-    discountPct = rowsTotal > 0 ? (discountAmt / rowsTotal) * 100 : 0;
+    discountPct = goodsTotal > 0 ? (discountAmt / goodsTotal) * 100 : 0;
   } else {
-    discountAmt = (rowsTotal * discountPct) / 100;
+    discountAmt = (goodsTotal * discountPct) / 100;
   }
-
-  if (discountAmt > rowsTotal) {
-    discountAmt = rowsTotal;
-    discountPct = rowsTotal > 0 ? 100 : 0;
+  if (discountAmt > goodsTotal) {
+    discountAmt = goodsTotal;
+    discountPct = goodsTotal > 0 ? 100 : 0;
   }
+  discountAmt = r2(discountAmt);
+  const afterDiscount = r2(goodsTotal - discountAmt);
 
-  const afterDiscount = rowsTotal - discountAmt;
+  // --- Per-item taxes on the discounted base ---
+  const shares = allocateBillDiscount(goodsNets, goodsTotal, discountAmt);
+  const taxTotals = { gst: 0, further: 0, adv: 0, fed: 0, wht: 0 };
+  let hasItemTax = false;
+  let hasRowAdv = false;
+  const items = sourceItems.map((it, idx) => {
+    const base = r2(Math.max(0, goodsNets[idx] - shares[idx]));
+    const amounts = {};
+    for (const def of PURCHASE_TAX_DEFS) {
+      // A rate on the row is authoritative; an amount-only row (loaded
+      // snapshot without a rate) keeps its amount, like the server.
+      amounts[def.amountField] = it?.[def.rateField] !== undefined && it?.[def.rateField] !== null && it?.[def.rateField] !== ""
+        ? r2((base * n(it[def.rateField])) / 100)
+        : rowTaxAmount(it, def, base);
+      taxTotals[def.key] = r2(taxTotals[def.key] + amounts[def.amountField]);
+      if (amounts[def.amountField] > 0) hasItemTax = true;
+      if (def.key === "adv" && (amounts[def.amountField] > 0 || n(it?.[def.rateField]) > 0)) hasRowAdv = true;
+    }
+    const claimable = isClaimable(it?.gst_claimable);
+    const landed = base
+      + (claimable ? 0 : amounts.gst_amount)
+      + amounts.further_amount + amounts.fed_amount;
+    const totalUnits = n(it?.quantity) || (n(it?.unit_quantity) + n(it?.unit_bonus));
+    const avgPrice = totalUnits > 0 ? landed / totalUnits : 0;
+    const unitSale = n(it?.unit_sale_price);
+    const wholeSaleUnit = n(it?.whole_sale_unit_price) || unitSale;
+    const marginOf = (price) => (price > 0 && avgPrice > 0
+      ? r2(((price - avgPrice) / price) * 100)
+      : it?.margin ?? "");
+    return {
+      ...it,
+      ...amounts,
+      goods_net: r2(goodsNets[idx]),
+      tax_base: base,
+      sub_total: goodsNets[idx] === 0 && !it?.product_id ? "" : r2(base + amounts.gst_amount + amounts.further_amount
+        + amounts.adv_tax_amount + amounts.fed_amount - amounts.wht_amount),
+      avg_price: totalUnits > 0 ? r2(avgPrice) : (it?.avg_price ?? ""),
+      margin: marginOf(unitSale),
+      whole_sale_margin: wholeSaleUnit > 0 && avgPrice > 0
+        ? r2(((wholeSaleUnit - avgPrice) / wholeSaleUnit) * 100)
+        : (it?.whole_sale_margin ?? ""),
+    };
+  });
 
-  // --- Tax ---
-  if (changedField === "tax_amount") {
+  // --- Legacy invoice-level tax (pre per-item invoices only) ---
+  if (hasItemTax) {
+    taxPct = 0;
+    taxAmt = 0;
+  } else if (changedField === "tax_amount") {
     taxPct = afterDiscount > 0 ? (taxAmt / afterDiscount) * 100 : 0;
   } else {
     taxAmt = (afterDiscount * taxPct) / 100;
   }
-
   if (taxAmt < 0) taxAmt = 0;
 
-  // Advance tax u/s 236H charged by the distributor: part of what we
-  // pay the supplier, tracked as a receivable — never stock cost.
-  const advanceTaxAmt = Math.max(0, n(form.advance_tax_amount));
-  const total = afterDiscount + taxAmt + advanceTaxAmt;
+  // Advance tax u/s 236H: part of what we pay the supplier, tracked as a
+  // receivable — never stock cost. Row Adv% sum wins when present.
+  const advanceTaxAmt = hasRowAdv
+    ? taxTotals.adv
+    : Math.max(0, n(form.advance_tax_amount));
+
+  const total = afterDiscount
+    + taxTotals.gst + taxTotals.further + taxTotals.fed - taxTotals.wht
+    + taxAmt + advanceTaxAmt;
 
   return {
     ...form,
-    rows_total: r2(rowsTotal),
+    items,
+    rows_total: goodsTotal,
+    goods_total: goodsTotal,
+    gst_total: taxTotals.gst,
+    further_total: taxTotals.further,
+    adv_tax_total: taxTotals.adv,
+    fed_total: taxTotals.fed,
+    wht_total: taxTotals.wht,
     discount_percentage: r2(discountPct),
-    discount_amount: r2(discountAmt),
+    discount_amount: discountAmt,
     tax_percentage: r2(taxPct),
     tax_amount: r2(taxAmt),
     advance_tax_amount: r2(advanceTaxAmt),

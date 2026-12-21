@@ -814,6 +814,65 @@ const ProductFormFields = forwardRef(({
         </div>
       </div>
 
+      {/* Purchase tax profile: these rates auto-fill the tax zone on a
+          purchase invoice row for this product (row stays editable). */}
+      <div className="rounded-2xl p-4 ring-1 ring-amber-300/70 dark:ring-amber-700/50 bg-amber-50/60 dark:bg-amber-900/10 backdrop-blur-xs space-y-3">
+        <div className="border-b border-amber-200/70 dark:border-amber-800/50 pb-2">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-amber-900 dark:text-amber-200">
+            Purchase Taxes (this product)
+          </h3>
+          <p className="text-[11px] text-gray-500 dark:text-slate-400">
+            Usual tax % on the supplier bill for this product. They fill in automatically
+            on the purchase invoice; leave 0 when no tax is charged.
+          </p>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
+          {[
+            { name: "tax_gst_rate", label: "GST %", hint: "Sales tax on purchase" },
+            { name: "tax_further_rate", label: "Further Tax %", hint: "Extra tax if unregistered" },
+            { name: "tax_adv_rate", label: "Advance Tax %", hint: "236H advance income tax" },
+            { name: "tax_fed_rate", label: "FED %", hint: "Federal excise duty" },
+            { name: "tax_wht_rate", label: "WHT %", hint: "Tax kept back from supplier" },
+          ].map((cfg) => (
+            <div key={cfg.name}>
+              <label className="block text-xs font-medium mb-1 dark:text-slate-300" htmlFor={`product-${cfg.name}`}>
+                {cfg.label}
+              </label>
+              <GlassInput
+                id={`product-${cfg.name}`}
+                type="number"
+                step="any"
+                min="0"
+                name={cfg.name}
+                value={form[cfg.name] ?? ""}
+                onChange={handleChange}
+                placeholder="0"
+                title={cfg.hint}
+                className="w-full text-sm font-mono tabular-nums bg-white/80 dark:bg-slate-700/80 dark:text-slate-200"
+              />
+              <p className="mt-0.5 text-[10px] text-gray-500 dark:text-slate-400">{cfg.hint}</p>
+            </div>
+          ))}
+          <div>
+            <label className="block text-xs font-medium mb-1 dark:text-slate-300" htmlFor="product-tax_gst_claimable">
+              GST Claimable?
+            </label>
+            <label className="flex h-10 items-center gap-2 text-xs dark:text-slate-200 cursor-pointer">
+              <input
+                id="product-tax_gst_claimable"
+                type="checkbox"
+                name="tax_gst_claimable"
+                checked={form.tax_gst_claimable === true || form.tax_gst_claimable === 1 || form.tax_gst_claimable === "1"}
+                onChange={(e) => handleChange({ target: { name: "tax_gst_claimable", value: e.target.checked ? 1 : 0 } })}
+                className="h-4 w-4 accent-emerald-600"
+              />
+              Yes — claim it back
+            </label>
+            <p className="mt-0.5 text-[10px] text-gray-500 dark:text-slate-400">Claimable GST is not added to cost</p>
+          </div>
+        </div>
+      </div>
+
       {/* FBR Digital Invoicing item fields. Blank = use the shop default
           from Settings → FBR Fiscalization; set per product only when
           this item differs (e.g. exempt medicine, different HS code). */}
@@ -930,6 +989,12 @@ export default function ProductForm({ initialData = null, onSubmitSuccess }) {
     min_age_years: initialData?.min_age_years ?? "",
     max_age_years: initialData?.max_age_years ?? "",
     // FBR item fields: blank inherits the shop default (Settings → FBR).
+    tax_gst_rate: initialData?.tax_gst_rate ?? "",
+    tax_further_rate: initialData?.tax_further_rate ?? "",
+    tax_adv_rate: initialData?.tax_adv_rate ?? "",
+    tax_fed_rate: initialData?.tax_fed_rate ?? "",
+    tax_wht_rate: initialData?.tax_wht_rate ?? "",
+    tax_gst_claimable: initialData?.tax_gst_claimable ? 1 : 0,
     hs_code: initialData?.hs_code || "",
     fbr_sale_type: initialData?.fbr_sale_type || "",
     fbr_rate: initialData?.fbr_rate || "",
@@ -1524,6 +1589,10 @@ export default function ProductForm({ initialData = null, onSubmitSuccess }) {
         toast.error("Min age cannot be greater than max age.");
         return;
       }
+      payloadForm.tax_gst_claimable = payloadForm.tax_gst_claimable ? 1 : 0;
+      for (const taxField of ["tax_gst_rate", "tax_further_rate", "tax_adv_rate", "tax_fed_rate", "tax_wht_rate"]) {
+        payloadForm[taxField] = payloadForm[taxField] === "" || payloadForm[taxField] == null ? 0 : Number(payloadForm[taxField]) || 0;
+      }
       payloadForm.drug_class = String(payloadForm.drug_class || "").trim();
       payloadForm.pregnancy_warning = payloadForm.pregnancy_warning ? 1 : 0;
       // Blank age = no limit; sent as "" so an edit can clear a limit.
@@ -1565,7 +1634,7 @@ export default function ProductForm({ initialData = null, onSubmitSuccess }) {
           });
         }
         toast.success("Product added!");
-        setForm({ narcotic: "no", hs_code: "", fbr_sale_type: "", fbr_rate: "", fbr_uom: "", drug_class: "", pregnancy_warning: 0, min_age_years: "", max_age_years: "" });
+        setForm({ narcotic: "no", hs_code: "", fbr_sale_type: "", fbr_rate: "", fbr_uom: "", drug_class: "", pregnancy_warning: 0, min_age_years: "", max_age_years: "", tax_gst_rate: "", tax_further_rate: "", tax_adv_rate: "", tax_fed_rate: "", tax_wht_rate: "", tax_gst_claimable: 0 });
         setFiles([]);
         await fetchNewCodes();
         guard.markClean();

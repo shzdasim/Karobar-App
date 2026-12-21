@@ -18,9 +18,10 @@ const {
   toNum, bulkInsert, applyPurchaseChanges, syncProductSupplierLinks, fulfillUserDemands,
   createSupplierInvoiceLedger, deleteSupplierInvoiceLedger,
   getAllocatedAmountForInvoice, detachInvoiceAllocations,
-  findPostedSettleAllocations,
+  findPostedSettleAllocations, refreshMargins,
 } = require('../services/stock');
 const advanceTax = require('../services/advanceTax');
+const purchaseTax = require('../services/purchaseTax');
 const { deposit, withdraw, invoiceCashMoved, resolvePurchasePaymentAccount, resolveInvoiceMoneyAccount, resolveChequeAccount, keepDrawerAsIs, recordDrawerSkip, piMethodLabel, SETTLED_NONCASH_METHODS } = require('../routes/accounts');
 
 const router = express.Router();
@@ -65,7 +66,9 @@ router.get('/:id/print', requireSignedOrBearer((req) => purchasePrintScope(req.p
       ref2Label: 'PO Ref',
       ref2Value: inv.purchase_order?.order_number || (inv.purchase_order_id ? `PO-${inv.purchase_order_id}` : ''),
       gross: Number(inv.total_amount || 0) + Number(inv.discount_amount || 0)
-        - Number(inv.tax_amount || 0) - Number(inv.advance_tax_amount || 0),
+        - Number(inv.tax_amount || 0) - Number(inv.advance_tax_amount || 0)
+        - Number(inv.gst_amount || 0) - Number(inv.further_amount || 0)
+        - Number(inv.fed_amount || 0) + Number(inv.wht_amount || 0),
       itemDiscount: 0,
       billDiscount: Number(inv.discount_amount || 0),
       tax: Number(inv.tax_amount || 0),
@@ -75,6 +78,10 @@ router.get('/:id/print', requireSignedOrBearer((req) => purchasePrintScope(req.p
         ? null : Number(inv.advance_tax_rate),
       advanceTaxMode: 'paid',
       advanceTaxCprNo: inv.advance_tax_cpr_no || '',
+      gstAmount: Number(inv.gst_amount || 0),
+      furtherAmount: Number(inv.further_amount || 0),
+      fedAmount: Number(inv.fed_amount || 0),
+      whtAmount: Number(inv.wht_amount || 0),
       billDiscountPct: Number(inv.discount_percentage || 0),
       total: Number(inv.total_amount || 0),
       received: Number(inv.total_paid || 0),
@@ -110,6 +117,12 @@ router.use(authMiddleware);
 // Perf Batch 3: successful sale/purchase/return writes drop cached
 // dashboard aggregates so the next dashboard load is exact.
 router.use(invalidateDashboardOnMutation);
+// Per-item purchase tax columns may not exist on an unmigrated DB yet
+// — runtime ensure (cached, best-effort; migrator is the backstop).
+router.use(async (req, res, next) => {
+  try { await purchaseTax.ensurePurchaseTaxSchema(); } catch { /* migrator backstop */ }
+  next();
+});
 
 // Advance tax u/s 236H on purchases (2026-12-14): the distributor
 // charges it on the goods amount (after discounts, excluding GST); it
@@ -117,8 +130,19 @@ router.use(invalidateDashboardOnMutation);
 // never stock cost. An explicit amount on the supplier bill wins;
 // otherwise the shop's own ATL rate applies. Existing advance tax is
 // preserved on edit even if the feature was later switched off.
+//
+// Per-item Advance tax (2026-12-22): when purchase rows carry
+// adv_tax_rate/amount, their sum IS the invoice advance_tax_amount
+// and calc.total_amount already includes it — it must not be added
+// again here, and the 236H ledger entry/CPR/section flow below is
+// fed from that sum even if the invoice-level feature is switched
+// off (the supplier charged it on the bill, like an explicit amount
+// preserved on edit). Removing the per-item Advance on edit removes
+// it: the edit-preserve fallback below must not resurrect a sum the
+// rows no longer carry.
 async function prepareAdvanceTaxPurchase(data, body, calc, existing = null) {
   await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
+  await purchaseTax.ensurePurchaseTaxSchema().catch(() => {});
   let settings = await advanceTax.loadAdvanceTaxSettings(pool);
   if (existing && Number(existing.advance_tax_amount || 0) > 0 && !settings.advance_tax_enabled) {
     settings = { ...settings, advance_tax_enabled: 1, advance_tax_purchase_record: 1 };
@@ -127,16 +151,47 @@ async function prepareAdvanceTaxPurchase(data, body, calc, existing = null) {
     'SELECT id, name, tax_number, atl_status FROM suppliers WHERE id = ? LIMIT 1',
     [data.supplier_id]).catch(() => [[]]);
   const supplier = supRows[0] || null;
-  const rowsTotal = r2(calc.items.reduce((s, it) => s + Number(it.sub_total || 0), 0));
-  const base = r2(Math.max(0, rowsTotal - Number(calc.discount_amount || 0)));
-  const clientAmount = body.advance_tax_amount !== undefined
-    ? body.advance_tax_amount
-    : (existing && Number(existing.advance_tax_amount || 0) > 0
-      ? Number(existing.advance_tax_amount) : undefined);
-  const adv = advanceTax.computePurchaseAdvanceTax({
-    settings, supplier, baseAmount: base,
-    clientAmount, clientRate: body.advance_tax_rate,
-  });
+  const section = (body.advance_tax_section !== undefined
+    && String(body.advance_tax_section || '').trim() !== ''
+    ? String(body.advance_tax_section).trim().slice(0, 16)
+    : (existing?.advance_tax_section || advanceTax.SECTION));
+  const perItemAdv = r2(calc.adv_tax_amount || 0);
+  let adv = null;
+  if (perItemAdv > 0) {
+    const advBase = r2(calc.adv_tax_base_amount || 0);
+    adv = {
+      rate: advBase > 0 ? r2((perItemAdv / advBase) * 100) : 0,
+      amount: perItemAdv,
+      base_amount: advBase,
+      atl_status: settings.advance_tax_shop_atl ? 'atl' : 'non_atl',
+      section,
+      explicit: true,
+      per_item: true,
+    };
+    data.total_amount = r2(calc.total_amount);
+  } else {
+    const rowsTotal = r2(calc.items.reduce((s, it) => s + Number(it.sub_total || 0), 0));
+    const base = r2(Math.max(0, rowsTotal - Number(calc.discount_amount || 0)));
+    let clientAmount = body.advance_tax_amount !== undefined
+      ? body.advance_tax_amount
+      : (existing && Number(existing.advance_tax_amount || 0) > 0
+        ? Number(existing.advance_tax_amount) : undefined);
+    if (existing && body.advance_tax_amount === undefined
+      && Number(existing.advance_tax_amount || 0) > 0) {
+      // Was the stored advance born from per-item rows? Then an edit
+      // whose rows no longer carry Advance tax removed it on purpose.
+      const [[agg]] = await pool.query(
+        'SELECT COALESCE(SUM(adv_tax_amount), 0) AS s FROM purchase_invoice_items WHERE purchase_invoice_id = ?',
+        [existing.id]).catch(() => [[{ s: 0 }]]);
+      if (Number(agg?.s || 0) > 0) clientAmount = 0;
+    }
+    adv = advanceTax.computePurchaseAdvanceTax({
+      settings, supplier, baseAmount: base,
+      clientAmount, clientRate: body.advance_tax_rate,
+    });
+    if (adv && adv.amount > 0) adv = { ...adv, section };
+    data.total_amount = r2(calc.total_amount + (adv ? adv.amount : 0));
+  }
   data._advance_tax = adv;
   data._advance_tax_supplier = supplier;
   data.advance_tax_rate = adv && adv.amount > 0 ? adv.rate : null;
@@ -145,7 +200,6 @@ async function prepareAdvanceTaxPurchase(data, body, calc, existing = null) {
   data.advance_tax_cpr_no = body.advance_tax_cpr_no !== undefined
     ? (String(body.advance_tax_cpr_no || '').trim().slice(0, 100) || null)
     : (existing ? existing.advance_tax_cpr_no || null : null);
-  data.total_amount = r2(calc.total_amount + data.advance_tax_amount);
   return adv;
 }
 async function syncPurchaseAdvanceTaxEntry(conn, data, invoiceId, postedNumber, userId) {
@@ -161,7 +215,7 @@ async function syncPurchaseAdvanceTaxEntry(conn, data, invoiceId, postedNumber, 
     invoiceType: 'purchase_invoice', invoiceId, invoiceNumber: postedNumber,
     date: data.posted_date, rate: adv.rate, baseAmount: adv.base_amount,
     amount: adv.amount, mode: 'paid', atlStatus: adv.atl_status,
-    cprNo: data.advance_tax_cpr_no, userId,
+    cprNo: data.advance_tax_cpr_no, userId, section: adv.section,
   });
 }
 
@@ -297,18 +351,34 @@ async function loadInvoice(conn, id) {
   const inv = rows[0];
   const [supRows] = await conn.query('SELECT * FROM suppliers WHERE id = ? LIMIT 1', [inv.supplier_id]);
   const [itemRows] = await conn.query(
-    `SELECT pii.*, p.name AS product_name, p.product_code, b.name AS brand_name
+    `SELECT pii.*, p.name AS product_name, p.product_code, b.name AS brand_name,
+            p.tax_gst_rate, p.tax_further_rate, p.tax_adv_rate, p.tax_fed_rate,
+            p.tax_wht_rate, p.tax_gst_claimable
      FROM purchase_invoice_items pii
      LEFT JOIN products p ON p.id = pii.product_id
      LEFT JOIN brands b ON b.id = p.brand_id
      WHERE pii.purchase_invoice_id = ? ORDER BY pii.id`, [id]);
-  const items = itemRows.map((it) => ({
-    ...it,
-    product: it.product_id ? {
-      id: it.product_id, name: it.product_name, product_code: it.product_code,
-      brand: it.brand_name ? { name: it.brand_name } : null,
-    } : null,
-  }));
+  const items = itemRows.map((it) => {
+    const {
+      tax_gst_rate, tax_further_rate, tax_adv_rate, tax_fed_rate,
+      tax_wht_rate, tax_gst_claimable, ...rest
+    } = it;
+    return {
+      ...rest,
+      product: it.product_id ? {
+        id: it.product_id, name: it.product_name, product_code: it.product_code,
+        brand: it.brand_name ? { name: it.brand_name } : null,
+        // Current product tax profile (the row snapshot above is the
+        // saved truth; the profile is only the default for new rows).
+        tax_gst_rate: Number(tax_gst_rate || 0),
+        tax_further_rate: Number(tax_further_rate || 0),
+        tax_adv_rate: Number(tax_adv_rate || 0),
+        tax_fed_rate: Number(tax_fed_rate || 0),
+        tax_wht_rate: Number(tax_wht_rate || 0),
+        tax_gst_claimable: Number(tax_gst_claimable || 0),
+      } : null,
+    };
+  });
   let purchaseOrder = null;
   if (inv.purchase_order_id) {
     const [poRows] = await conn.query('SELECT * FROM purchase_orders WHERE id = ? LIMIT 1', [inv.purchase_order_id]);
@@ -324,6 +394,26 @@ async function loadInvoice(conn, id) {
     remaining,
     supplier_name: supRows[0]?.name ?? inv.supplier_id ?? 'N/A',
   };
+}
+
+// Malik (Design 4): when the operator confirms "Save + remember", the
+// row taxes become each product's saved tax profile for next time.
+// Without the flag the profile is never touched (row = Custom, this
+// invoice only). Last row wins if a product repeats on the invoice.
+async function rememberTaxProfiles(conn, body, items) {
+  if (!body || !(body.remember_tax_profile === true || body.remember_tax_profile === 1 || body.remember_tax_profile === '1')) return;
+  const byProduct = new Map();
+  for (const it of items || []) {
+    const pid = Number(it.product_id);
+    if (pid > 0) byProduct.set(pid, it);
+  }
+  for (const [pid, it] of byProduct) {
+    await conn.query(
+      `UPDATE products SET tax_gst_rate = ?, tax_further_rate = ?, tax_adv_rate = ?,
+         tax_fed_rate = ?, tax_wht_rate = ?, tax_gst_claimable = ? WHERE id = ?`,
+      [Number(it.gst_rate || 0), Number(it.further_rate || 0), Number(it.adv_tax_rate || 0),
+       Number(it.fed_rate || 0), Number(it.wht_rate || 0), it.gst_claimable ? 1 : 0, pid]);
+  }
 }
 
 // Total Paid guard (full-page test): the form blocks a debit/cash
@@ -437,7 +527,10 @@ const PURCHASE_ITEM_FIELDS = ['purchase_invoice_id', 'product_id', 'batch', 'exp
   'pack_size', 'unit_quantity', 'pack_purchase_price', 'unit_purchase_price', 'pack_sale_price',
   'unit_sale_price', 'pack_bonus', 'unit_bonus', 'item_discount_percentage', 'margin', 'sub_total',
   'avg_price', 'quantity', 'whole_sale_pack_price', 'whole_sale_unit_price', 'whole_sale_margin',
-  'purchase_order_item_id'];
+  'purchase_order_item_id',
+  // Per-item tax snapshot (server-computed in invoiceCalc).
+  'gst_rate', 'gst_amount', 'gst_claimable', 'further_rate', 'further_amount',
+  'adv_tax_rate', 'adv_tax_amount', 'fed_rate', 'fed_amount', 'wht_rate', 'wht_amount'];
 
 function purchaseItemRow(invoiceId, it) {
   return {
@@ -463,7 +556,28 @@ function purchaseItemRow(invoiceId, it) {
     whole_sale_unit_price: it.whole_sale_unit_price !== undefined && it.whole_sale_unit_price !== null ? Number(it.whole_sale_unit_price) : null,
     whole_sale_margin: it.whole_sale_margin !== undefined && it.whole_sale_margin !== null ? Number(it.whole_sale_margin) : null,
     purchase_order_item_id: it.purchase_order_item_id ? Number(it.purchase_order_item_id) : null,
+    gst_rate: Number(it.gst_rate || 0),
+    gst_amount: Number(it.gst_amount || 0),
+    gst_claimable: Number(it.gst_claimable || 0),
+    further_rate: Number(it.further_rate || 0),
+    further_amount: Number(it.further_amount || 0),
+    adv_tax_rate: Number(it.adv_tax_rate || 0),
+    adv_tax_amount: Number(it.adv_tax_amount || 0),
+    fed_rate: Number(it.fed_rate || 0),
+    fed_amount: Number(it.fed_amount || 0),
+    wht_rate: Number(it.wht_rate || 0),
+    wht_amount: Number(it.wht_amount || 0),
   };
+}
+
+// Copy the per-item tax totals from the calc onto the invoice data
+// (persisted on purchase_invoices; Advance sum rides advance_tax_*).
+function applyCalcTaxTotals(data, calc) {
+  data.gst_amount = calc.gst_amount || 0;
+  data.gst_claimable_amount = calc.gst_claimable_amount || 0;
+  data.further_amount = calc.further_amount || 0;
+  data.fed_amount = calc.fed_amount || 0;
+  data.wht_amount = calc.wht_amount || 0;
 }
 
 // Validate that stock on hand covers a purchase reversal / deletion.
@@ -651,6 +765,7 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
     data.tax_percentage = calc.tax_percentage;
     data.tax_amount = calc.tax_amount;
     data.total_amount = calc.total_amount;
+    applyCalcTaxTotals(data, calc);
     data.items = calc.items;
     await prepareAdvanceTaxPurchase(data, body, calc);
     const invoiceType = data.invoice_type || 'debit';
@@ -794,8 +909,9 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
         `INSERT INTO purchase_invoices (supplier_id, user_id, terminal_id, invoice_type, payment_method, posted_number, posted_date, due_date,
            remarks, invoice_number, invoice_amount, tax_percentage, tax_amount, discount_percentage, discount_amount,
            total_amount, total_paid, purchase_order_id, receipt_key, account_id,
-           advance_tax_rate, advance_tax_amount, advance_tax_section, advance_tax_cpr_no)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           advance_tax_rate, advance_tax_amount, advance_tax_section, advance_tax_cpr_no,
+           gst_amount, gst_claimable_amount, further_amount, fed_amount, wht_amount)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [data.supplier_id, req.user?.id ?? null, currentTerminalId(), invoiceType, data.payment_method || 'cash', nextCode,
          String(data.posted_date).slice(0, 10), dueDate, data.remarks ?? null, data.invoice_number,
          data.invoice_amount, data.tax_percentage ?? 0, data.tax_amount ?? 0,
@@ -803,7 +919,9 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
          data.total_paid ?? 0, data.purchase_order_id ? Number(data.purchase_order_id) : null,
          data.receipt_key ?? null, data.account_id ? Number(data.account_id) : null,
          data.advance_tax_rate, data.advance_tax_amount || 0, data.advance_tax_section,
-         data.advance_tax_cpr_no]);
+         data.advance_tax_cpr_no,
+         data.gst_amount || 0, data.gst_claimable_amount || 0, data.further_amount || 0,
+         data.fed_amount || 0, data.wht_amount || 0]);
       const invoiceId = ins.insertId;
       await bulkInsert(conn, 'purchase_invoice_items',
         data.items.map((it) => purchaseItemRow(invoiceId, it)), PURCHASE_ITEM_FIELDS);
@@ -856,6 +974,7 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
         await withdraw(conn, piAccount, piPaid, 'purchase_invoice', invoiceId, `${piMethodLabel(piMethod)} purchase ${nextCode} paid`, req.user?.id, { allowNegative: piAccount.type === 'cash' });
       }
       await syncPurchaseAdvanceTaxEntry(conn, data, invoiceId, nextCode, req.user?.id);
+      await rememberTaxProfiles(conn, req.body, data.items);
       const created = await loadInvoice(conn, invoiceId);
       return { status: 201, body: serialize(created) };
     };
@@ -937,6 +1056,7 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
     data.tax_percentage = calc.tax_percentage;
     data.tax_amount = calc.tax_amount;
     data.total_amount = calc.total_amount;
+    applyCalcTaxTotals(data, calc);
     data.items = calc.items;
     await prepareAdvanceTaxPurchase(data, body, calc, invoice);
     // R14-BUG-03 (PUT half): same "receipt of nothing" check as create —
@@ -1061,6 +1181,41 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
           await bulkUpdate(conn, 'products', pricingUpdates, fields);
         }
       }
+      // Cost-only edit exactness (per-item taxes, 2026-12-22): the
+      // delta application above moves quantity at the new/old avg, but
+      // retained units keep the OLD landed cost in the product average
+      // when only the cost changed (e.g. a GST rate/claimable edit at
+      // the same quantity, delta 0). Adjust the product's stock value
+      // by retainedQty x (newAvg - oldAvg) per stock group, spread
+      // over the final on-hand quantity.
+      {
+        const valueDeltaByProduct = new Map();
+        for (const key of allKeys) {
+          const oldGroup = oldGroups.get(key);
+          const newGroup = newGroups.get(key);
+          if (!oldGroup || !newGroup) continue;
+          const retained = Math.min(oldGroup.quantity || 0, newGroup.quantity || 0);
+          const diff = r2((newGroup.avg_price || 0) - (oldGroup.avg_price || 0));
+          if (!(retained > 0) || diff === 0) continue;
+          const pid = Number(newGroup.product_id);
+          valueDeltaByProduct.set(pid,
+            r2((valueDeltaByProduct.get(pid) || 0) + retained * diff));
+        }
+        for (const [pid, valueDelta] of valueDeltaByProduct) {
+          if (valueDelta === 0) continue;
+          const [pRows] = await conn.query(
+            'SELECT * FROM products WHERE id = ? FOR UPDATE', [pid]);
+          const product = pRows[0];
+          if (!product || !(Number(product.quantity) > 0)) continue;
+          const qty = Number(product.quantity);
+          product.avg_price = r2(Math.max(0,
+            (qty * Number(product.avg_price || 0) + valueDelta) / qty));
+          refreshMargins(product);
+          await conn.query(
+            'UPDATE products SET avg_price = ?, margin = ?, whole_sale_margin = ? WHERE id = ?',
+            [product.avg_price, product.margin, product.whole_sale_margin, pid]);
+        }
+      }
       await syncProductSupplierLinks(conn, Number(data.supplier_id), data.items);
 
       // SQ11-BUG-01: resolve the NEW account from the PUT body, not the old
@@ -1134,13 +1289,17 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
         `UPDATE purchase_invoices SET supplier_id = ?, invoice_type = ?, posted_number = ?, posted_date = ?, due_date = ?,
            remarks = ?, invoice_number = ?, invoice_amount = ?, tax_percentage = ?, tax_amount = ?,
            discount_percentage = ?, discount_amount = ?, total_amount = ?, total_paid = ?, payment_method = ?, account_id = ?,
-           advance_tax_rate = ?, advance_tax_amount = ?, advance_tax_section = ?, advance_tax_cpr_no = ? WHERE id = ?`,
+           advance_tax_rate = ?, advance_tax_amount = ?, advance_tax_section = ?, advance_tax_cpr_no = ?,
+           gst_amount = ?, gst_claimable_amount = ?, further_amount = ?, fed_amount = ?, wht_amount = ?
+         WHERE id = ?`,
         [data.supplier_id, newType, locked.posted_number, String(data.posted_date).slice(0, 10), dueDate,
          data.remarks ?? null, data.invoice_number, data.invoice_amount, data.tax_percentage ?? 0,
          data.tax_amount ?? 0, data.discount_percentage ?? 0, data.discount_amount ?? 0,
          data.total_amount, data.total_paid ?? 0, data.payment_method || locked.payment_method || 'cash', storedAccountId,
          data.advance_tax_rate, data.advance_tax_amount || 0, data.advance_tax_section,
-         data.advance_tax_cpr_no, id]);
+         data.advance_tax_cpr_no,
+         data.gst_amount || 0, data.gst_claimable_amount || 0, data.further_amount || 0,
+         data.fed_amount || 0, data.wht_amount || 0, id]);
       // SQ10-BUG-01: the money paid moves with the edit (mirror of the sale
       // PUT delta, directions inverted — a purchase pays money out). Old
       // money is what this invoice actually paid out, read from the
@@ -1241,6 +1400,7 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
         }
       }
       await syncPurchaseAdvanceTaxEntry(conn, data, id, locked.posted_number, req.user?.id);
+      await rememberTaxProfiles(conn, req.body, data.items);
       const updated = await loadInvoice(conn, id);
       return { status: 200, body: serialize(updated) };
     });

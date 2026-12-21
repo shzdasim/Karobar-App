@@ -19,9 +19,16 @@ const { authMiddleware, requirePerm } = require('../auth');
 const { buildReportPdfBuffer } = require('../services/pdfGenerator');
 const { paginate, pageParams, validationError, todayStr } = require('../helpers');
 const advanceTax = require('../services/advanceTax');
+const purchaseTax = require('../services/purchaseTax');
 
 const router = express.Router();
 router.use(authMiddleware);
+// Per-item purchase tax total columns may not exist on an unmigrated
+// DB yet — runtime ensure (cached, best-effort).
+router.use(async (req, res, next) => {
+  try { await purchaseTax.ensurePurchaseTaxSchema(); } catch { /* migrator backstop */ }
+  next();
+});
 
 const NOT_REVERSED = "(status IS NULL OR status != 'reversed')";
 const PDF_MAX_ROWS = 2000; // cap for /pdf variants (Laravel near-expiry also caps at 2000)
@@ -1900,15 +1907,16 @@ async function computeOperationalMetrics(from, to) {
      FROM sale_returns WHERE date >= ? AND date < ?`, [from, toP]);
   const [[cumSaleReturnTax]] = await pool.query(
     `SELECT COALESCE(SUM(tax_amount), 0) AS v FROM sale_returns WHERE date < ?`, [toP]);
+  // Input tax = legacy invoice tax + claimable per-item GST.
   const [[periodPurchases]] = await pool.query(
-    `SELECT COALESCE(SUM(tax_amount), 0) AS tax_amount,
+    `SELECT COALESCE(SUM(COALESCE(tax_amount, 0) + COALESCE(gst_claimable_amount, 0)), 0) AS tax_amount,
             COALESCE(SUM(total_amount), 0) AS total_amount
      FROM purchase_invoices
      WHERE posted_date >= ? AND posted_date < ? AND (status IS NULL OR status != 'reversed')`,
     [from, toP]
   );
   const [[cumPurchaseTax]] = await pool.query(
-    `SELECT COALESCE(SUM(tax_amount), 0) AS v FROM purchase_invoices
+    `SELECT COALESCE(SUM(COALESCE(tax_amount, 0) + COALESCE(gst_claimable_amount, 0)), 0) AS v FROM purchase_invoices
      WHERE posted_date < ? AND (status IS NULL OR status != 'reversed')`, [toP]);
   const [[cumPurchaseReturnTax]] = await pool.query(
     `SELECT COALESCE(SUM(tax_amount), 0) AS v FROM purchase_returns WHERE date < ?`, [toP]);

@@ -9,6 +9,7 @@ import axios from "axios";
 import { TrashIcon, PlusIcon, CheckIcon } from "@heroicons/react/24/outline";
 import toast from "react-hot-toast";
 import ProductSearchInput from "../../components/ProductSearchInput.jsx";
+import TaxedItemChip from "../../components/TaxedItemChip.jsx";
 import BatchSearchInput from "../../components/BatchSearchInput.jsx";
 import CustomerSearch from "../../components/CustomerSearch.jsx";
 import DoctorSearch from "../../components/DoctorSearch.jsx";
@@ -3215,6 +3216,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                                 }}
                               />
                             </div>
+                            <TaxedItemChip product={productIndex(products).get(String(it.product_id)) || it.product} />
                             {it.price_source === "customer" && !it.is_custom_price && (
                               <span className="mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-bold bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200">
                                 Customer price

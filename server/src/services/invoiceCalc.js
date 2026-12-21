@@ -7,6 +7,7 @@
 // (Laravel-shaped JSON) so route handlers can send them directly.
 const bcrypt = require('bcryptjs');
 const { pool } = require('../db');
+const { applyPurchaseItemTaxes } = require('./purchaseTax');
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const r4 = (n) => Math.round((Number(n) || 0) * 10000) / 10000;
@@ -507,26 +508,58 @@ async function calculateAndValidatePurchase(data, user) {
   rowsTotal = r2(rowsTotal);
   let billDiscPct = 0;
   let billDiscAmt = 0;
-  if (data.discount_amount !== undefined && data.discount_amount !== '' && Number(data.discount_amount) !== 0) {
+  if (data.discount_amount !== undefined && data.discount_amount !== null && data.discount_amount !== '' && Number(data.discount_amount) !== 0) {
     billDiscAmt = Number(data.discount_amount);
+    if (!Number.isFinite(billDiscAmt) || billDiscAmt < 0) {
+      vfail({ discount_amount: ['Discount amount must be a non-negative number.'] });
+    }
+    billDiscAmt = r2(billDiscAmt);
     billDiscPct = rowsTotal > 0 ? r2((billDiscAmt / rowsTotal) * 100) : 0;
-  } else if (data.discount_percentage !== undefined && data.discount_percentage !== '' && Number(data.discount_percentage) !== 0) {
+  } else if (data.discount_percentage !== undefined && data.discount_percentage !== null && data.discount_percentage !== '' && Number(data.discount_percentage) !== 0) {
     billDiscPct = Number(data.discount_percentage);
+    if (!Number.isFinite(billDiscPct) || billDiscPct < 0) {
+      vfail({ discount_percentage: ['Discount percentage must be a non-negative number.'] });
+    }
     billDiscAmt = r2((rowsTotal * billDiscPct) / 100);
   }
   if (billDiscAmt > rowsTotal) { billDiscAmt = rowsTotal; billDiscPct = 100; }
   const afterDiscount = r2(rowsTotal - billDiscAmt);
 
+  // Per-item taxes (2026-12-22): base = line net after item discount
+  // less its pro-rata bill-discount share; GST/Further/FED/Advance add
+  // to payable, WHT subtracts; landed cost (avg_price) carries
+  // non-claimable GST + Further + FED only. See services/purchaseTax.
+  const itemTax = applyPurchaseItemTaxes(calculatedItems, rowsTotal, billDiscAmt);
+
+  // Legacy invoice-level tax: only when NO per-item tax is present.
+  // With per-item taxes the legacy amount/percentage is dropped (not
+  // stored, not added) so GST is never counted twice. All-zero/absent
+  // per-item taxes keep the legacy behaviour exactly.
   let taxPct = 0;
   let taxAmt = 0;
-  if (data.tax_amount !== undefined && data.tax_amount !== '' && Number(data.tax_amount) !== 0) {
-    taxAmt = Number(data.tax_amount);
-    taxPct = afterDiscount > 0 ? r2((taxAmt / afterDiscount) * 100) : 0;
-  } else if (data.tax_percentage !== undefined && data.tax_percentage !== '' && Number(data.tax_percentage) !== 0) {
-    taxPct = Number(data.tax_percentage);
-    taxAmt = r2((afterDiscount * taxPct) / 100);
+  if (!itemTax.has_item_taxes) {
+    if (data.tax_amount !== undefined && data.tax_amount !== null && data.tax_amount !== '' && Number(data.tax_amount) !== 0) {
+      taxAmt = Number(data.tax_amount);
+      if (!Number.isFinite(taxAmt) || taxAmt < 0) {
+        vfail({ tax_amount: ['Tax amount must be a non-negative number.'] });
+      }
+      taxAmt = r2(taxAmt);
+      taxPct = afterDiscount > 0 ? r2((taxAmt / afterDiscount) * 100) : 0;
+    } else if (data.tax_percentage !== undefined && data.tax_percentage !== null && data.tax_percentage !== '' && Number(data.tax_percentage) !== 0) {
+      taxPct = Number(data.tax_percentage);
+      if (!Number.isFinite(taxPct) || taxPct < 0) {
+        vfail({ tax_percentage: ['Tax percentage must be a non-negative number.'] });
+      }
+      taxAmt = r2((afterDiscount * taxPct) / 100);
+    }
   }
-  const totalAmount = r2(afterDiscount + taxAmt);
+  // Total includes the per-item Advance sum; the route records that
+  // same sum as invoice advance_tax_amount (236H ledger) and must not
+  // add it again. A legacy/auto invoice-level advance (no per-item
+  // Advance) is still added by the route on top of this total.
+  const totalAmount = r2(afterDiscount
+    + itemTax.gst_amount + itemTax.further_amount + itemTax.fed_amount
+    + itemTax.adv_tax_amount - itemTax.wht_amount + taxAmt);
 
   const clientTotalMatches = data.total_amount !== undefined && data.total_amount !== null && data.total_amount !== ''
     && !Number.isNaN(Number(data.total_amount)) && Math.abs(Number(data.total_amount) - totalAmount) < 1.0;
@@ -541,6 +574,16 @@ async function calculateAndValidatePurchase(data, user) {
     tax_percentage: taxPct,
     tax_amount: taxAmt,
     total_amount: totalAmount,
+    // Per-item tax totals (persisted on purchase_invoices; the Advance
+    // sum is recorded via advance_tax_amount by the route).
+    gst_amount: itemTax.gst_amount,
+    gst_claimable_amount: itemTax.gst_claimable_amount,
+    further_amount: itemTax.further_amount,
+    adv_tax_amount: itemTax.adv_tax_amount,
+    adv_tax_base_amount: itemTax.adv_tax_base_amount,
+    fed_amount: itemTax.fed_amount,
+    wht_amount: itemTax.wht_amount,
+    has_item_taxes: itemTax.has_item_taxes,
   };
 }
 

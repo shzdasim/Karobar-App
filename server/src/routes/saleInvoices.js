@@ -40,6 +40,7 @@ const {
 } = require('../services/prescriptions');
 const { validateRxRequirements } = require('../services/rxValidation');
 const clinicalChecks = require('../services/clinicalChecks');
+const purchaseTax = require('../services/purchaseTax');
 
 // Gap #6: clinical_warning spread for warn-mode sale responses, and the
 // critical actor-event audit for a used manager override (same tx as the
@@ -416,6 +417,13 @@ router.use(authMiddleware);
 // Perf Batch 3: successful sale/purchase/return writes drop cached
 // dashboard aggregates so the next dashboard load is exact.
 router.use(invalidateDashboardOnMutation);
+// Product tax-profile columns (exposed on sale item products so the
+// frontend can mark taxed products) may not exist on an unmigrated
+// DB yet — runtime ensure (cached, best-effort).
+router.use(async (req, res, next) => {
+  try { await purchaseTax.ensurePurchaseTaxSchema(); } catch { /* migrator backstop */ }
+  next();
+});
 
 // Run a handler inside one MySQL transaction. On failure the transaction
 // rolls back and the error is rethrown for the route's catch block (which
@@ -463,15 +471,30 @@ async function loadInvoice(conn, id) {
   const inv = rows[0];
   const [custRows] = await conn.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [inv.customer_id]);
   const [itemRows] = await conn.query(
-    `SELECT sii.*, p.name AS product_name, p.product_code, p.pack_size AS product_pack_size, p.default_dosage
+    `SELECT sii.*, p.name AS product_name, p.product_code, p.pack_size AS product_pack_size, p.default_dosage,
+            p.tax_gst_rate, p.tax_further_rate, p.tax_adv_rate, p.tax_fed_rate,
+            p.tax_wht_rate, p.tax_gst_claimable
      FROM sale_invoice_items sii LEFT JOIN products p ON p.id = sii.product_id
      WHERE sii.sale_invoice_id = ? ORDER BY sii.id`, [id]);
-  const items = itemRows.map((it) => ({
-    ...it,
-    product: it.product_id ? {
-      id: it.product_id, name: it.product_name, product_code: it.product_code, pack_size: it.product_pack_size,
-    } : null,
-  }));
+  const items = itemRows.map((it) => {
+    const {
+      tax_gst_rate, tax_further_rate, tax_adv_rate, tax_fed_rate,
+      tax_wht_rate, tax_gst_claimable, ...rest
+    } = it;
+    return {
+      ...rest,
+      product: it.product_id ? {
+        id: it.product_id, name: it.product_name, product_code: it.product_code, pack_size: it.product_pack_size,
+        // Product tax profile: lets the sale UI mark taxed products.
+        tax_gst_rate: Number(tax_gst_rate || 0),
+        tax_further_rate: Number(tax_further_rate || 0),
+        tax_adv_rate: Number(tax_adv_rate || 0),
+        tax_fed_rate: Number(tax_fed_rate || 0),
+        tax_wht_rate: Number(tax_wht_rate || 0),
+        tax_gst_claimable: Number(tax_gst_claimable || 0),
+      } : null,
+    };
+  });
   const remaining = Math.max(Number(inv.total || 0) - Number(inv.total_receive || 0), 0);
   // Insurance claim summary (gap #7); absent table/claim = null.
   let insuranceInfo = null;

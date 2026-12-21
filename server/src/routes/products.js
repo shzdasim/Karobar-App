@@ -7,6 +7,7 @@ const { authMiddleware, requirePerm, isAdmin, can } = require('../auth');
 const { paginate, pageParams, validationError, validateBody, sendCsv, serialize, allocDocumentNumber, peekDocumentNumber } = require('../helpers');
 const { checkStringLengths } = require('../crud');
 const clinical = require('../services/clinicalChecks');
+const purchaseTax = require('../services/purchaseTax');
 const productFts = require('../services/productSearchFts');
 
 const router = express.Router();
@@ -15,6 +16,9 @@ router.use(authMiddleware);
 // an unmigrated DB yet — runtime ensure (cached, best-effort).
 router.use(async (req, res, next) => {
   try { await clinical.ensureClinicalSchema(); } catch { /* migrator is the backstop */ }
+  // Per-item purchase tax profile columns (tax_*) may not exist on an
+  // unmigrated DB yet — runtime ensure (cached, best-effort).
+  try { await purchaseTax.ensurePurchaseTaxSchema(); } catch { /* migrator is the backstop */ }
   next();
 });
 
@@ -22,6 +26,8 @@ const SEARCH_COLS = `p.id, p.name, p.product_code, p.barcode, p.formulation, p.r
   p.storage_location_id, p.narcotic, p.drug_schedule, p.default_dosage, p.requires_cold_chain, p.pack_size,
   p.drug_class, p.pregnancy_warning, p.min_age_years, p.max_age_years,
   p.hs_code, p.fbr_sale_type, p.fbr_rate, p.fbr_uom,
+  p.tax_gst_rate, p.tax_further_rate, p.tax_adv_rate, p.tax_fed_rate,
+  p.tax_wht_rate, p.tax_gst_claimable,
   p.unit_purchase_price, p.unit_sale_price, p.pack_purchase_price, p.pack_sale_price,
   p.whole_sale_pack_price, p.whole_sale_unit_price, p.quantity, p.margin, p.avg_price,
   p.category_id, p.brand_id, p.supplier_id`;
@@ -290,6 +296,12 @@ router.get('/:product/substitutes', async (req, res, next) => {
         unit_sale_price: effPrice, pack_sale_price: Number(sub.pack_sale_price || 0),
         whole_sale_unit_price: Number(sub.whole_sale_unit_price || 0),
         whole_sale_pack_price: Number(sub.whole_sale_pack_price || 0),
+        tax_gst_rate: Number(sub.tax_gst_rate || 0),
+        tax_further_rate: Number(sub.tax_further_rate || 0),
+        tax_adv_rate: Number(sub.tax_adv_rate || 0),
+        tax_fed_rate: Number(sub.tax_fed_rate || 0),
+        tax_wht_rate: Number(sub.tax_wht_rate || 0),
+        tax_gst_claimable: Number(sub.tax_gst_claimable || 0),
         price_diff: Math.round((effPrice - base) * 100) / 100,
         brand: sub.brand_id ? { id: sub.brand_id, name: sub.brand_name } : null,
         category: sub.category_id ? { id: sub.category_id, name: sub.category_name } : null,
@@ -510,7 +522,8 @@ router.get('/', requirePerm('product.view'), async (req, res, next) => {
         `SELECT COUNT(*) AS n FROM products p ${PRODUCT_JOINS}${whereSql}`, clauseParams);
       const [rows] = await pool.query(
         `SELECT p.id, p.product_code, p.barcode, p.name, p.formulation, p.rack, p.storage_location_id, p.image,
-                p.category_id, p.brand_id, p.supplier_id, p.quantity, p.pack_size, p.drug_schedule, p.default_dosage, p.requires_cold_chain${PRODUCT_EXTRA}
+                p.category_id, p.brand_id, p.supplier_id, p.quantity, p.pack_size, p.drug_schedule, p.default_dosage, p.requires_cold_chain,
+                p.tax_gst_rate, p.tax_further_rate, p.tax_adv_rate, p.tax_fed_rate, p.tax_wht_rate, p.tax_gst_claimable${PRODUCT_EXTRA}
          FROM products p ${PRODUCT_JOINS}${whereSql}
          ORDER BY p.id DESC LIMIT ? OFFSET ?`,
         [...clauseParams, perPage, offset]
@@ -590,6 +603,10 @@ router.post('/', requirePerm('product.create'), async (req, res, next) => {
     }
     // SWEEP2-A1-BUG-09: range-check pack_size / quantity / prices.
     if (validateProductRanges(res, b, data)) return;
+    // Per-item purchase tax profile: rates 0-100, claimable boolean.
+    let taxProfile;
+    try { taxProfile = purchaseTax.normalizeProductTaxProfile(b); }
+    catch (e) { if (e.status && e.body) return res.status(e.status).json(e.body); throw e; }
     // Narcotic / drug-schedule sync (mirrors .NET ProductForm).
     if (b.drug_schedule === 'narcotic') b.narcotic = 'yes';
     else if (data.narcotic === 'yes' && !b.drug_schedule) b.drug_schedule = 'narcotic';
@@ -601,8 +618,12 @@ router.post('/', requirePerm('product.create'), async (req, res, next) => {
       // FBR Digital Invoicing item fields (blank/null = shop default).
       'hs_code', 'fbr_sale_type', 'fbr_rate', 'fbr_uom',
       // Gap #6 clinical-check fields.
-      'drug_class', 'pregnancy_warning', 'min_age_years', 'max_age_years'];
+      'drug_class', 'pregnancy_warning', 'min_age_years', 'max_age_years',
+      // Per-item purchase tax profile (defaults for purchase rows).
+      'tax_gst_rate', 'tax_further_rate', 'tax_adv_rate', 'tax_fed_rate',
+      'tax_wht_rate', 'tax_gst_claimable'];
     const vals = fields.map((f) => (b[f] === undefined || b[f] === '' ? null : b[f]));
+    for (const f of purchaseTax.PRODUCT_TAX_FIELDS) vals[fields.indexOf(f)] = taxProfile[f];
     vals[fields.indexOf('requires_cold_chain')] = b.requires_cold_chain ? 1 : 0;
     if (b.pregnancy_warning !== undefined) {
       vals[fields.indexOf('pregnancy_warning')] = normalizePregnancyWarning(b.pregnancy_warning);
@@ -710,6 +731,11 @@ router.put('/:id', requirePerm('product.update'), async (req, res, next) => {
     }
     // SWEEP2-A1-BUG-09: same range checks as POST.
     if (validateProductRanges(res, b, data)) return;
+    // Per-item purchase tax profile: omitted fields keep the stored
+    // profile (same preserve-on-omit contract as the other fields).
+    let taxProfile;
+    try { taxProfile = purchaseTax.normalizeProductTaxProfile(b, existing[0]); }
+    catch (e) { if (e.status && e.body) return res.status(e.status).json(e.body); throw e; }
     // Narcotic / drug-schedule sync (mirrors .NET ProductForm).
     if (b.drug_schedule === 'narcotic') b.narcotic = 'yes';
     else if (data.narcotic === 'yes' && !b.drug_schedule) b.drug_schedule = 'narcotic';
@@ -721,8 +747,12 @@ router.put('/:id', requirePerm('product.update'), async (req, res, next) => {
       // FBR Digital Invoicing item fields (blank/null = shop default).
       'hs_code', 'fbr_sale_type', 'fbr_rate', 'fbr_uom',
       // Gap #6 clinical-check fields.
-      'drug_class', 'pregnancy_warning', 'min_age_years', 'max_age_years'];
+      'drug_class', 'pregnancy_warning', 'min_age_years', 'max_age_years',
+      // Per-item purchase tax profile (defaults for purchase rows).
+      'tax_gst_rate', 'tax_further_rate', 'tax_adv_rate', 'tax_fed_rate',
+      'tax_wht_rate', 'tax_gst_claimable'];
     const vals = fields.map((f) => (b[f] === undefined ? existing[0][f] : (b[f] === '' ? null : b[f])));
+    for (const f of purchaseTax.PRODUCT_TAX_FIELDS) vals[fields.indexOf(f)] = taxProfile[f];
     if (b.pregnancy_warning !== undefined) {
       vals[fields.indexOf('pregnancy_warning')] = normalizePregnancyWarning(b.pregnancy_warning);
     }

@@ -9,9 +9,16 @@ const { checkStringLengths } = require('../crud');
 const { authMiddleware, requirePerm } = require('../auth');
 const accounts = require('./accounts');
 const { currentTerminalId, emitActorEvent } = require('../services/actorContext');
+const purchaseTax = require('../services/purchaseTax');
 
 const router = express.Router();
 router.use(authMiddleware);
+// Per-item purchase tax total columns (claimable GST / WHT below) may
+// not exist on an unmigrated DB yet — runtime ensure (cached).
+router.use(async (req, res, next) => {
+  try { await purchaseTax.ensurePurchaseTaxSchema(); } catch { /* migrator backstop */ }
+  next();
+});
 
 const { withTx, deposit, withdraw, resolveAccount } = accounts;
 
@@ -461,16 +468,30 @@ async function getGeneralLedger(conn, filters) {
     );
     for (const p of purchases) {
       const total = r2(p.total_amount), tax = r2(p.tax_amount);
-      const invValue = r2(Math.max(0, total - tax));
+      // Per-item purchase taxes: inventory is the landed cost (goods
+      // after bill discount + non-claimable GST + Further + FED);
+      // claimable GST and Advance tax are receivables, WHT withheld
+      // is a payable to FBR on top of the supplier payable/cash.
+      const itemGst = r2(p.gst_amount), itemFurther = r2(p.further_amount);
+      const itemFed = r2(p.fed_amount), itemWht = r2(p.wht_amount);
+      const hasItemTax = itemGst > 0 || itemFurther > 0 || itemFed > 0 || itemWht > 0;
+      const claimableGst = hasItemTax ? r2(p.gst_claimable_amount) : 0;
+      const advTax = hasItemTax ? r2(p.advance_tax_amount) : 0;
+      const invValue = hasItemTax
+        ? r2(Math.max(0, total - claimableGst - advTax + itemWht))
+        : r2(Math.max(0, total - tax));
       const rawPaid = (p.invoice_type || 'debit') === 'debit' && num(p.total_paid) <= 0 ? total : r2(p.total_paid);
       const paid = Math.min(total, rawPaid);
       const excessPaid = r2(Math.max(0, rawPaid - total));
       const apPortion = r2(Math.max(0, total - paid));
       const lines = [{ account_code: '1300', account_name: 'Merchandise Inventory', description: 'Stock receipt', debit: invValue, credit: 0 }];
       if (tax > 0) lines.push({ account_code: '1400', account_name: 'Input Tax Receivable (GST/VAT)', description: `Input tax (${p.tax_percentage}%)`, debit: tax, credit: 0 });
+      if (claimableGst > 0) lines.push({ account_code: '1400', account_name: 'Input Tax Receivable (GST/VAT)', description: 'Claimable GST on purchase', debit: claimableGst, credit: 0 });
+      if (advTax > 0) lines.push({ account_code: '1450', account_name: 'Advance Income Tax Receivable (236H)', description: 'Advance tax paid on purchase', debit: advTax, credit: 0 });
       if (excessPaid > 0) lines.push({ account_code: '2100', account_name: 'Accounts Payable', description: `${p.supplier_name || 'Supplier'} (Excess payment debited to ledger)`, debit: excessPaid, credit: 0 });
       if (rawPaid > 0) lines.push({ account_code: '1010', account_name: 'Cash & Bank Equivalents', description: 'Paid on purchase', debit: 0, credit: rawPaid });
       if (apPortion > 0) lines.push({ account_code: '2100', account_name: 'Accounts Payable', description: p.supplier_name || 'Supplier Payable', debit: 0, credit: apPortion });
+      if (itemWht > 0) lines.push({ account_code: '2300', account_name: 'Withholding Tax (WHT) & Statutory Dues Payable', description: 'WHT withheld on purchase', debit: 0, credit: itemWht });
       const voucherTotal = r2(lines.reduce((a, l) => a + l.debit, 0));
       entries.push({
         id: 'PI-' + p.id, raw_id: p.id, is_manual: false,
@@ -737,8 +758,14 @@ async function computeCumulativeMetrics(conn, to, memo) {
     'SELECT COALESCE(SUM(COALESCE(tax_amount, 0)), 0) AS v FROM sale_returns WHERE date <= ?',
     [to]
   );
+  // Input tax = legacy invoice tax + claimable per-item GST (non-
+  // claimable GST/Further/FED are landed cost, already in inventory).
   const [[cumPurchaseTax]] = await conn.query(
-    "SELECT COALESCE(SUM(COALESCE(tax_amount, 0)), 0) AS v FROM purchase_invoices WHERE posted_date <= ? AND (status IS NULL OR status != 'reversed')",
+    "SELECT COALESCE(SUM(COALESCE(tax_amount, 0) + COALESCE(gst_claimable_amount, 0)), 0) AS v FROM purchase_invoices WHERE posted_date <= ? AND (status IS NULL OR status != 'reversed')",
+    [to]
+  );
+  const [[cumWht]] = await conn.query(
+    "SELECT COALESCE(SUM(COALESCE(wht_amount, 0)), 0) AS v FROM purchase_invoices WHERE posted_date <= ? AND (status IS NULL OR status != 'reversed')",
     [to]
   );
   const [[cumPurchaseReturnTax]] = await conn.query(
@@ -772,6 +799,7 @@ async function computeCumulativeMetrics(conn, to, memo) {
     input_tax_receivable: r2(Math.max(0, num(cumPurchaseTax.v) - num(cumPurchaseReturnTax.v))),
     advance_tax_receivable: advanceTaxReceivable,
     advance_tax_payable: advanceTaxPayable,
+    wht_payable: r2(Math.max(0, num(cumWht.v))),
   };
   if (memo) memo.byTo.set(to, out);
   return out;
@@ -798,7 +826,7 @@ async function computeOperationalMetrics(conn, from, to, memo) {
     [from, to]
   );
   const [[periodPurchases]] = await conn.query(
-    `SELECT SUM(COALESCE(tax_amount, 0)) AS tax_amount, SUM(COALESCE(total_amount, 0)) AS total_amount
+    `SELECT SUM(COALESCE(tax_amount, 0) + COALESCE(gst_claimable_amount, 0)) AS tax_amount, SUM(COALESCE(total_amount, 0)) AS total_amount
      FROM purchase_invoices WHERE posted_date BETWEEN ? AND ? AND (status IS NULL OR status != 'reversed')`,
     [from, to]
   );
@@ -864,6 +892,7 @@ async function computeOperationalMetrics(conn, from, to, memo) {
     input_tax_receivable: cum.input_tax_receivable,
     advance_tax_receivable: cum.advance_tax_receivable || 0,
     advance_tax_payable: cum.advance_tax_payable || 0,
+    wht_payable: cum.wht_payable || 0,
     gross_sales: r2(periodSales.gross_sales),
     sales_discounts: r2(periodSales.discount_amount),
     sales_returns: r2(Math.max(0, num(periodSaleReturns.net_returns))),
@@ -914,7 +943,7 @@ async function getTrialBalance(conn, from, to, memo) {
       case 'merchandise_inventory': baseDebit = r2(ops.inventory_valuation + opening); break;
       case 'input_tax_receivable': baseDebit = r2(ops.input_tax_receivable + opening); break;
       case 'advance_tax_receivable': baseDebit = r2((ops.advance_tax_receivable || 0) + opening); break;
-      case 'withholding_tax_payable': baseCredit = r2((ops.advance_tax_payable || 0) + opening); break;
+      case 'withholding_tax_payable': baseCredit = r2((ops.advance_tax_payable || 0) + (ops.wht_payable || 0) + opening); break;
       case 'accounts_payable': baseCredit = r2(ops.accounts_payable + opening); break;
       case 'output_tax_payable': baseCredit = r2(ops.output_tax_payable + opening); break;
       case 'gross_sales_revenue': baseCredit = r2(ops.gross_sales + opening); break;
