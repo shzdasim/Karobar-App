@@ -19,10 +19,11 @@ import {
 import InvoiceDraftsModal from "@/components/InvoiceDraftsModal.jsx";
 import DocumentHistoryModal from "@/components/DocumentHistoryModal.jsx";
 import VoidInvoiceModal from "@/components/VoidInvoiceModal.jsx";
+import ConvertSaleToHomeUseModal from "@/components/ConvertSaleToHomeUseModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import DraggableDocument from "@/components/DraggableDocument.jsx";
 import RowActionsMenu from "@/components/RowActionsMenu.jsx";
-import { DeleteIcon, EditIcon, HistoryIcon, PrintIcon, ReceiptsIcon, ShareIcon, ViewIcon, VoidIcon } from "@/components/ActionIcons.jsx";
+import { DeleteIcon, EditIcon, HistoryIcon, HomeIssueIcon, PrintIcon, ReceiptsIcon, ShareIcon, ViewIcon, VoidIcon } from "@/components/ActionIcons.jsx";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
@@ -113,6 +114,8 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
   // Void/Reversal modal state
   const [voidModalOpen, setVoidModalOpen] = useState(false);
   const [voidingInvoice, setVoidingInvoice] = useState(null);
+  // Make Personal / Home Use modal state
+  const [convertingInvoice, setConvertingInvoice] = useState(null);
   const [isReversing, setIsReversing] = useState(false);
 
   // Held Drafts state
@@ -217,6 +220,7 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
         view: false, create: false, update: false, delete: false, import: false, export: false
       }),
       pos: !permsLoading && (has("barcode-pos.view") || has("barcode-pos.create")),
+      homeUseConvert: !permsLoading && (has("home-issue.create") || has("home-issue.manage")),
     }),
     [canFor, permsLoading, has]
   );
@@ -920,6 +924,13 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
                             onClick: () => handleOpenHistory(invoice),
                             ariaLabel: "View invoice change history",
                           },
+                          can.homeUseConvert && invoice.status !== 'reversed' && {
+                            key: "home-use",
+                            label: "Make Personal / Home Use",
+                            icon: <HomeIssueIcon className="w-4 h-4" aria-hidden="true" />,
+                            onClick: () => setConvertingInvoice(invoice),
+                            ariaLabel: "Make this bill Personal / Home Use",
+                          },
                           can.delete && invoice.status !== 'reversed' && {
                             key: "void",
                             label: "Void / reverse",
@@ -1077,6 +1088,14 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
         onConfirm={handleConfirmVoid}
         invoice={voidingInvoice}
         isReversing={isReversing}
+      />
+
+      {/* Make Personal / Home Use Modal */}
+      <ConvertSaleToHomeUseModal
+        open={Boolean(convertingInvoice)}
+        invoice={convertingInvoice}
+        onClose={() => setConvertingInvoice(null)}
+        onConverted={() => fetchInvoices()}
       />
 
       {/* Outbound Document Share Modal (WhatsApp / Email PDF) */}

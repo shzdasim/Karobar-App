@@ -35,4 +35,93 @@ function formatDiscPct(it) {
 const ARABIC_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
 const hasArabic = (v) => ARABIC_RE.test(String(v ?? ''));
 
-module.exports = { SOFTWARE_FOOTER, itemDiscPct, formatDiscPct, hasArabic };
+
+
+// --- Urdu / Arabic-script print rendering ---------------------------
+// PDFKit/fontkit shapes Arabic glyphs but its paragraph wrapper is
+// LTR: on thermal paper it orphaned the last word of a sentence
+// ("ہے۔" / "ہوگی۔" alone on a line, Malik's SI-057034), glued the
+// number to the previous word ("تبدیلی7") and collapsed spaces
+// around punctuation ("شکریہ۔کا"), so the footer read as nonsense.
+// The PDF renderer therefore wraps logical-order tokens itself and
+// places each token explicitly right-to-left (see pdfGenerator.js).
+// These pure helpers own the text rules so they are unit-testable.
+
+// Normalize only print-hostile spacing/controls; wording is never
+// changed. Bidi controls and zero-width joiners from pasted text can
+// render as boxes in Tahoma; Urdu punctuation glued to the next word
+// or a digit glued to an Urdu word gets its missing space back.
+function normalizeArabicText(value) {
+  return String(value ?? '')
+    .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
+    .replace(/\u200c/g, '')
+    .replace(/([۔،؛؟!])(?=[\u0600-\u06ff])/g, '$1 ')
+    .replace(/([\u0600-\u06ff])(?=[0-9])/g, '$1 ')
+    .replace(/([0-9])(?=[\u0600-\u06ff])/g, '$1 ')
+    .replace(/[ \t]+/g, ' ')
+    .trim();
+}
+
+const isArabicToken = (token) => hasArabic(token);
+
+// Wrap one logical-order paragraph into lines that fit `width`.
+// `measure(token)` returns the token's printed width; `spaceWidth`
+// is the explicit gap placed between tokens. A final line holding a
+// single short token pulls one token down from the previous line
+// when it fits, so a sentence never ends with an orphan word.
+function wrapArabicParagraph(text, width, measure, spaceWidth) {
+  const lines = [];
+  for (const rawLine of String(text ?? '').split(/\r?\n/)) {
+    const tokens = normalizeArabicText(rawLine).split(' ').filter(Boolean);
+    if (!tokens.length) continue;
+    const wrapped = [];
+    let line = [];
+    let lineWidth = 0;
+    for (const token of tokens) {
+      const tokenWidth = measure(token);
+      const added = line.length ? spaceWidth + tokenWidth : tokenWidth;
+      if (line.length && lineWidth + added > width) {
+        wrapped.push(line);
+        line = [token];
+        lineWidth = tokenWidth;
+      } else {
+        line.push(token);
+        lineWidth += added;
+      }
+    }
+    if (line.length) wrapped.push(line);
+    // Orphan control: last line = one token, previous line can spare
+    // its last token and the pair still fits.
+    if (wrapped.length > 1) {
+      const last = wrapped[wrapped.length - 1];
+      const prev = wrapped[wrapped.length - 2];
+      if (last.length === 1 && prev.length > 2) {
+        const moved = prev[prev.length - 1];
+        const pairWidth = measure(moved) + spaceWidth + measure(last[0]);
+        if (pairWidth <= width) {
+          prev.pop();
+          last.unshift(moved);
+        }
+      }
+    }
+    lines.push(...wrapped);
+  }
+  return lines;
+}
+
+// Group a wrapped line's logical tokens into direction runs. Arabic
+// tokens are individual RTL runs; consecutive Latin/digit tokens form
+// one LTR run so "7 days" or an English phrase keeps its order while
+// the runs themselves are placed right-to-left.
+function arabicLineRuns(tokens) {
+  const runs = [];
+  for (const token of tokens) {
+    const rtl = isArabicToken(token);
+    const last = runs[runs.length - 1];
+    if (!rtl && last && !last.rtl) last.tokens.push(token);
+    else runs.push({ rtl, tokens: [token] });
+  }
+  return runs;
+}
+
+module.exports = { SOFTWARE_FOOTER, itemDiscPct, formatDiscPct, hasArabic, normalizeArabicText, wrapArabicParagraph, arabicLineRuns };

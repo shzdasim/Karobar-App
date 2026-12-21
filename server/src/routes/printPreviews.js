@@ -45,7 +45,7 @@ const {
 } = require('../services/printTemplates');
 const QRCode = require('qrcode');
 const { filterZeroTotalsRows } = require('../services/printTotals');
-const { SOFTWARE_FOOTER, formatDiscPct } = require('../services/invoicePrintExtras');
+const { SOFTWARE_FOOTER, formatDiscPct, hasArabic, normalizeArabicText } = require('../services/invoicePrintExtras');
 
 // Unsaved Calibration Studio values arrive as query overrides (native
 // parity: test prints use the form, not the DB). Whitelisted fields only.
@@ -91,6 +91,16 @@ const THEME_COLORS = {
   black: '#000', emerald: '#047857', navy: '#1e3a8a',
   maroon: '#7f1d1d', teal: '#0f766e', amber: '#b45309',
 };
+
+// Urdu print text: explicit RTL direction + a font stack with real
+// Urdu glyphs on Windows (Tahoma/Segoe UI), generous line-height for
+// diacritics, and the same punctuation-spacing normalization as the
+// share PDF. Without dir=rtl the browser wrapped the footer in LTR
+// order and it read as nonsense (SI-057034).
+const URDU_FONT = "'Segoe UI',Tahoma,Arial,sans-serif";
+const urduAttrs = (v) => (hasArabic(v) ? ' dir="rtl" lang="ur"' : '');
+const urduStyle = (v) => (hasArabic(v) ? `font-family:${URDU_FONT};line-height:1.55;unicode-bidi:plaintext;` : '');
+const urduText = (v) => esc(hasArabic(v) ? normalizeArabicText(v) : v);
 
 const esc = (v) => String(v ?? '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -491,7 +501,7 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
     ? `<div style="margin-top:6px;display:inline-block;border:2px solid #000;color:#000;background:#fff;padding:2px 10px;border-radius:3px;font-size:10px;font-weight:900;letter-spacing:.5px;">${esc(docTitleText)} &bull; #${esc(doc.docNo)}</div>${copyLabelHtml}`
     : `<div class="print-band" style="margin-top:6px;display:inline-block;background:${ink};color:#fff;padding:2px 10px;border-radius:3px;font-size:10px;font-weight:800;letter-spacing:.5px;">${esc(docTitleText)} &bull; #${esc(doc.docNo)}</div>${copyLabelHtml}`;
   const urduHeaderHtml = tpl.urduHeaderLine
-    ? `<div dir="rtl" lang="ur" data-urdu-header="1" style="font-size:${paper === 'thermal' ? '13px' : '15px'};font-weight:700;line-height:1.9;">${esc(tpl.urduHeaderLine)}</div>` : '';
+    ? `<div dir="rtl" lang="ur" data-urdu-header="1" style="font-family:${URDU_FONT};font-size:${paper === 'thermal' ? '13px' : '15px'};font-weight:700;line-height:1.9;unicode-bidi:plaintext;">${urduText(tpl.urduHeaderLine)}</div>` : '';
   // Licence/NTN/STRN header (showLicence): business settings, falling
   // back to the older license_number / FBR seller fields. Off (legacy
   // default) keeps the pre-existing single Lic line exactly as before.
@@ -604,7 +614,7 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
     ...(showDiscount && nz(doc.itemDiscount)
       ? [['Item discount', `-${money(doc.itemDiscount)}`, 'Item discount']] : []),
     ...(showDiscount && nz(doc.billDiscount)
-      ? [[`Bill discount${pctSuffix(doc.billDiscountPct ?? doc.discountPct)}`,
+      ? [['Bill discount',
         `-${money(doc.billDiscount)}`, 'Bill discount']] : []),
     ...(showTax && nz(doc.tax)
       ? [[`Tax${pctSuffix(doc.taxPct)}`, money(doc.tax), 'Tax']] : []),
@@ -694,20 +704,23 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
     ? `<div data-you-saved="1" class="print-band" style="margin-top:8px;background:${ink};color:#fff;text-align:center;font-size:${paper === 'thermal' ? '12px' : '13px'};font-weight:900;padding:5px 8px;border-radius:3px;">You Saved ${esc(money(savedValue))}</div>` : '';
   const totals = `${payStatusHtml}<div class="tpl-totals"><table style="margin-left:auto;width:${paper === 'thermal' ? '100%' : design === 'spreadsheet-dense' ? '320px' : '260px'};"><tbody>${totalsRows.map(([k, v, label]) => `<tr${/^(grand\s+)?total$/i.test(String(label || '').trim()) ? ' class="tpl-grand-total"' : ''}><td style="border:none;padding:3px 4px;">${k}</td><td style="border:none;padding:3px 4px;text-align:right;white-space:nowrap;">${v}</td></tr>`).join('')}</tbody></table></div>${amountWordsHtml}${youSavedHtml}`;
 
+  // Compact footer block (Malik, 2026-12-21): note/closing/credit in
+  // small type so they stop eating thermal paper; still bold black.
+  const footerPx = paper === 'thermal' ? '9px' : '10px';
   const footerNote = doc.remarks && showRemarks
-    ? `<p style="font-size:12px;font-weight:600;">Remarks: ${esc(doc.remarks)}</p>` : '';
-  const closing = doc.closing ? `<p style="text-align:center;font-size:12px;font-weight:700;">${esc(doc.closing)}</p>` : '';
+    ? `<p${urduAttrs(doc.remarks)} style="font-size:${footerPx};font-weight:600;margin:2px 0;${urduStyle(doc.remarks)}">Remarks: ${urduText(doc.remarks)}</p>` : '';
+  const closing = doc.closing ? `<p${urduAttrs(doc.closing)} style="text-align:center;font-size:${footerPx};font-weight:700;margin:2px 0;${urduStyle(doc.closing)}">${urduText(doc.closing)}</p>` : '';
   // A custom footerNote replaces the shop note for that template.
   const customFooter = opts && opts.footerNote
-    ? `<p style="text-align:center;font-size:12px;font-weight:800;">${esc(opts.footerNote)}</p>` : '';
+    ? `<p${urduAttrs(opts.footerNote)} style="text-align:center;font-size:${footerPx};font-weight:800;margin:2px 0;${urduStyle(opts.footerNote)}">${urduText(opts.footerNote)}</p>` : '';
   const footerSettingNote = !customFooter && setting.note
-    ? `<p dir="auto" style="text-align:center;font-size:12px;font-weight:700;line-height:1.9;">${esc(setting.note)}</p>` : '';
+    ? `<p${urduAttrs(setting.note)} style="text-align:center;font-size:${footerPx};font-weight:700;margin:2px 0;${urduStyle(setting.note)}">${urduText(setting.note)}</p>` : '';
   const staff = showStaff && doc.staffName
-    ? `<p style="font-size:12px;font-weight:600;">${esc(doc.staffLabel || 'Cashier')}: ${esc(doc.staffName)}</p>` : '';
+    ? `<p${urduAttrs(doc.staffName)} style="font-size:12px;font-weight:600;${urduStyle(doc.staffName)}">${esc(doc.staffLabel || 'Cashier')}: ${urduText(doc.staffName)}</p>` : '';
   const thankYou = opts && opts.showThankYou
-    ? `<p style="text-align:${alignment};font-size:12px;font-weight:800;">${esc(opts.thankYouText || 'Thank you!')}</p>` : '';
+    ? `<p${urduAttrs(opts.thankYouText)} style="text-align:${alignment};font-size:${footerPx};font-weight:800;margin:2px 0;${urduStyle(opts.thankYouText)}">${urduText(opts.thankYouText || 'Thank you!')}</p>` : '';
   const returnPolicy = opts && opts.returnPolicy
-    ? `<p style="text-align:${alignment};font-size:11px;font-weight:700;">${esc(opts.returnPolicy)}</p>` : '';
+    ? `<p${urduAttrs(opts.returnPolicy)} style="text-align:${alignment};font-size:${footerPx};font-weight:700;margin:2px 0;${urduStyle(opts.returnPolicy)}">${urduText(opts.returnPolicy)}</p>` : '';
   const bankHtml = tpl.showBankDetails && setting.bank_details
     ? `<div data-bank-details="1" style="border:1.5px solid ${ink};border-radius:3px;padding:6px 8px;margin-top:10px;font-size:${paper === 'thermal' ? '11px' : '12px'};font-weight:700;white-space:pre-wrap;overflow-wrap:anywhere;"><b>Bank details</b><br>${esc(String(setting.bank_details).trim())}</div>` : '';
   const qrSvg = tpl.showPaymentQr && setting.payment_qr_text
@@ -771,7 +784,7 @@ ${!isMinimal && doc.partyAddress ? `<div style="font-size:12px;font-weight:600;"
     : ['header', 'customer', 'meta', 'items', 'totals', 'footer'].map((id) => ({ id, type: 'section' }));
   const sectionsHtml = sectionList.map((sec) => {
     if (sec.type === 'text') {
-      return `<p data-block="${esc(sec.id)}" style="text-align:${esc(sec.align || 'center')};font-size:12px;font-weight:700;margin:${spacingPx}px 0;">${esc(sec.text || '')}</p>`;
+      return `<p data-block="${esc(sec.id)}"${urduAttrs(sec.text)} style="text-align:${esc(sec.align || 'center')};font-size:12px;font-weight:700;margin:${spacingPx}px 0;${urduStyle(sec.text)}">${urduText(sec.text || '')}</p>`;
     }
     if (sec.type === 'divider') {
       return dividerStyle === 'none' ? '' : `<div data-block="${esc(sec.id)}" style="border-top:${dividerCss};margin:${spacingPx}px 0;"></div>`;
@@ -863,7 +876,7 @@ ${bannerHtml}
 <main data-print-template="${esc(design)}" data-paper="${esc(paper)}" style="position:relative;">
 ${watermarkHtml}
 ${sectionsHtml}
-<div data-software-footer="1" style="text-align:center;margin-top:10px;padding-top:6px;border-top:1.5px solid #000;font-size:${paper === 'thermal' ? '10px' : '11px'};font-weight:800;overflow-wrap:anywhere;">${esc(SOFTWARE_FOOTER)}</div>
+<div data-software-footer="1" style="text-align:center;margin-top:6px;padding-top:4px;border-top:1px solid #000;font-size:${paper === 'thermal' ? '8px' : '9px'};font-weight:700;overflow-wrap:anywhere;">${esc(SOFTWARE_FOOTER)}</div>
 ${fbrHtml}
 ${feedLinesHtml}
 </main>

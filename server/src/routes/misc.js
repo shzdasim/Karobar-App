@@ -18,6 +18,7 @@ const { askCube, executeCubeTask, getCubeConfig, callProvider } = require('../se
 const { searchFormulationEverywhere } = require('../services/formulationSearch');
 const { buildSharePdfBuffer } = require('../services/pdfGenerator');
 const { filterZeroTotalsRows } = require('../services/printTotals');
+const { hasArabic, normalizeArabicText } = require('../services/invoicePrintExtras');
 const { getCachedSettings } = require('../services/settingsCache');
 const {
   isCustomTemplateId, findCustomTemplate, parseCustomTemplates,
@@ -167,6 +168,13 @@ function resolveEntityType(input) {
 function esc(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
+
+// Urdu share-HTML text needs explicit RTL + Urdu font stack, same as
+// printPreviews (SI-057034 footer read as nonsense without it).
+const urduAttrs = (v) => (hasArabic(v) ? ' dir="rtl" lang="ur"' : '');
+const urduStyle = (v) => (hasArabic(v)
+  ? "font-family:'Segoe UI',Tahoma,Arial,sans-serif;line-height:1.55;unicode-bidi:plaintext;" : '');
+const urduText = (v) => esc(hasArabic(v) ? normalizeArabicText(v) : v);
 
 // ---------- Document histories ----------
 // GET /api/document-histories/verify — hash-chain tamper check.
@@ -402,7 +410,7 @@ async function resolveShareContext(type, params) {
           totals: [
             ['Gross', fmtMoney(sym, inv.gross_amount)],
             ...(num(inv.item_discount) ? [['Item discount', `-${fmtMoney(sym, inv.item_discount)}`]] : []),
-            ...(num(inv.discount_amount) ? [[`Bill discount${num(inv.discount_percentage) ? ` (${num(inv.discount_percentage)}%)` : ''}`, `-${fmtMoney(sym, inv.discount_amount)}`]] : []),
+            ...(num(inv.discount_amount) ? [['Bill discount', `-${fmtMoney(sym, inv.discount_amount)}`]] : []),
             ...(num(inv.tax_amount) ? [[`Tax${num(inv.tax_percentage) ? ` (${num(inv.tax_percentage)}%)` : ''}`, fmtMoney(sym, inv.tax_amount)]] : []),
             ...(num(inv.advance_tax_amount) ? [[`Advance tax u/s 236H${num(inv.advance_tax_rate) ? ` @${num(inv.advance_tax_rate)}%` : ''}${inv.advance_tax_mode === 'absorb' ? ' (absorbed by seller)' : ''}`, fmtMoney(sym, inv.advance_tax_amount)]] : []),
             ...(num(inv.advance_tax_amount) && inv.advance_tax_cpr_no ? [['CPR No', String(inv.advance_tax_cpr_no)]] : []),
@@ -494,7 +502,7 @@ async function resolveShareContext(type, params) {
             ['Gross', fmtMoney(sym, items.length
               ? items.reduce((a, it) => a + num(it.sub), 0)
               : total - num(inv.tax_amount) + num(inv.discount_amount))],
-            ...(num(inv.discount_amount) ? [[`Bill discount${num(inv.discount_percentage) ? ` (${num(inv.discount_percentage)}%)` : ''}`, `-${fmtMoney(sym, inv.discount_amount)}`]] : []),
+            ...(num(inv.discount_amount) ? [['Bill discount', `-${fmtMoney(sym, inv.discount_amount)}`]] : []),
             ...(num(inv.tax_amount) ? [[`Tax${num(inv.tax_percentage) ? ` (${num(inv.tax_percentage)}%)` : ''}`, fmtMoney(sym, inv.tax_amount)]] : []),
             ...(num(inv.advance_tax_amount) ? [[`Advance tax u/s 236H${num(inv.advance_tax_rate) ? ` @${num(inv.advance_tax_rate)}%` : ''}`, fmtMoney(sym, inv.advance_tax_amount)]] : []),
             ...(num(inv.advance_tax_amount) && inv.advance_tax_cpr_no ? [['CPR No', String(inv.advance_tax_cpr_no)]] : []),
@@ -1200,9 +1208,9 @@ ${pd.message ? `<p>${esc(pd.message)}</p>` : ''}
 ${itemRows ? `<table><thead>${itemHead}</thead><tbody>${itemRows}</tbody></table>` : ''}
 ${sectionHtml}
 ${totalsRows ? `<table style="width:320px;margin-left:auto">${totalsRows}</table>` : ''}
-${pd.remarks ? `<p>Remarks: ${esc(pd.remarks)}</p>` : ''}
-${pd.closing ? `<p style="text-align:center;font-weight:700">${esc(pd.closing)}</p>` : ''}
-${meta.custom_template?.options?.footerNote ? `<p style="text-align:center;font-weight:800">${esc(meta.custom_template.options.footerNote)}</p>` : ''}
+${pd.remarks ? `<p${urduAttrs(pd.remarks)} style="font-size:11px;margin:3px 0;${urduStyle(pd.remarks)}">Remarks: ${urduText(pd.remarks)}</p>` : ''}
+${pd.closing ? `<p${urduAttrs(pd.closing)} style="text-align:center;font-size:11px;font-weight:700;margin:3px 0;${urduStyle(pd.closing)}">${urduText(pd.closing)}</p>` : ''}
+${meta.custom_template?.options?.footerNote ? `<p${urduAttrs(meta.custom_template.options.footerNote)} style="text-align:center;font-size:11px;font-weight:800;margin:3px 0;${urduStyle(meta.custom_template.options.footerNote)}">${urduText(meta.custom_template.options.footerNote)}</p>` : ''}
 </body></html>`;
       res.setHeader('Content-Type', 'text/html; charset=UTF-8');
       res.setHeader('Content-Disposition', `inline; filename="${meta.filename.replace(/\.pdf$/, '.html')}"`);

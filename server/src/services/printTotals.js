@@ -6,6 +6,19 @@
 // zero. Shared by the HTML renderer (printPreviews.js), the share PDF
 // (pdfGenerator.js) and the share HTML (routes/misc.js) so every
 // thermal/A4/custom/share output follows the same rule.
+//
+// Bottom discount is amount-only (Malik, 2026-12-21): a totals label
+// such as "Bill discount (8.16%)" prints as "Bill discount" beside
+// "-Rs. 80.00". Per-item Disc % in invoice rows is separate and stays.
+function normalizeTotalsLabel(label) {
+  const text = String(label ?? '');
+  if (!/discount/i.test(text)) return text;
+  return text
+    .replace(/\s*\(\s*-?\d+(?:\.\d+)?\s*%\s*\)/g, '')
+    .replace(/\s*@\s*-?\d+(?:\.\d+)?\s*%/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 const KEEP_ZERO_LABEL = /^(grand\s+)?total$|^amount$|closing balance|variance|difference|retail value/i;
 // Identifier rows are not money: a member/claim number prints as-is.
@@ -28,7 +41,7 @@ function filterZeroTotalsRows(rows) {
   const totalValue = totalRow ? parseRowValue(totalRow[1]) : null;
   const remainingRow = list.find(([k]) => /remaining|balance payable/i.test(String(k ?? '')));
   const remainingValue = remainingRow ? parseRowValue(remainingRow[1]) : null;
-  return list.filter(([k, v, bold]) => {
+  return list.map((row) => [normalizeTotalsLabel(row[0]), ...row.slice(1)]).filter(([k, v, bold]) => {
     const label = String(k ?? '').replace(/<[^>]*>/g, '').trim();
     const valueText = String(v ?? '').replace(/<[^>]*>/g, '').trim();
     if (!label || !valueText) return false;
@@ -51,4 +64,4 @@ function filterZeroTotalsRows(rows) {
   });
 }
 
-module.exports = { filterZeroTotalsRows, parseRowValue };
+module.exports = { filterZeroTotalsRows, parseRowValue, normalizeTotalsLabel };

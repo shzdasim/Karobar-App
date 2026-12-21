@@ -93,6 +93,7 @@ app.use(require('./services/documentHistory').auditTrail);
 // authMiddleware (line 81) would 401 it if it fell through to that router.
 app.use('/api/sale-invoices', require('./routes/pharmacyClinical'));
 app.use('/api/sale-invoices', require('./routes/saleInvoiceMakeRegular'));
+app.use('/api/sale-invoices', require('./routes/saleInvoiceHomeUse'));
 app.use('/api/sale-invoices', require('./routes/saleInvoices'));
 app.use('/api/purchase-invoices', require('./routes/purchaseInvoices'));
 // partyCredits BEFORE payments: payments.js has GET /:id which would swallow

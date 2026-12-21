@@ -314,3 +314,111 @@ test('migration: preview, convert, receivable zeroed, customer archived, idempot
   const preview2 = await api(adminToken, '/api/home-issues/migration/preview');
   assert.equal(preview2.json.customers.find((c) => c.customer.id === homeCustomerId).invoice_count, 0);
 });
+
+async function makeSaleInvoice({ qty = 10, price = 50, receive = null, type = 'debit', product = null } = {}) {
+  const pid = product || productId;
+  dbq(`INSERT INTO customers (name, phone) VALUES ('TEST HU Buyer ${Date.now()}-${Math.random()}','03001110002');`);
+  const customerId = Number(dbq('SELECT MAX(id) FROM customers;'));
+  const total = qty * price;
+  const r = await api(adminToken, '/api/sale-invoices', {
+    method: 'POST',
+    body: {
+      invoice_type: type, sale_type: 'retail', wholesale_type: 'unit',
+      customer_id: customerId, date: new Date().toISOString().slice(0, 10),
+      payment_method: 'cash', gross_amount: total, total,
+      total_receive: receive === null ? total : receive,
+      items: [{ product_id: pid, pack_size: 10, pack_quantity: qty / 10, unit_quantity: 0,
+        quantity: qty, price, sub_total: total, batch_number: 'EARLY' }],
+    },
+  });
+  assert.equal(r.status, 201, JSON.stringify(r.json).slice(0, 500));
+  return { id: r.json.id || Number(dbq('SELECT MAX(id) FROM sale_invoices;')), customerId, total };
+}
+const cashBalance = () => Number(dbq(
+  "SELECT COALESCE(SUM(current_balance),0) FROM accounts WHERE type='cash';"));
+
+test('sale conversion: paid cash returned, stock stays out, HU at cost, duplicate blocked', async () => {
+  const cashBeforeSale = cashBalance();
+  const sale = await makeSaleInvoice({ qty: 10 });
+  assert.equal(cashBalance(), cashBeforeSale + 500);
+  const stockBefore = Number(dbq(`SELECT quantity FROM products WHERE id=${productId};`));
+  const preview = await api(adminToken, `/api/sale-invoices/${sale.id}/home-use-preview`);
+  assert.equal(preview.status, 200, JSON.stringify(preview.json).slice(0, 400));
+  assert.equal(preview.json.total_cost, 450);
+  assert.equal(preview.json.bill_total, 500);
+  assert.equal(preview.json.money_to_return, 500);
+  assert.equal(preview.json.outstanding_removed, 0);
+  const conv = await api(adminToken, `/api/sale-invoices/${sale.id}/convert-home-use`, {
+    method: 'POST', body: { category_id: familyCatId, person_name: 'Malik' },
+  });
+  assert.equal(conv.status, 201, JSON.stringify(conv.json).slice(0, 500));
+  assert.match(conv.json.home_use_number, /^HU-\d{6}$/);
+  assert.equal(cashBalance(), cashBeforeSale);
+  assert.equal(Number(dbq(`SELECT quantity FROM products WHERE id=${productId};`)), stockBefore);
+  assert.equal(dbq(`SELECT status FROM sale_invoices WHERE id=${sale.id};`), 'reversed');
+  assert.equal(dbq(`SELECT source || '|' || total_cost FROM home_issues WHERE migrated_from_invoice_id=${sale.id};`),
+    'sale_conversion|450');
+  const again = await api(adminToken, `/api/sale-invoices/${sale.id}/convert-home-use`, {
+    method: 'POST', body: { category_id: familyCatId, person_name: 'Malik' },
+  });
+  assert.equal(again.status, 422);
+});
+
+test('sale conversion: credit udhar removed, part money returned, ledger gone', async () => {
+  const cashBeforeSale = cashBalance();
+  const sale = await makeSaleInvoice({ qty: 10, type: 'credit', receive: 200 });
+  const preview = await api(adminToken, `/api/sale-invoices/${sale.id}/home-use-preview`);
+  assert.equal(preview.json.money_to_return, 200);
+  assert.equal(preview.json.outstanding_removed, 300);
+  const conv = await api(adminToken, `/api/sale-invoices/${sale.id}/convert-home-use`, {
+    method: 'POST', body: { category_id: familyCatId, person_name: 'Ammi' },
+  });
+  assert.equal(conv.status, 201, JSON.stringify(conv.json).slice(0, 500));
+  assert.equal(cashBalance(), cashBeforeSale);
+  assert.equal(Number(dbq(`SELECT COUNT(*) FROM customer_ledgers WHERE sale_invoice_id=${sale.id};`)), 0);
+});
+
+test('sale conversion: salary category cuts employee advance; controlled needs note', async () => {
+  const sale = await makeSaleInvoice({ qty: 10 });
+  const before = Number(dbq(`SELECT advance_balance FROM employees WHERE id=${employeeId};`));
+  const conv = await api(adminToken, `/api/sale-invoices/${sale.id}/convert-home-use`, {
+    method: 'POST',
+    body: { category_id: salaryCatId, person_name: 'TEST HU Staff', employee_id: employeeId },
+  });
+  assert.equal(conv.status, 201, JSON.stringify(conv.json).slice(0, 500));
+  assert.equal(Number(dbq(`SELECT advance_balance FROM employees WHERE id=${employeeId};`)), before + 450);
+
+  dbq(`INSERT INTO customers (name) VALUES ('TEST HU Controlled Buyer');`);
+  const custId = Number(dbq("SELECT id FROM customers WHERE name='TEST HU Controlled Buyer';"));
+  dbq(`INSERT INTO sale_invoices (customer_id, posted_number, date, gross_amount, total,
+         total_receive, invoice_type, sale_type, status)
+       VALUES (${custId},'SI-HU-CTRL','2026-12-21',1000,1000,0,'credit','retail','posted');`);
+  const invId = Number(dbq("SELECT id FROM sale_invoices WHERE posted_number='SI-HU-CTRL';"));
+  dbq(`INSERT INTO sale_invoice_items (sale_invoice_id, product_id, pack_size, batch_number,
+         quantity, price, sub_total, cost_price_snapshot, pack_quantity, unit_quantity)
+       VALUES (${invId},${controlledId},10,'CTRL',10,100,1000,90,1,0);`);
+  const preview = await api(adminToken, `/api/sale-invoices/${invId}/home-use-preview`);
+  assert.equal(preview.json.controlled, true);
+  const noNote = await api(adminToken, `/api/sale-invoices/${invId}/convert-home-use`, {
+    method: 'POST', body: { category_id: familyCatId, person_name: 'Malik' },
+  });
+  assert.equal(noNote.status, 422);
+  const ok = await api(adminToken, `/api/sale-invoices/${invId}/convert-home-use`, {
+    method: 'POST', body: { category_id: familyCatId, person_name: 'Malik', note: 'Doctor prescription' },
+  });
+  assert.equal(ok.status, 201, JSON.stringify(ok.json).slice(0, 500));
+});
+
+test('sale conversion: PIN above threshold for cashier, manager PIN passes', async () => {
+  const sale = await makeSaleInvoice({ qty: 50 }); // cost 2250 > 2000
+  const blocked = await api(cashierToken, `/api/sale-invoices/${sale.id}/convert-home-use`, {
+    method: 'POST', body: { category_id: familyCatId, person_name: 'Malik' },
+  });
+  assert.equal(blocked.status, 422);
+  assert.equal(blocked.json.requires_pin, true);
+  assert.equal(dbq(`SELECT status FROM sale_invoices WHERE id=${sale.id};`), 'posted');
+  const ok = await api(cashierToken, `/api/sale-invoices/${sale.id}/convert-home-use`, {
+    method: 'POST', body: { category_id: familyCatId, person_name: 'Malik', manager_pin: '1234' },
+  });
+  assert.equal(ok.status, 201, JSON.stringify(ok.json).slice(0, 500));
+});
