@@ -49,6 +49,7 @@
 // Hosting product images on the relay is a Phase 2 item.
 'use strict';
 
+const crypto = require('crypto');
 const { pool } = require('../db');
 const { recordHistory } = require('./documentHistory');
 const customerAppSettings = require('./customerAppSettings');
@@ -405,6 +406,149 @@ async function buildSnapshot(db, settings, { now = new Date() } = {}) {
   return { profile, manifest, chunks, categories, brands, deals, image_audit: imageAudit };
 }
 
+// ---- Publish content hashes (Perf Batch 4 lane C) ---------------------------
+// A republish used to rewrite every chunk and then download the whole
+// catalogue back from Firestore just to find stale chunk ids. Now the
+// publisher hashes the snapshot CONTENT, remembers the hashes of the
+// last successful publish (customer_app_settings.
+// last_published_state_json), and hands the relay a plan: write only
+// chunks whose hash changed, delete stale chunk ids by remembered
+// count (chunk-<new> .. chunk-<previous-1>), never read the chunk
+// collection back.
+//
+// Volatile stamps are EXCLUDED from every hash — version /
+// published_at / catalogue_version change on every publish by
+// construction, so hashing them would make "unchanged" unreachable.
+// Everything a customer can see IS hashed: chunk products, and the
+// manifest + profile minus stamps — which includes deals, coupons
+// enabled, merchandising, categories/brands, counts, delivery fee,
+// ordering/open-now flags. A deal or banner change therefore changes
+// the manifest hash and republishes (manifest write, 0 chunk writes
+// if products did not move); a price change changes exactly its
+// chunk's hash.
+//
+// A no-change publish still writes the ONE manifest doc (fresh
+// version/published_at) and only then advances the local
+// last_published_at. That is deliberate, not a missed optimisation:
+// the watcher's stale-catalogue auto-republish (1h before the
+// stale_pause_hours ordering pause) keys freshness off
+// last_published_at and marks Firebase healthy when publish returns.
+// A zero-I/O "publish" would advance freshness and health without
+// proving the relay is reachable — a dead Firebase would look fresh
+// for another ~11h while ordering stayed open on a stale catalogue.
+// One manifest write proves contact; unchanged chunks cost nothing.
+// Chunk docs keep the version/published_at stamps of the publish
+// that last changed them (mixed stamps across chunks are expected;
+// the app reads version from the manifest and products from chunks,
+// and validates neither stamp).
+//
+// State is keyed to the relay identity (relay.stateKey: file dir, or
+// 'firebase'). A relay switch, missing/corrupt state, or an explicit
+// force publish ignores the hashes and writes every chunk; the
+// previous chunk count then comes from the publish log, and if even
+// that is unknown the relay falls back to an ids-only sweep
+// (Firestore select() with no fields — ids, no document bodies).
+
+function canonicalStringify(value) {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value) ?? 'null';
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalStringify).join(',')}]`;
+  }
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalStringify(value[k])}`).join(',')}}`;
+}
+
+function contentHash(value) {
+  return crypto.createHash('sha256')
+    .update(canonicalStringify(value), 'utf8').digest('hex');
+}
+
+function hashChunk(chunk) {
+  return contentHash({
+    v: chunk.v, chunk_index: chunk.chunk_index, products: chunk.products,
+  });
+}
+
+function hashManifest(manifest, profile) {
+  const { version, published_at, ...manifestContent } = manifest;
+  const { catalogue_version, published_at: profilePublishedAt, ...profileContent } = profile;
+  return contentHash({ manifest: manifestContent, profile: profileContent });
+}
+
+function computePublishHashes({ manifest, chunks, profile }) {
+  return {
+    manifestHash: hashManifest(manifest, profile),
+    chunkHashes: chunks.map(hashChunk),
+  };
+}
+
+function relayStateKey(relay) {
+  return String(relay?.stateKey || relay?.kind || 'unknown');
+}
+
+// Previous publish state for THIS relay, or null. previousChunkCount
+// is returned separately: even with no usable hashes (first publish
+// after upgrade, corrupt state) the publish log remembers how many
+// chunks the last successful publish left on the relay, so stale ids
+// can still be deleted by count. It is null only when nothing is
+// known (never published here, or the relay identity changed — the
+// log then describes a different relay), which tells the relay to
+// do its one-time ids-only sweep.
+async function loadPublishState(db, relay) {
+  let state = null;
+  try {
+    const [rows] = await db.query(
+      'SELECT last_published_state_json FROM customer_app_settings WHERE id = 1 LIMIT 1');
+    const raw = rows[0]?.last_published_state_json;
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.v === 1
+        && typeof parsed.manifest_hash === 'string'
+        && Array.isArray(parsed.chunk_hashes)
+        && parsed.chunk_hashes.every((h) => typeof h === 'string')) {
+        state = parsed;
+      }
+    }
+  } catch { /* column/state unreadable: full write, never a failed publish */ }
+  if (state && state.relay_key !== relayStateKey(relay)) {
+    return { state: null, previousChunkCount: null };
+  }
+  if (state) {
+    return {
+      state,
+      previousChunkCount: Number.isInteger(state.chunk_count)
+        ? state.chunk_count : state.chunk_hashes.length,
+    };
+  }
+  try {
+    const [logs] = await db.query(
+      `SELECT chunk_count FROM customer_app_publish_log
+        WHERE result = 'success' ORDER BY id DESC LIMIT 1`);
+    if (logs.length && Number.isInteger(Number(logs[0].chunk_count))) {
+      return { state: null, previousChunkCount: Number(logs[0].chunk_count) };
+    }
+  } catch { /* log unreadable: ids-only sweep */ }
+  return { state: null, previousChunkCount: null };
+}
+
+function buildPublishPlan({ manifestHash, chunkHashes }, { state, previousChunkCount }, { force = false } = {}) {
+  const usable = !force && state ? state : null;
+  const unchanged = Boolean(usable)
+    && usable.manifest_hash === manifestHash
+    && usable.chunk_hashes.length === chunkHashes.length
+    && usable.chunk_hashes.every((h, i) => h === chunkHashes[i]);
+  return {
+    unchanged,
+    manifest_hash: manifestHash,
+    chunk_hashes: chunkHashes,
+    previous_chunk_hashes: usable ? usable.chunk_hashes : null,
+    // A forced publish still deletes stale ids by remembered count.
+    previous_chunk_count: previousChunkCount,
+  };
+}
+
 // ---- Publish ---------------------------------------------------------------
 
 function formatDbDatetime(d) {
@@ -429,6 +573,7 @@ async function logPublish(db, { version, publishedAt, productCount, chunkCount, 
 // service trusts its caller.
 async function publishCatalogue(db, relay, {
   settings = null, userId = null, terminalId = null, now = new Date(),
+  force = false,
 } = {}) {
   const effectiveSettings = settings || await customerAppSettings.getSettings();
   const snapshot = await buildSnapshot(db, effectiveSettings, { now });
@@ -449,8 +594,16 @@ async function publishCatalogue(db, relay, {
     throw err;
   }
 
+  // Hash-skip plan (see the hash section above). The banned-field
+  // scan above runs on the FULL snapshot every publish, changed or
+  // not — skipping chunk writes never skips the scan.
+  const hashes = computePublishHashes(snapshot);
+  const previous = await loadPublishState(db, relay);
+  const plan = buildPublishPlan(hashes, previous, { force });
+
+  let relayResult;
   try {
-    await relay.writeSnapshot(manifest, chunks, profile);
+    relayResult = await relay.writeSnapshot(manifest, chunks, profile, plan);
   } catch (e) {
     await logPublish(db, {
       version: manifest.version, publishedAt: now,
@@ -459,13 +612,48 @@ async function publishCatalogue(db, relay, {
     });
     throw e;
   }
+  // Relays that predate the plan argument write everything and
+  // report no stats; say so honestly instead of inventing counts.
+  const publishStats = {
+    unchanged: plan.unchanged,
+    forced: Boolean(force),
+    chunks_written: relayResult?.chunks_written ?? chunks.length,
+    chunks_skipped: relayResult?.chunks_skipped ?? 0,
+    stale_chunks_deleted: relayResult?.stale_chunks_deleted ?? null,
+    manifest_written: relayResult?.manifest_written ?? true,
+  };
 
+  // Freshness advances only after the relay accepted the manifest
+  // (unchanged publishes included — that write is the proof of
+  // contact the stale-pause logic relies on).
   await db.query(
     `UPDATE customer_app_settings
         SET last_published_at = ?, last_published_version = ?,
             last_published_count = ?
       WHERE id = 1`,
     [formatDbDatetime(now), manifest.version, manifest.product_count]);
+  // Remember hashes for the next publish. Best-effort by design: if
+  // this write fails (e.g. state column not migrated yet) the
+  // catalogue is still published and fresh, and the next publish
+  // simply writes every chunk again — safe degradation, logged.
+  try {
+    await db.query(
+      `UPDATE customer_app_settings
+          SET last_published_state_json = ?
+        WHERE id = 1`,
+      [JSON.stringify({
+        v: 1,
+        relay_key: relayStateKey(relay),
+        manifest_hash: hashes.manifestHash,
+        chunk_hashes: hashes.chunkHashes,
+        chunk_count: chunks.length,
+        version: manifest.version,
+        published_at: manifest.published_at,
+      })]);
+  } catch (e) {
+    console.error('[customer-app] publish state not saved '
+      + `(next publish rewrites all chunks): ${e.message}`);
+  }
   await logPublish(db, {
     version: manifest.version, publishedAt: now,
     productCount: manifest.product_count, chunkCount: manifest.chunk_count,
@@ -478,7 +666,8 @@ async function publishCatalogue(db, relay, {
     entityId: 1,
     action: 'published',
     reason: `Customer catalogue published (${manifest.product_count} products, `
-      + `${manifest.chunk_count} chunks, relay: ${relay.kind || 'unknown'})`,
+      + `${manifest.chunk_count} chunks, relay: ${relay.kind || 'unknown'}`
+      + `${plan.unchanged ? ', unchanged — manifest refreshed only' : ''})`,
     before: null,
     after: {
       version: manifest.version,
@@ -488,9 +677,13 @@ async function publishCatalogue(db, relay, {
       deal_count: (manifest.deals || []).length,
       products_with_image: imageAudit?.with_image ?? null,
       products_without_image: imageAudit?.without_image ?? null,
+      unchanged: publishStats.unchanged,
+      chunks_written: publishStats.chunks_written,
+      chunks_skipped: publishStats.chunks_skipped,
+      stale_chunks_deleted: publishStats.stale_chunks_deleted,
     },
   });
-  return { manifest, profile, image_audit: imageAudit };
+  return { manifest, profile, image_audit: imageAudit, publish: publishStats };
 }
 
 async function getPublishStatus(db = pool) {
@@ -519,4 +712,6 @@ module.exports = {
   buildSnapshot,
   publishCatalogue,
   getPublishStatus,
+  computePublishHashes,
+  buildPublishPlan,
 };

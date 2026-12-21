@@ -279,19 +279,75 @@ async function calculateOpeningBalance(conn, customerId, from) {
 }
 
 // Shared ledger view builder used by index and print.
-async function buildLedgerView(conn, customerId, from, to) {
+//
+// Perf Batch 4 (audit M6): optional recent window. With `recent=N`
+// only the last N entries (entry_date/id order, the same order the
+// full view sorts by) are returned, instead of the party's entire
+// history (heavy party measured 2.3MB in the audit). Money stays
+// exact:
+//  - summary.opening_balance is carried forward over every hidden
+//    older entry (SQL aggregate of the same running-balance deltas
+//    the full view applies row by row), so every shown row's
+//    running_balance is identical to the full-history view;
+//  - summary.net_balance is the full-range net (SQL aggregate over
+//    all entries in range), identical to the full view;
+//  - total_invoiced / received_on_invoice / payments_credited describe
+//    the shown entries only, exactly like a from/to date-filtered
+//    view already did.
+// No `recent` (or all=1 at the route) returns the full history
+// unchanged; print never passes recent, so print stays full/range.
+async function buildLedgerView(conn, customerId, from, to, recent = null) {
   const toPlusOne = to ? (() => { const d = new Date(to + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); })() : null;
+  const rangeParams = [...(from ? [from] : []), ...(toPlusOne ? [toPlusOne] : [])];
+  let window = null;
+  let cutoff = null; // { d, id } first shown entry; null = show all in range
+  if (recent) {
+    const [[cnt]] = await conn.query(
+      `SELECT COUNT(*) AS c FROM (
+         SELECT id FROM sale_invoices
+         WHERE customer_id = ? AND invoice_type = 'credit' AND (status IS NULL OR status != 'reversed')
+         ${from ? 'AND date >= ?' : ''} ${toPlusOne ? 'AND date < ?' : ''}
+         UNION ALL
+         SELECT id FROM customer_ledgers
+         WHERE customer_id = ? AND entry_type IN ('payment','manual')
+         ${from ? 'AND entry_date >= ?' : ''} ${toPlusOne ? 'AND entry_date < ?' : ''}
+       ) all_entries`,
+      [customerId, ...rangeParams, customerId, ...rangeParams]);
+    const totalEntries = Number(cnt.c);
+    if (totalEntries > recent) {
+      const [cutRows] = await conn.query(
+        `SELECT d, id FROM (
+           SELECT date AS d, id FROM sale_invoices
+           WHERE customer_id = ? AND invoice_type = 'credit' AND (status IS NULL OR status != 'reversed')
+           ${from ? 'AND date >= ?' : ''} ${toPlusOne ? 'AND date < ?' : ''}
+           UNION ALL
+           SELECT entry_date AS d, id FROM customer_ledgers
+           WHERE customer_id = ? AND entry_type IN ('payment','manual')
+           ${from ? 'AND entry_date >= ?' : ''} ${toPlusOne ? 'AND entry_date < ?' : ''}
+         ) all_entries ORDER BY d DESC, id DESC LIMIT 1 OFFSET ?`,
+        [customerId, ...rangeParams, customerId, ...rangeParams, recent - 1]);
+      if (cutRows.length) cutoff = { d: String(cutRows[0].d).slice(0, 10), id: Number(cutRows[0].id) };
+    }
+    window = { recent, total_entries: totalEntries, has_older: Boolean(cutoff) };
+  }
+  // Shown rows: at/after the cutoff. Ties on (date,id) across the two
+  // sources are both shown, so shown_entries can exceed `recent` by
+  // the tie count — opening/net aggregates below use the strict
+  // before-cutoff complement, keeping the split exact.
+  const mpWindow = cutoff ? 'AND (entry_date > ? OR (entry_date = ? AND id >= ?))' : '';
+  const invWindow = cutoff ? 'AND (date > ? OR (date = ? AND id >= ?))' : '';
+  const windowParams = cutoff ? [cutoff.d, cutoff.d, cutoff.id] : [];
   const [mpRows] = await conn.query(
     `SELECT * FROM customer_ledgers WHERE customer_id = ? AND entry_type IN ('payment','manual')
-     ${from ? 'AND entry_date >= ?' : ''} ${toPlusOne ? 'AND entry_date < ?' : ''}
+     ${from ? 'AND entry_date >= ?' : ''} ${toPlusOne ? 'AND entry_date < ?' : ''} ${mpWindow}
      ORDER BY entry_date ASC, id ASC`,
-    [customerId, ...(from ? [from] : []), ...(toPlusOne ? [toPlusOne] : [])]);
+    [customerId, ...rangeParams, ...windowParams]);
   const [invoices] = await conn.query(
     `SELECT id, posted_number, date, total, total_receive FROM sale_invoices
      WHERE customer_id = ? AND invoice_type = 'credit' AND (status IS NULL OR status != 'reversed')
-     ${from ? 'AND date >= ?' : ''} ${toPlusOne ? 'AND date < ?' : ''}
+     ${from ? 'AND date >= ?' : ''} ${toPlusOne ? 'AND date < ?' : ''} ${invWindow}
      ORDER BY date ASC, id ASC`,
-    [customerId, ...(from ? [from] : []), ...(toPlusOne ? [toPlusOne] : [])]);
+    [customerId, ...rangeParams, ...windowParams]);
   const allocated = await allocatedByInvoice(conn, 'sale_invoice', invoices.map((i) => i.id));
   const invoiceRows = invoices.map((inv) => {
     const total = Number(inv.total || 0);
@@ -337,7 +393,62 @@ async function buildLedgerView(conn, customerId, from, to) {
     const d = String(a.entry_date || '').localeCompare(String(b.entry_date || ''));
     return d !== 0 ? d : Number(a.id) - Number(b.id);
   });
-  const openingBalance = await calculateOpeningBalance(conn, customerId, from);
+  let openingBalance = await calculateOpeningBalance(conn, customerId, from);
+  let netOverride = null;
+  if (cutoff) {
+    // Aggregates over the whole range: hidden-prefix running deltas
+    // (for the carried opening) + full-range summary totals (for the
+    // exact net). CASE forms mirror the JS row formulas below,
+    // including clamps; amounts are DECIMAL(15,2) so SQL SUM + r2
+    // lands on the same paisa as the row-by-row JS sums.
+    const allocJoin = `LEFT JOIN (
+        SELECT pa.invoice_id, SUM(pa.amount) AS alloc FROM payment_allocations pa
+        JOIN payments p ON p.id = pa.payment_id AND p.status = 'posted'
+        WHERE pa.invoice_type = 'sale_invoice' GROUP BY pa.invoice_id
+      ) a ON a.invoice_id = si.id`;
+    const cashRecv = `CASE WHEN si.total <= 0 THEN 0
+        WHEN (si.total_receive - COALESCE(a.alloc, 0)) <= 0 THEN 0
+        WHEN (si.total_receive - COALESCE(a.alloc, 0)) >= si.total THEN si.total
+        ELSE (si.total_receive - COALESCE(a.alloc, 0)) END`;
+    const invDelta = `CASE WHEN si.total <= 0 THEN 0
+        WHEN (si.total_receive - COALESCE(a.alloc, 0)) <= 0 THEN si.total
+        WHEN (si.total_receive - COALESCE(a.alloc, 0)) >= si.total THEN 0
+        ELSE si.total - (si.total_receive - COALESCE(a.alloc, 0)) END`;
+    const [[invAgg]] = await conn.query(
+      `SELECT COALESCE(SUM(CASE WHEN (si.date < ? OR (si.date = ? AND si.id < ?))
+                               THEN (${invDelta}) ELSE 0 END), 0) AS pre_delta,
+              COALESCE(SUM(si.total), 0) AS invoiced,
+              COALESCE(SUM(${cashRecv}), 0) AS cash_received
+       FROM sale_invoices si ${allocJoin}
+       WHERE si.customer_id = ? AND invoice_type = 'credit'
+         AND (status IS NULL OR status != 'reversed')
+         ${from ? 'AND si.date >= ?' : ''} ${toPlusOne ? 'AND si.date < ?' : ''}`,
+      [cutoff.d, cutoff.d, cutoff.id, customerId, ...rangeParams]);
+    const [[mpAgg]] = await conn.query(
+      `SELECT COALESCE(SUM(CASE WHEN (entry_date < ? OR (entry_date = ? AND id < ?))
+              THEN CASE WHEN entry_type = 'manual'
+                        THEN CASE WHEN invoice_total < 0 THEN invoice_total - total_received
+                                  WHEN invoice_total - total_received > 0 THEN invoice_total - total_received
+                                  ELSE 0 END
+                        WHEN money_direction = 'paid' THEN credited_amount
+                        ELSE -credited_amount END
+              ELSE 0 END), 0) AS pre_delta,
+              COALESCE(SUM(CASE WHEN entry_type = 'manual' THEN invoice_total ELSE 0 END), 0) AS invoiced,
+              COALESCE(SUM(CASE WHEN entry_type = 'manual' THEN total_received ELSE 0 END), 0) AS cash_received,
+              COALESCE(SUM(CASE WHEN entry_type = 'payment'
+                        THEN CASE WHEN money_direction = 'paid' THEN -credited_amount
+                                  ELSE credited_amount END
+                        ELSE 0 END), 0) AS payments_credited
+       FROM customer_ledgers
+       WHERE customer_id = ? AND entry_type IN ('payment','manual')
+         ${from ? 'AND entry_date >= ?' : ''} ${toPlusOne ? 'AND entry_date < ?' : ''}`,
+      [cutoff.d, cutoff.d, cutoff.id, customerId, ...rangeParams]);
+    const fullInvoiced = Number(invAgg.invoiced) + Number(mpAgg.invoiced);
+    const fullCashReceived = Number(invAgg.cash_received) + Number(mpAgg.cash_received);
+    netOverride = r2(openingBalance + (fullInvoiced - fullCashReceived)
+      - Number(mpAgg.payments_credited));
+    openingBalance = r2(openingBalance + Number(invAgg.pre_delta) + Number(mpAgg.pre_delta));
+  }
   let running = openingBalance;
   for (const row of all) {
     if (row.entry_type === 'invoice') running += Number(row._cash_balance_remaining ?? row.balance_remaining ?? 0);
@@ -364,8 +475,13 @@ async function buildLedgerView(conn, customerId, from, to) {
     total_invoiced: r2(totalInvoiced),
     received_on_invoice: r2(receivedOnInv),
     payments_credited: r2(paymentsCred),
-    net_balance: r2(openingBalance + (totalInvoiced - cashReceivedOnInv) - paymentsCred),
+    net_balance: netOverride !== null ? netOverride
+      : r2(openingBalance + (totalInvoiced - cashReceivedOnInv) - paymentsCred),
   };
+  if (window) {
+    window.shown_entries = all.length;
+    return { data: all, summary, window };
+  }
   return { data: all, summary };
 }
 
@@ -435,7 +551,13 @@ router.get('/', requirePerm('customer-ledger.view'), async (req, res, next) => {
       });
     }
     await ensureLedgerColumns();
-    const view = await buildLedgerView(pool, customerId, req.query.from || null, req.query.to || null);
+    // Perf Batch 4: opt-in recent window (?recent=500); absent or
+    // ?all=1 returns the full history exactly as before.
+    const recentRaw = Number(req.query.recent);
+    const recent = req.query.all === '1' || req.query.all === 'true'
+      ? null
+      : (Number.isInteger(recentRaw) && recentRaw > 0 ? Math.min(recentRaw, 5000) : null);
+    const view = await buildLedgerView(pool, customerId, req.query.from || null, req.query.to || null, recent);
     res.json(serialize(view));
   } catch (e) { next(e); }
 });

@@ -1115,59 +1115,182 @@ export function capHistoryBatch({ chats = [], contacts = [], messages = [] } = {
 // ---------------------------------------------------------------------------
 // Outbox — at-least-once delivery of sidecar events to the main backend.
 // ---------------------------------------------------------------------------
-// Persisted as JSON next to the auth dir; writes are atomic (tmp + rename)
-// so a crash mid-write never leaves a torn file. Events are retried with
-// exponential backoff; after MAX_ATTEMPTS failures an event moves to `dead`
-// (still persisted and surfaced in /status) — never silently dropped.
+// Perf Batch 4 (audit Q13/M15): the old layout kept live + dead in ONE
+// pretty-printed JSON file, rewritten in full with fsync on EVERY
+// enqueue — with 5,000 dead letters that was ~19 s of sync writes per
+// 1,000 enqueues, and dead[] grew without bound. Layout now:
+//   <file>            snapshot of the LIVE queue only: { items: [...] }
+//   <file>.journal    append-only enqueue log, one JSON line per item
+//   <name>-dead.json  dead letters only: { dead: [...] }, capped
+// Enqueue appends one line + fsync (same durability as before: enqueue
+// returns only after the event is on disk), so its cost no longer
+// depends on queue or dead-letter size. save() — called at flush end,
+// revive and shutdown — compacts: atomic snapshot (tmp + fsync +
+// rename, as before), then journal truncate, then the dead file ONLY
+// if dead changed. Crash between snapshot and truncate is safe: load
+// replays the journal and dedupes by per-enqueue uid. A torn final
+// journal line (power loss mid-append) is skipped on load — that
+// enqueue never returned, the same loss boundary as a crash mid-save
+// before. Flush is linear (one filter pass, not one per item).
+// Events are retried with exponential backoff; after MAX_ATTEMPTS
+// failures an event moves to `dead` (persisted, surfaced in /status,
+// revivable) — never silently dropped, but capped at the most recent
+// OUTBOX_MAX_DEAD so a permanently-rejecting backend cannot grow the
+// file (and every save) forever. Pruned counts are logged + counted.
 export const OUTBOX_MAX_ATTEMPTS = 10;
+export const OUTBOX_MAX_DEAD = 200;
+
+let outboxUidCounter = 0;
+function nextOutboxUid() {
+  outboxUidCounter += 1;
+  return `${Date.now().toString(36)}-${process.pid}-${outboxUidCounter}-${crypto.randomBytes(4).toString("hex")}`;
+}
 
 export class Outbox {
-  constructor({ filePath, postEvent, maxAttempts = OUTBOX_MAX_ATTEMPTS, onError = null } = {}) {
+  constructor({ filePath, postEvent, maxAttempts = OUTBOX_MAX_ATTEMPTS, maxDead = OUTBOX_MAX_DEAD, onError = null } = {}) {
     if (!filePath) throw new Error("Outbox requires filePath");
     if (typeof postEvent !== "function") throw new Error("Outbox requires postEvent");
     this.filePath = filePath;
+    this.journalPath = `${filePath}.journal`;
+    this.deadPath = filePath.endsWith(".json")
+      ? `${filePath.slice(0, -".json".length)}-dead.json`
+      : `${filePath}-dead.json`;
     this.postEvent = postEvent;
     this.maxAttempts = maxAttempts;
+    this.maxDead = Math.max(0, Math.floor(Number(maxDead)) || 0);
     this.onError = onError;
     this.items = [];
     this.dead = [];
+    this.deadPrunedTotal = 0;
+    this.deadDirty = false;
+    this.journalFd = null;
     this.lastError = null;
     this.flushing = false;
     this.load();
   }
 
-  load() {
+  // Read one JSON file; corrupt -> rename aside + null (never kill the
+  // agent, orphaned file preserved for manual inspection).
+  readJsonFile(file) {
     try {
-      if (!fs.existsSync(this.filePath)) {
-        this.items = [];
-        this.dead = [];
-        return;
-      }
-      const parsed = JSON.parse(fs.readFileSync(this.filePath, "utf8"));
-      this.items = Array.isArray(parsed?.items) ? parsed.items : [];
-      this.dead = Array.isArray(parsed?.dead) ? parsed.dead : [];
+      if (!fs.existsSync(file)) return null;
+      return JSON.parse(fs.readFileSync(file, "utf8"));
     } catch (err) {
-      // A corrupt outbox must not kill the agent: keep the file aside and
-      // start empty (the orphaned file is preserved for manual inspection).
       this.lastError = `outbox_load_failed: ${err?.message || err}`;
-      try {
-        fs.renameSync(this.filePath, `${this.filePath}.corrupt-${Date.now()}`);
-      } catch { /* ignore */ }
-      this.items = [];
-      this.dead = [];
+      try { fs.renameSync(file, `${file}.corrupt-${Date.now()}`); } catch { /* ignore */ }
+      return null;
     }
   }
 
-  // Atomic persist: write tmp in the same dir, fsync, rename over the file.
-  save() {
-    const dir = path.dirname(this.filePath);
+  load() {
+    const snapshot = this.readJsonFile(this.filePath);
+    this.items = Array.isArray(snapshot?.items) ? snapshot.items : [];
+    // Legacy single-file layout carried dead[] in the snapshot; the
+    // dead sidecar is authoritative once written. Merge legacy-first
+    // (it is older), dedupe by uid in case a crash interrupted the
+    // migration save after the sidecar landed.
+    const legacyDead = Array.isArray(snapshot?.dead) ? snapshot.dead : [];
+    const sidecar = this.readJsonFile(this.deadPath);
+    const sidecarDead = Array.isArray(sidecar?.dead) ? sidecar.dead : [];
+    const seenDead = new Set();
+    this.dead = [];
+    for (const item of [...legacyDead, ...sidecarDead]) {
+      if (item?.uid) {
+        if (seenDead.has(item.uid)) continue;
+        seenDead.add(item.uid);
+      }
+      this.dead.push(item);
+    }
+    // Items written before uids existed get one now, so journal replay
+    // and future snapshots can dedupe exactly.
+    for (const item of [...this.items, ...this.dead]) {
+      if (item && !item.uid) item.uid = nextOutboxUid();
+    }
+    // Replay enqueues appended since the last snapshot compaction.
+    let replayed = 0;
+    try {
+      if (fs.existsSync(this.journalPath)) {
+        const known = new Set(this.items.map((i) => i.uid));
+        for (const line of fs.readFileSync(this.journalPath, "utf8").split("\n")) {
+          if (!line.trim()) continue;
+          let entry;
+          try { entry = JSON.parse(line); } catch { continue; } // torn tail line
+          const item = entry?.item;
+          if (!item || typeof item !== "object" || !item.uid || known.has(item.uid)) continue;
+          known.add(item.uid);
+          this.items.push(item);
+          replayed += 1;
+        }
+      }
+    } catch (err) {
+      this.lastError = `outbox_load_failed: ${err?.message || err}`;
+    }
+    const pruned = this.pruneDead();
+    // Compact once if load migrated anything (legacy dead, replayed
+    // journal, pruned dead): snapshot without dead, dead sidecar,
+    // empty journal — the steady-state layout from here on.
+    if (legacyDead.length || replayed || pruned) {
+      this.deadDirty = true;
+      try { this.save(); } catch (err) { this.lastError = `outbox_save_failed: ${err?.message || err}`; }
+    }
+  }
+
+  // Cap dead letters at the most recent maxDead. Returns pruned count;
+  // every prune is logged (count only, never bodies) and totalled for
+  // /status so the cap is visible, not silent.
+  pruneDead() {
+    if (this.dead.length <= this.maxDead) return 0;
+    const pruned = this.dead.length - this.maxDead;
+    this.dead = this.maxDead === 0 ? [] : this.dead.slice(-this.maxDead);
+    this.deadPrunedTotal += pruned;
+    this.deadDirty = true;
+    console.log(`[WhatsApp Agent] outbox dead-letter cap ${this.maxDead}: pruned ${pruned} oldest dead event(s), ${this.deadPrunedTotal} pruned since start`);
+    return pruned;
+  }
+
+  writeFileAtomic(file, contents) {
+    const dir = path.dirname(file);
     fs.mkdirSync(dir, { recursive: true });
-    const tmp = `${this.filePath}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify({ items: this.items, dead: this.dead }, null, 2), "utf8");
+    const tmp = `${file}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, contents, "utf8");
     const fd = fs.openSync(tmp, "r");
     try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-    fs.renameSync(tmp, this.filePath);
-    try { fs.chmodSync(this.filePath, 0o600); } catch { /* best-effort */ }
+    fs.renameSync(tmp, file);
+    try { fs.chmodSync(file, 0o600); } catch { /* best-effort */ }
+  }
+
+  journalAppend(item) {
+    if (this.journalFd === null) {
+      fs.mkdirSync(path.dirname(this.journalPath), { recursive: true });
+      const existed = fs.existsSync(this.journalPath);
+      this.journalFd = fs.openSync(this.journalPath, "a", 0o600);
+      if (!existed) { try { fs.chmodSync(this.journalPath, 0o600); } catch { /* best-effort */ } }
+    }
+    fs.writeSync(this.journalFd, `${JSON.stringify({ op: "enqueue", item })}\n`);
+    fs.fsyncSync(this.journalFd);
+  }
+
+  // Compact: atomic live-queue snapshot, journal truncate, dead sidecar
+  // only when dead changed since the last write. Snapshot BEFORE
+  // truncate: a crash in between replays journal lines the snapshot
+  // already contains, and load dedupes them by uid.
+  save() {
+    this.writeFileAtomic(this.filePath, JSON.stringify({ items: this.items }));
+    try {
+      if (this.journalFd !== null) {
+        fs.ftruncateSync(this.journalFd, 0);
+        fs.fsyncSync(this.journalFd);
+      } else if (fs.existsSync(this.journalPath)) {
+        fs.writeFileSync(this.journalPath, "", "utf8");
+      }
+    } catch (err) {
+      // A stale journal only replays deduped uids on next load.
+      this.lastError = `outbox_save_failed: ${err?.message || err}`;
+    }
+    if (this.deadDirty) {
+      this.writeFileAtomic(this.deadPath, JSON.stringify({ dead: this.dead }));
+      this.deadDirty = false;
+    }
   }
 
   get pendingCount() {
@@ -1200,12 +1323,14 @@ export class Outbox {
       this.items.push({ ...rest, attempts: 0, next_retry_at: 0 });
     }
     this.dead = [];
+    this.deadDirty = true;
     try { this.save(); } catch (err) { this.lastError = `outbox_save_failed: ${err?.message || err}`; }
     return n;
   }
 
   enqueue(event) {
     const item = {
+      uid: nextOutboxUid(),
       id: event?.provider_message_id || `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       event,
       attempts: 0,
@@ -1213,8 +1338,12 @@ export class Outbox {
       last_error: null,
       enqueued_at: new Date().toISOString(),
     };
+    // Journal first (append + fsync), then memory: enqueue returns only
+    // after the event is durable, exactly as the old full-file save
+    // guaranteed — at O(1) cost regardless of backlog/dead size. On a
+    // journal failure the item still queues in memory for delivery.
+    try { this.journalAppend(item); } catch (err) { this.lastError = `outbox_save_failed: ${err?.message || err}`; }
     this.items.push(item);
-    try { this.save(); } catch (err) { this.lastError = `outbox_save_failed: ${err?.message || err}`; }
     return item;
   }
 
@@ -1229,6 +1358,11 @@ export class Outbox {
     try {
       const now = Date.now();
       const due = this.items.filter((i) => (i.next_retry_at || 0) <= now);
+      // Linear flush (was O(n^2): one full-array filter per delivered /
+      // dead-lettered item). Removals collect in a Set and apply in a
+      // single pass; items enqueued during the flush are not in `due`
+      // and survive, as before.
+      const removed = new Set();
       for (const item of due) {
         let outcome;
         try {
@@ -1237,7 +1371,7 @@ export class Outbox {
           outcome = { ok: false, error: err?.message || String(err) };
         }
         if (outcome?.ok) {
-          this.items = this.items.filter((i) => i !== item);
+          removed.add(item);
           result.delivered += 1;
           continue;
         }
@@ -1251,14 +1385,17 @@ export class Outbox {
         this.lastError = item.last_error;
         if (this.onError) { try { this.onError(item); } catch { /* ignore */ } }
         if (item.attempts >= this.maxAttempts) {
-          this.items = this.items.filter((i) => i !== item);
+          removed.add(item);
           this.dead.push({ ...item, dead_at: new Date().toISOString() });
+          this.deadDirty = true;
           result.dead += 1;
         } else {
           item.next_retry_at = Date.now() + computeBackoffDelay(item.attempts);
           result.failed += 1;
         }
       }
+      if (removed.size) this.items = this.items.filter((i) => !removed.has(i));
+      this.pruneDead();
       try { this.save(); } catch (err) { this.lastError = `outbox_save_failed: ${err?.message || err}`; }
     } finally {
       this.flushing = false;

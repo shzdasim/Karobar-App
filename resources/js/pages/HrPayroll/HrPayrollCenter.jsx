@@ -401,14 +401,27 @@ export default function HrPayrollCenter() {
 
   const fetchPayrollAndAdvances = useCallback(async () => {
     try {
+      // Perf Batch 4: list is summaries only (was every run's every
+      // item, 1.7MB+ growing monthly); the selected month's run loads
+      // its items on demand and is merged into the list.
       const [runsRes, advRes] = await Promise.all([
-        axios.get("/api/hr/payroll-runs"),
+        axios.get("/api/hr/payroll-runs", { params: { summary: 1 } }),
         axios.get("/api/hr/advances", { params: { month: selectedPayrollMonth, include_deleted: 1 } }),
       ]);
-      const runs = Array.isArray(runsRes.data) ? runsRes.data : [];
+      let runs = Array.isArray(runsRes.data) ? runsRes.data : [];
+      const monthRun = runs.find((r) => r.period_month === selectedPayrollMonth);
+      if (monthRun) {
+        try {
+          const { data: fullRun } = await axios.get(`/api/hr/payroll-runs/${monthRun.id}`);
+          if (fullRun && fullRun.id) {
+            runs = runs.map((r) => (r.id === fullRun.id ? fullRun : r));
+          }
+        } catch {
+          /* keep summary; items area stays empty until next load */
+        }
+      }
       setPayrollRuns(runs);
       setAdvances(Array.isArray(advRes.data) ? advRes.data : []);
-      const monthRun = runs.find((r) => r.period_month === selectedPayrollMonth);
       setActiveRunId(monthRun ? monthRun.id : null);
     } catch {
       /* ignore */

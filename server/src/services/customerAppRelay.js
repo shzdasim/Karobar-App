@@ -6,7 +6,18 @@
 // order docs to a queue the PC pulls; the PC writes order status back.
 // Every adapter implements:
 //
-//   writeSnapshot(manifest, chunks, profile) -> { version, chunk_count }
+//   writeSnapshot(manifest, chunks, profile, plan?)
+//     -> { version, chunk_count, chunks_written, chunks_skipped,
+//          stale_chunks_deleted, manifest_written }
+//     plan (Perf Batch 4 lane C, from customerAppPublisher):
+//     { unchanged, previous_chunk_hashes|null, previous_chunk_count|null,
+//       chunk_hashes } — write only chunks whose hash differs from
+//       previous_chunk_hashes (null = write all), delete stale chunk
+//       ids previous_chunk_count.. by constructed id (null = previous
+//       count unknown, one-time ids-only sweep). The manifest is
+//       ALWAYS written: it carries the fresh version/published_at
+//       and proves relay contact for the stale-catalogue logic, even
+//       when plan.unchanged and zero chunks are written.
 //   readOrderQueue()                         -> [orderDoc, ...]
 //   writeOrderStatus(reference, statusDoc)   -> void
 //
@@ -102,6 +113,30 @@ function writeJsonAtomic(file, value) {
   fs.renameSync(tmp, file);
 }
 
+// Chunk indices the plan says to write. No plan / no previous
+// hashes = every chunk (pre-Batch-4 behaviour, and the safe answer
+// whenever remembered state is missing).
+function plannedChunkWrites(chunks, plan) {
+  const previous = plan?.previous_chunk_hashes;
+  if (!Array.isArray(previous) || !Array.isArray(plan?.chunk_hashes)) {
+    return chunks.map((_, i) => i);
+  }
+  return chunks
+    .map((_, i) => i)
+    .filter((i) => previous[i] !== plan.chunk_hashes[i]);
+}
+
+// Stale chunk indices from a larger previous snapshot, by remembered
+// count only — no collection read. Null when the previous count is
+// unknown and the caller must sweep ids itself.
+function plannedStaleIndices(chunkCount, plan) {
+  const previous = plan?.previous_chunk_count;
+  if (!Number.isInteger(previous)) return null;
+  const stale = [];
+  for (let i = chunkCount; i < previous; i += 1) stale.push(i);
+  return stale;
+}
+
 // References become filenames in the file relay; keep them to a safe set
 // so a hostile reference can never escape the relay directory.
 function safeName(reference) {
@@ -114,26 +149,50 @@ class FileRelayAdapter {
   constructor({ dir } = {}) {
     this.kind = 'file';
     this.dir = dir || defaultRelayDir();
+    // Publish-state identity: hashes remembered for one relay dir
+    // must never skip writes into another (empty) dir.
+    this.stateKey = `file:${this.dir}`;
   }
 
-  // Chunks and profile first, manifest last: a reader that sees the new
-  // manifest can rely on every chunk it names already being on disk.
-  // Stale chunk files from a larger previous snapshot are removed.
-  async writeSnapshot(manifest, chunks, profile) {
+  // Changed chunks and profile first, manifest last: a reader that
+  // sees the new manifest can rely on every chunk it names already
+  // being on disk. Unchanged chunks (plan hashes) are not rewritten;
+  // stale chunk files from a larger previous snapshot are removed by
+  // remembered count, or by filename sweep when the count is unknown.
+  async writeSnapshot(manifest, chunks, profile, plan = null) {
     fs.mkdirSync(this.dir, { recursive: true });
-    chunks.forEach((chunk, i) => {
+    const writes = plannedChunkWrites(chunks, plan);
+    for (const i of writes) {
       writeJsonAtomic(
-        path.join(this.dir, `chunk-${String(i).padStart(3, '0')}.json`), chunk);
-    });
-    for (const name of fs.readdirSync(this.dir)) {
-      const m = /^chunk-(\d+)\.json$/.exec(name);
-      if (m && Number(m[1]) >= chunks.length) {
-        fs.unlinkSync(path.join(this.dir, name));
+        path.join(this.dir, `chunk-${String(i).padStart(3, '0')}.json`), chunks[i]);
+    }
+    let staleDeleted = 0;
+    const stale = plannedStaleIndices(chunks.length, plan);
+    if (stale) {
+      for (const i of stale) {
+        const file = path.join(this.dir, `chunk-${String(i).padStart(3, '0')}.json`);
+        if (fs.existsSync(file)) { fs.unlinkSync(file); staleDeleted += 1; }
+      }
+    } else {
+      for (const name of fs.readdirSync(this.dir)) {
+        const m = /^chunk-(\d+)\.json$/.exec(name);
+        if (m && Number(m[1]) >= chunks.length) {
+          fs.unlinkSync(path.join(this.dir, name));
+          staleDeleted += 1;
+        }
       }
     }
     writeJsonAtomic(path.join(this.dir, 'profile.json'), profile);
     writeJsonAtomic(path.join(this.dir, 'manifest.json'), manifest);
-    return { version: manifest.version, chunk_count: chunks.length, dir: this.dir };
+    return {
+      version: manifest.version,
+      chunk_count: chunks.length,
+      dir: this.dir,
+      chunks_written: writes.length,
+      chunks_skipped: chunks.length - writes.length,
+      stale_chunks_deleted: staleDeleted,
+      manifest_written: true,
+    };
   }
 
   // Order docs dropped by the (future) customer client / import tests as
@@ -251,6 +310,11 @@ class FirebaseRelayAdapter {
   // whatever project happens to be configured.
   constructor({ db = null, dbProvider = null, keyPath = null } = {}) {
     this.kind = 'firebase';
+    // Publish-state identity. The shop has one Firebase project
+    // (Bookers-page config); switching projects is not detectable
+    // here without resolving the Admin app, so a project switch
+    // needs one forced publish (publishCatalogue { force: true }).
+    this.stateKey = 'firebase';
     this.injectedDb = db;
     this.dbProvider = dbProvider;
     this.keyPath = keyPath;
@@ -289,18 +353,29 @@ class FirebaseRelayAdapter {
     return db;
   }
 
-  // Batched chunk writes first, manifest LAST (a client that sees the
-  // new manifest can rely on every chunk it names), stale chunk docs
-  // from a larger previous snapshot deleted after the manifest flips
-  // (a client still reading the old manifest keeps its chunks until
-  // the new one is visible).
-  async writeSnapshot(manifest, chunks, profile) {
+  // Batched changed-chunk writes first, manifest LAST (a client that
+  // sees the new manifest can rely on every chunk it names; the
+  // manifest write also happens on an unchanged publish, refreshing
+  // published_at and proving relay contact), stale chunk docs from a
+  // larger previous snapshot deleted after the manifest flips (a
+  // client still reading the old manifest keeps its chunks until the
+  // new one is visible).
+  //
+  // Perf Batch 4 lane C: stale ids come from the remembered previous
+  // chunk count (chunk-<new> .. chunk-<previous-1>, constructed ids,
+  // zero reads) — the old code downloaded the ENTIRE chunk
+  // collection after every publish just to list ids. Only when the
+  // previous count is unknown (first publish after upgrade with no
+  // publish log, relay switch) does it sweep once with select() and
+  // no fields, which returns document ids without bodies.
+  async writeSnapshot(manifest, chunks, profile, plan = null) {
     const db = await this.resolveDb();
     const chunkCol = db.collection(COLLECTIONS.chunks);
-    for (let i = 0; i < chunks.length; i += BATCH_LIMIT) {
+    const writes = plannedChunkWrites(chunks, plan);
+    for (let i = 0; i < writes.length; i += BATCH_LIMIT) {
       const batch = db.batch();
-      chunks.slice(i, i + BATCH_LIMIT).forEach((chunk, j) => {
-        batch.set(chunkCol.doc(chunkDocId(i + j)), chunk);
+      writes.slice(i, i + BATCH_LIMIT).forEach((chunkIndex) => {
+        batch.set(chunkCol.doc(chunkDocId(chunkIndex)), chunks[chunkIndex]);
       });
       await batch.commit();
     }
@@ -308,19 +383,33 @@ class FirebaseRelayAdapter {
       ...manifest,
       profile,
     });
-    const existing = await chunkCol.get();
-    const stale = [];
-    existing.forEach((doc) => {
-      const m = /^chunk-(\d+)$/.exec(doc.id);
-      if (m && Number(m[1]) >= chunks.length) stale.push(doc.ref);
-    });
-    for (let i = 0; i < stale.length; i += BATCH_LIMIT) {
+    const staleIndices = plannedStaleIndices(chunks.length, plan);
+    let staleRefs;
+    if (staleIndices) {
+      staleRefs = staleIndices.map((i) => chunkCol.doc(chunkDocId(i)));
+    } else {
+      const existing = typeof chunkCol.select === 'function'
+        ? await chunkCol.select().get()
+        : await chunkCol.get();
+      staleRefs = [];
+      existing.forEach((doc) => {
+        const m = /^chunk-(\d+)$/.exec(doc.id);
+        if (m && Number(m[1]) >= chunks.length) staleRefs.push(doc.ref);
+      });
+    }
+    for (let i = 0; i < staleRefs.length; i += BATCH_LIMIT) {
       const batch = db.batch();
-      stale.slice(i, i + BATCH_LIMIT).forEach((ref) => batch.delete(ref));
+      staleRefs.slice(i, i + BATCH_LIMIT).forEach((ref) => batch.delete(ref));
       await batch.commit();
     }
     return {
-      version: manifest.version, chunk_count: chunks.length, relay: 'firebase',
+      version: manifest.version,
+      chunk_count: chunks.length,
+      relay: 'firebase',
+      chunks_written: writes.length,
+      chunks_skipped: chunks.length - writes.length,
+      stale_chunks_deleted: staleRefs.length,
+      manifest_written: true,
     };
   }
 

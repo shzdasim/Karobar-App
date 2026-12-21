@@ -1722,8 +1722,48 @@ router.get('/hr/commissions', requireViewHr, async (req, res, next) => {
 router.get('/hr/payroll-runs', requireViewHr, async (req, res, next) => {
   try {
     const [runs] = await pool.query('SELECT * FROM payroll_runs ORDER BY period_month DESC');
+    // Perf Batch 4 (audit M6): ?summary=1 returns run summaries only
+    // (items: [] plus items_count) instead of every run's every item
+    // with a full employee row each — 1.71MB at 24 runs x 50 staff,
+    // growing monthly forever. Items load on demand from
+    // GET /hr/payroll-runs/:id. Without the param the response is
+    // byte-identical to before (shape compat for other consumers).
+    if (req.query.summary === '1' || req.query.summary === 'true') {
+      const runIds = runs.map((r) => Number(r.id));
+      const countByRun = new Map();
+      if (runIds.length) {
+        const [counts] = await pool.query(
+          `SELECT payroll_run_id, COUNT(*) AS c FROM payroll_items
+           WHERE payroll_run_id IN (${runIds.map(() => '?').join(',')})
+           GROUP BY payroll_run_id`, runIds);
+        for (const c of counts) countByRun.set(Number(c.payroll_run_id), Number(c.c));
+      }
+      const genIds = [...new Set(runs.map((r) => r.generated_by).filter(Boolean).map(Number))];
+      const genById = new Map();
+      if (genIds.length) {
+        const [users] = await pool.query(
+          `SELECT id, name FROM users WHERE id IN (${genIds.map(() => '?').join(',')})`, genIds);
+        for (const u of users) genById.set(Number(u.id), u);
+      }
+      const out = runs.map((run) => ({
+        ...run,
+        items: [],
+        items_count: countByRun.get(Number(run.id)) || 0,
+        generated_by_user: run.generated_by ? (genById.get(Number(run.generated_by)) || null) : null,
+      }));
+      return res.json(serialize(out));
+    }
     const out = await loadRunsWithItems(pool, runs);
     res.json(serialize(out));
+  } catch (e) { next(e); }
+});
+
+// GET /api/hr/payroll-runs/:id — one run with items (on demand).
+router.get('/hr/payroll-runs/:id', requireViewHr, async (req, res, next) => {
+  try {
+    const run = await loadRunWithItems(pool, Number(req.params.id));
+    if (!run) return res.status(404).json({ message: 'Not found' });
+    res.json(serialize(run));
   } catch (e) { next(e); }
 });
 

@@ -188,7 +188,6 @@ function ensureClinicalSchema() {
           CONSTRAINT customer_allergies_user_fk FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL
         )`);
         await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS customer_allergies_unique ON customer_allergies (customer_id, allergen, allergen_type)');
-        await pool.query('CREATE INDEX IF NOT EXISTS idx_customer_allergies_customer ON customer_allergies (customer_id)');
         await pool.query(`CREATE TABLE IF NOT EXISTS drug_interaction_rules (
           id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
           drug_a VARCHAR(255) NOT NULL,
@@ -221,7 +220,6 @@ function ensureClinicalSchema() {
           updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
           PRIMARY KEY (id),
           UNIQUE KEY customer_allergies_unique (customer_id, allergen, allergen_type),
-          KEY idx_customer_allergies_customer (customer_id),
           CONSTRAINT customer_allergies_customer_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
           CONSTRAINT customer_allergies_user_fk FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);

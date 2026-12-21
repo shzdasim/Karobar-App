@@ -242,7 +242,6 @@ CREATE TABLE IF NOT EXISTS products (
   KEY idx_products_category_id (category_id),
   KEY idx_products_supplier_id (supplier_id),
   KEY idx_products_name (name),
-  KEY idx_products_quantity (quantity),
   KEY idx_products_rack (rack),
   CONSTRAINT products_brand_id_fk FOREIGN KEY (brand_id) REFERENCES brands (id) ON DELETE CASCADE,
   CONSTRAINT products_category_id_fk FOREIGN KEY (category_id) REFERENCES categories (id) ON DELETE CASCADE,
@@ -491,7 +490,6 @@ CREATE TABLE IF NOT EXISTS user_demands (
   created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   customer_id BIGINT UNSIGNED NULL,
-  KEY user_demands_product_id_index (product_id),
   KEY user_demands_status_index (status),
   KEY user_demands_customer_id_index (customer_id),
   KEY idx_ud_product_status (product_id, status),
@@ -647,12 +645,8 @@ CREATE TABLE IF NOT EXISTS sale_invoices (
   KEY idx_sale_invoices_terminal_id (terminal_id),
   UNIQUE KEY sale_invoices_posted_number_unique (posted_number),
   UNIQUE KEY sale_invoices_idempotency_key_unique (idempotency_key),
-  KEY sale_invoices_status_index (status),
   KEY sale_invoices_account_id_index (account_id),
-  KEY sale_invoices_salesman_id_index (salesman_id),
-  KEY idx_sale_inv_customer_id (customer_id),
   KEY idx_sale_inv_user_id (user_id),
-  KEY idx_sale_inv_date (date),
   KEY idx_sale_inv_invoice_type (invoice_type),
   KEY idx_sale_inv_due_date (due_date),
   KEY idx_sale_inv_created_at (created_at),
@@ -693,7 +687,6 @@ CREATE TABLE IF NOT EXISTS sale_invoice_items (
   unit_bonus INT NULL DEFAULT 0,
   KEY idx_sii_batch_number (batch_number),
   KEY idx_sii_product_id (product_id),
-  KEY idx_sii_sale_invoice_id (sale_invoice_id),
   CONSTRAINT sale_invoice_items_product_id_fk FOREIGN KEY (product_id) REFERENCES products (id) ON DELETE CASCADE,
   CONSTRAINT sale_invoice_items_sale_invoice_id_fk FOREIGN KEY (sale_invoice_id) REFERENCES sale_invoices (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -735,9 +728,7 @@ CREATE TABLE IF NOT EXISTS purchase_invoices (
   CONSTRAINT purchase_invoices_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL,
   UNIQUE KEY purchase_invoices_receipt_key_unique (receipt_key),
   KEY purchase_invoices_purchase_order_id_index (purchase_order_id),
-  KEY purchase_invoices_status_index (status),
   KEY purchase_invoices_account_id_index (account_id),
-  KEY idx_pur_inv_supplier_id (supplier_id),
   KEY idx_pur_inv_posted_date (posted_date),
   KEY idx_pur_inv_posted_number (posted_number),
   KEY idx_pur_inv_invoice_number (invoice_number),
@@ -941,7 +932,6 @@ CREATE TABLE IF NOT EXISTS payments (
   KEY idx_payments_terminal_id (terminal_id),
   UNIQUE KEY payments_payment_number_unique (payment_number),
   UNIQUE KEY payments_idempotency_key_unique (idempotency_key),
-  KEY payments_party_type_index (party_type),
   KEY payments_party_id_index (party_id),
   KEY payments_payment_date_index (payment_date),
   KEY payments_status_index (status),
@@ -951,7 +941,6 @@ CREATE TABLE IF NOT EXISTS payments (
   KEY payments_cheque_date_index (cheque_date),
   KEY payments_cheque_status_index (cheque_status),
   KEY payments_account_id_index (account_id),
-  KEY idx_payments_party (party_type, party_id),
   KEY idx_payments_party_date (party_type, party_id, payment_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -963,7 +952,6 @@ CREATE TABLE IF NOT EXISTS payment_allocations (
   amount DECIMAL(15,2) NOT NULL,
   created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  KEY payment_allocations_invoice_type_index (invoice_type),
   KEY payment_allocations_invoice_id_index (invoice_id),
   KEY idx_pa_invoice (invoice_type, invoice_id),
   CONSTRAINT payment_allocations_payment_id_fk FOREIGN KEY (payment_id) REFERENCES payments (id) ON DELETE CASCADE
@@ -1275,7 +1263,6 @@ CREATE TABLE IF NOT EXISTS expenses (
   KEY idx_expenses_terminal_id (terminal_id),
   UNIQUE KEY expenses_expense_number_unique (expense_number),
   KEY expenses_expense_number_index (expense_number),
-  KEY expenses_date_index (date),
   KEY expenses_date_category_index (date, expense_category_id),
   KEY expenses_payment_method_date_index (payment_method, date),
   CONSTRAINT expenses_expense_category_id_fk FOREIGN KEY (expense_category_id) REFERENCES expense_categories (id) ON DELETE CASCADE,
@@ -1571,7 +1558,6 @@ CREATE TABLE IF NOT EXISTS cash_drawer_transactions (
   terminal_id BIGINT UNSIGNED NULL,
   KEY idx_cash_drawer_transactions_terminal_id (terminal_id),
   PRIMARY KEY (id),
-  KEY idx_cash_drawer_txns_session_id (session_id),
   KEY idx_cash_drawer_txns_user_id (user_id),
   KEY idx_cash_drawer_txns_type (type),
   KEY idx_cash_drawer_txns_reference_id (reference_id),
@@ -1624,9 +1610,7 @@ CREATE TABLE IF NOT EXISTS stocktake_items (
   created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
-  KEY idx_stocktake_items_session_id (stocktake_session_id),
   KEY idx_stocktake_items_product_batch (product_id, batch_number),
-  KEY idx_stocktake_items_product_id (product_id),
   KEY idx_stocktake_items_counted_by (counted_by),
   CONSTRAINT fk_stocktake_items_session FOREIGN KEY (stocktake_session_id) REFERENCES stocktake_sessions (id) ON DELETE CASCADE,
   CONSTRAINT fk_stocktake_items_product FOREIGN KEY (product_id) REFERENCES products (id) ON DELETE RESTRICT,
@@ -1878,7 +1862,6 @@ CREATE TABLE IF NOT EXISTS operator_pins (
   created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY operator_pins_owner_module_unique (owner_type, owner_id, module),
-  KEY operator_pins_owner_index (owner_type, owner_id),
   KEY operator_pins_module_index (module)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -1976,8 +1959,7 @@ CREATE TABLE IF NOT EXISTS whatsapp_accounts (
   connected_at TIMESTAMP NULL,
   created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  UNIQUE KEY whatsapp_accounts_shop_phone_unique (shop_id, phone),
-  KEY whatsapp_accounts_shop_idx (shop_id)
+  UNIQUE KEY whatsapp_accounts_shop_phone_unique (shop_id, phone)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS whatsapp_contacts (
@@ -2000,10 +1982,18 @@ CREATE TABLE IF NOT EXISTS whatsapp_contacts (
   remote_jid VARCHAR(128) NULL,
   is_group TINYINT(1) NOT NULL DEFAULT 0,
   is_status TINYINT(1) NOT NULL DEFAULT 0,
+  last_body TEXT NULL,
+  last_message_type VARCHAR(32) NULL,
+  last_direction VARCHAR(16) NULL,
+  last_status VARCHAR(32) NULL,
+  last_message_timestamp BIGINT NULL,
+  last_message_id BIGINT NULL,
+  message_count INT NOT NULL DEFAULT 0,
+  inbound_count INT NOT NULL DEFAULT 0,
+  has_messages TINYINT(1) NOT NULL DEFAULT 0,
   created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY whatsapp_contacts_shop_phone_unique (shop_id, phone),
-  KEY whatsapp_contacts_shop_idx (shop_id),
   KEY whatsapp_contacts_customer_idx (linked_customer_id),
   CONSTRAINT whatsapp_contacts_customer_fk FOREIGN KEY (linked_customer_id) REFERENCES customers (id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -2407,7 +2397,6 @@ CREATE TABLE IF NOT EXISTS customer_allergies (
   updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY customer_allergies_unique (customer_id, allergen, allergen_type),
-  KEY idx_customer_allergies_customer (customer_id),
   CONSTRAINT customer_allergies_customer_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
   CONSTRAINT customer_allergies_user_fk FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -2580,8 +2569,7 @@ CREATE TABLE IF NOT EXISTS refill_plans (
   created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY refill_plans_customer_product_unique (customer_id, product_id),
-  KEY idx_refill_plans_due (status, next_due_date),
-  KEY idx_refill_plans_customer (customer_id)
+  KEY idx_refill_plans_due (status, next_due_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE TABLE IF NOT EXISTS refill_events (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,

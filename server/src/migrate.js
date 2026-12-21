@@ -86,8 +86,11 @@ async function mainMysql() {
         try {
           await conn.query(stmt);
         } catch (err) {
-          // Ignore idempotent "already exists" errors (duplicate column/key/table/proc).
-          if ([1050, 1060, 1061, 1304].includes(err.errno)) continue;
+          // Ignore idempotent "already exists" errors (duplicate column/key/table/proc)
+          // and 1091 "can't DROP index; check it exists" so DROP INDEX
+          // migrations (perf Batch 4) re-run cleanly on fresh schemas
+          // where the index was never created.
+          if ([1050, 1060, 1061, 1091, 1304].includes(err.errno)) continue;
           throw new Error(`Migration ${file} failed: ${err.message}`);
         }
       }

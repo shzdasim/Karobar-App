@@ -17,6 +17,24 @@ const { pool } = require('../db');
 const { authMiddleware, requirePerm } = require('../auth');
 const { paginate, pageParams, validationError, serialize } = require('../helpers');
 const whatsappAgent = require('../services/whatsappAgent');
+const {
+  ensureLastMessageColumns, refreshContactLastMessage,
+  refreshContactsLastMessage, refreshContactByProviderId,
+} = require('../services/whatsappLastMessage');
+
+// Denormalized last-message refresh (Perf Batch 4, audit M10): recompute
+// the affected contact's last_*/counts after a message mutation. Best-
+// effort on the live ingest/action paths — a refresh failure must never
+// dead-letter a customer message or fail a send that already happened;
+// the boot-time heal in ensureLastMessageColumns() repairs any drift.
+async function refreshLastMessageBestEffort(phone) {
+  try { await refreshContactLastMessage(pool, phone); }
+  catch (e) { console.error(`[whatsapp] last-message refresh failed for ${phone}: ${e?.message || e}`); }
+}
+async function refreshLastMessageByProviderBestEffort(providerMessageId) {
+  try { await refreshContactByProviderId(pool, providerMessageId); }
+  catch (e) { console.error(`[whatsapp] last-message refresh failed for ${providerMessageId}: ${e?.message || e}`); }
+}
 const { historySyncOrchestrator, pickAnchorFromDb, recordHistoryBatch } = require('../services/whatsappHistorySync');
 
 const router = express.Router();
@@ -125,6 +143,10 @@ async function mergeLidContact(conn, phone, remoteJid) {
   } catch { /* watermark columns may not exist on an unmigrated DB */ }
   await conn.query('UPDATE whatsapp_messages SET phone = ? WHERE phone = ?', [phone, lidDigits]).catch(() => {});
   await conn.query('DELETE FROM whatsapp_contacts WHERE phone = ?', [lidDigits]).catch(() => {});
+  // The unified thread's denormalized last-message/counts now include
+  // the re-keyed rows (Perf Batch 4). Same never-fail discipline as the
+  // merge itself; drift heals at next boot.
+  await refreshContactLastMessage(conn, phone).catch(() => {});
 }
 // Read watermark columns (2026-12-12, unread badge fix):
 // whatsapp_contacts.last_read_at (unix seconds) + last_read_message_id.
@@ -474,6 +496,7 @@ router.post('/agent/events', async (req, res, next) => {
       return res.status(401).json({ ok: false, message: 'Unauthorized: invalid sidecar key.' });
     }
     await ensureReadWatermarkColumns();
+    await ensureLastMessageColumns();
     const { errors, data } = validateEvent(req.body);
     if (errors) return validationError(res, errors);
 
@@ -497,6 +520,9 @@ router.post('/agent/events', async (req, res, next) => {
           [data.reaction, data.providerMessageId],
         );
       }
+      // Edit/revoke changes the preview body; reaction rows are excluded
+      // from last_* but the recompute is the same cheap indexed refresh.
+      if (upd?.affectedRows) await refreshLastMessageByProviderBestEffort(data.providerMessageId);
       return res.json({ ok: true, stored: true, updated: upd?.affectedRows || 0 });
     }
 
@@ -513,6 +539,7 @@ router.post('/agent/events', async (req, res, next) => {
         `UPDATE whatsapp_messages SET status = ?, error = ?, updated_at = CURRENT_TIMESTAMP WHERE provider_message_id = ? AND status IN (${allowedPrev.map(() => '?').join(', ')})`,
         [data.status, data.status === 'failed' ? data.error : null, data.providerMessageId, ...allowedPrev],
       );
+      if (upd?.affectedRows) await refreshLastMessageByProviderBestEffort(data.providerMessageId);
       return res.json({ ok: true, stored: true, updated: upd?.affectedRows || 0 });
     }
 
@@ -627,6 +654,7 @@ router.post('/agent/events', async (req, res, next) => {
           [data.phone, data.messageTimestamp],
         )).catch(() => {});
       }
+      await refreshLastMessageBestEffort(data.phone);
       return res.json({ ok: true, stored: true, duplicate: false, id: result?.insertId || null });
     } catch (err) {
       if (err?.errno === 1062) {
@@ -640,6 +668,7 @@ router.post('/agent/events', async (req, res, next) => {
             [data.mediaPath, data.mediaMime, data.mediaSize, data.mediaName,
              'text', 'other', data.messageType, data.providerMessageId],
           ).catch(() => {});
+          await refreshLastMessageByProviderBestEffort(data.providerMessageId);
         }
         return res.json({ ok: true, stored: false, duplicate: true });
       }
@@ -788,6 +817,7 @@ router.post('/agent/history-sync', async (req, res, next) => {
       return res.status(401).json({ ok: false, message: 'Unauthorized: invalid sidecar key.' });
     }
     await ensureReadWatermarkColumns();
+    await ensureLastMessageColumns();
     const { errors, data } = validateHistorySync(req.body);
     if (errors) return validationError(res, errors);
 
@@ -893,6 +923,11 @@ router.post('/agent/history-sync', async (req, res, next) => {
       for (const [remoteJid, phone] of lidRemotes) {
         await mergeLidContact(conn, phone, remoteJid);
       }
+      // Denormalized last-message/counts for every chat this batch
+      // touched (inserts + media backfills), inside the same
+      // transaction — the batch and its previews land atomically or
+      // not at all (Perf Batch 4, audit M10).
+      await refreshContactsLastMessage(conn, messages.map((m) => m.phone));
       // Anti-resurrection (2026-12-12): the phone's unread count applies
       // only when the chat was never read here OR its newest stored
       // inbound (ms-normalized, including this batch) is newer than the
@@ -952,6 +987,7 @@ router.post('/agent/chat-state', async (req, res, next) => {
       return res.status(401).json({ ok: false, message: 'Unauthorized: invalid sidecar key.' });
     }
     await ensureReadWatermarkColumns();
+    await ensureLastMessageColumns();
     const chats = Array.isArray(req.body?.chats) ? req.body.chats : null;
     if (!chats || chats.length > 1000) {
       return validationError(res, { chats: ['chats must be an array (max 1000).'] });
@@ -1122,23 +1158,22 @@ router.get('/unread', requirePerm('whatsapp.view'), async (req, res, next) => {
 router.get('/conversations', requirePerm('whatsapp.view'), async (req, res, next) => {
   try {
     await ensureFullFeatureColumns();
+    await ensureLastMessageColumns();
+    // Perf Batch 4 (audit M10): last_*/counts are denormalized on the
+    // contact row (services/whatsappLastMessage.js recomputes the one
+    // affected contact after every message mutation). Output shape and
+    // order are identical to the old 8-correlated-subquery version;
+    // has_messages carries the old EXISTS listing rule.
     const [rows] = await pool.query(
       'SELECT c.phone, c.display_name, c.profile_photo_path, c.unread_count, c.archived, c.pinned_at, c.mute_end_time, c.blocked, c.is_group, c.is_status, c.remote_jid, c.disappearing_seconds, ' +
-      '(SELECT m.body FROM whatsapp_messages m WHERE m.phone = c.phone AND m.message_type <> \'reaction\' ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_body, ' +
-      '(SELECT m.message_type FROM whatsapp_messages m WHERE m.phone = c.phone AND m.message_type <> \'reaction\' ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_message_type, ' +
-      '(SELECT m.direction FROM whatsapp_messages m WHERE m.phone = c.phone AND m.message_type <> \'reaction\' ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_direction, ' +
-      '(SELECT m.status FROM whatsapp_messages m WHERE m.phone = c.phone AND m.message_type <> \'reaction\' ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_status, ' +
-      '(SELECT m.message_timestamp FROM whatsapp_messages m WHERE m.phone = c.phone AND m.message_type <> \'reaction\' ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_message_timestamp, ' +
-      '(SELECT m.id FROM whatsapp_messages m WHERE m.phone = c.phone AND m.message_type <> \'reaction\' ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_message_id, ' +
-      '(SELECT COUNT(*) FROM whatsapp_messages m WHERE m.phone = c.phone AND m.message_type <> \'reaction\') AS message_count, ' +
-      "(SELECT COUNT(*) FROM whatsapp_messages m WHERE m.phone = c.phone AND m.direction = 'inbound') AS inbound_count " +
+      'c.last_body, c.last_message_type, c.last_direction, c.last_status, c.last_message_timestamp, c.last_message_id, c.message_count, c.inbound_count ' +
       'FROM whatsapp_contacts c ' +
       // Group/status contacts are listed even before their first stored
       // message (e.g. a just-created group); 1:1 contacts still need a
       // message, as before.
-      'WHERE (EXISTS (SELECT 1 FROM whatsapp_messages m WHERE m.phone = c.phone) OR c.is_group = 1 OR c.is_status = 1) ' +
+      'WHERE (c.has_messages = 1 OR c.is_group = 1 OR c.is_status = 1) ' +
       // WhatsApp Web order: pinned first, archived last, then recency.
-      'ORDER BY (c.pinned_at IS NOT NULL) DESC, c.pinned_at DESC, c.archived ASC, last_message_timestamp DESC, c.phone ASC LIMIT 500');
+      'ORDER BY (c.pinned_at IS NOT NULL) DESC, c.pinned_at DESC, c.archived ASC, c.last_message_timestamp DESC, c.phone ASC LIMIT 500');
     // photo_url is the app's OWN authenticated route — never a WhatsApp
     // CDN URL (those expire/rotate). Null when no photo is stored yet.
     const data = serialize(rows).map((c) => ({
@@ -1471,6 +1506,7 @@ async function insertOutboundActionRow({ phone, jid, body, messageType, provider
       forwarded ? 1 : 0, viewOnce ? 1 : 0,
     ],
   );
+  await refreshLastMessageBestEffort(phone);
   if (providerMessageId) {
     const row = await lookupMessageRow({ provider: providerMessageId });
     if (row) return Number(row.id);
@@ -1799,6 +1835,14 @@ router.post('/action', requirePerm('whatsapp.manage'), async (req, res, next) =>
         action, b, jid, phone, providerMessageId, targetMessage, quoted,
         agentResult: result,
       });
+      // Edit/delete-everyone/delete-for-me/chat-clear change the
+      // denormalized preview/counts; send-* already refreshed inside
+      // insertOutboundActionRow (this second refresh is one indexed
+      // recompute, kept for uniformity across actions).
+      await ensureLastMessageColumns();
+      for (const p of new Set([phone, targetMessage?.phone].filter(Boolean))) {
+        await refreshLastMessageBestEffort(String(p));
+      }
     } catch (e) {
       localError = String(e?.message || e);
       console.error(`[whatsapp] action ${action} succeeded on WhatsApp but local effect failed: ${localError}`);

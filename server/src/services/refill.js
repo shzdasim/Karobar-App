@@ -160,7 +160,6 @@ function ensureRefillSchema() {
       )${engine}`);
       for (const sql of [
         'CREATE INDEX idx_refill_plans_due ON refill_plans (status, next_due_date)',
-        'CREATE INDEX idx_refill_plans_customer ON refill_plans (customer_id)',
         'CREATE INDEX idx_refill_events_plan ON refill_events (plan_id, created_at)',
         'CREATE INDEX idx_refill_events_action ON refill_events (action, created_at)',
       ]) {

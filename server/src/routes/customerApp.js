@@ -70,10 +70,14 @@ router.post('/customer-app/publish', requirePerm('customer_app.settings'),
   async (req, res, next) => {
     try {
       const relay = getRelayAdapter();
-      const { manifest, image_audit: imageAudit } = await customerAppPublisher.publishCatalogue(
+      const { manifest, image_audit: imageAudit, publish } = await customerAppPublisher.publishCatalogue(
         pool, relay, {
           userId: req.user?.id ?? null,
           terminalId: req.terminal?.id ?? null,
+          // Recovery valve: ignore remembered chunk hashes and
+          // rewrite every chunk (e.g. relay project switched, remote
+          // chunks wiped). Same permission gate as publish itself.
+          force: req.body?.force === true,
         });
       const watcherRunning = await customerAppWatcher
         .ensureCustomerAppWatcher({}, 'catalogue-publish')
@@ -86,6 +90,7 @@ router.post('/customer-app/publish', requirePerm('customer_app.settings'),
         chunk_count: manifest.chunk_count,
         deal_count: (manifest.deals || []).length,
         image_audit: imageAudit || null,
+        publish: publish || null,
         relay: relay.kind,
       });
     } catch (e) {

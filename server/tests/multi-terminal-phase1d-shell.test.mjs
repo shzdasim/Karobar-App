@@ -136,8 +136,11 @@ test('wiring: main routes counter prints, preload exposes boolean-only bridge', 
   assert.match(main, /wc\.getPrintersAsync\(\)/);
   assert.match(main, /karobar-terminal-printer\.json/);
   // Offscreen print window joins the terminal session (cert pin +
-  // credential header) only for counter-originated prints.
-  assert.match(main, /fromCounterTerminal \? \{ partition: 'persist:karobar-terminal'/);
+  // credential header) only for counter-originated prints. Perf Batch 4:
+  // pooled window keyed by partition — counter prints acquire the
+  // 'terminal' pool slot, whose factory sets the terminal partition.
+  assert.match(main, /partitionKey === 'terminal' \? \{ partition: 'persist:karobar-terminal'/);
+  assert.match(main, /const partitionKey = fromCounterTerminal \? 'terminal' : 'standalone';/);
   // Print IPCs derive counter-ness from the sender, never the renderer.
   assert.match(main, /isCounterTerminalSender\(event\.sender\)/);
   assert.match(main, /ipcMain\.on\('terminal:isCounterTerminal'/);

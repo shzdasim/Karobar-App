@@ -245,13 +245,43 @@ async function calculateOpeningBalance(conn, supplierId, from) {
   return r2(opening);
 }
 
-async function buildSupplierView(conn, supplierId, from, to) {
+// Perf Batch 4 (audit M6): optional recent window, same contract as
+// the customer ledger. With `recent=N` only the last N entries are
+// returned; summary.opening_balance is carried over every hidden
+// older entry using the same running-balance deltas the page applies
+// (credit_remaining for invoice/manual, -debited_amount for payment),
+// so shown running balances match the full-history view exactly, and
+// summary.net_balance is the full-range net. total_invoiced /
+// paid_on_invoice / payments_debited describe shown entries only,
+// like a date-filtered view. No recent (or all=1) = full history;
+// print never passes recent.
+async function buildSupplierView(conn, supplierId, from, to, recent = null) {
   const toPlusOne = to ? (() => { const d = new Date(to + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); })() : null;
+  const rangeParams = [...(from ? [from] : []), ...(toPlusOne ? [toPlusOne] : [])];
+  let window = null;
+  let cutoff = null;
+  if (recent) {
+    const [[cnt]] = await conn.query(
+      `SELECT COUNT(*) AS c FROM supplier_ledgers WHERE supplier_id = ?
+       ${from ? 'AND entry_date >= ?' : ''} ${toPlusOne ? 'AND entry_date < ?' : ''}`,
+      [supplierId, ...rangeParams]);
+    const totalEntries = Number(cnt.c);
+    if (totalEntries > recent) {
+      const [cutRows] = await conn.query(
+        `SELECT entry_date AS d, id FROM supplier_ledgers WHERE supplier_id = ?
+         ${from ? 'AND entry_date >= ?' : ''} ${toPlusOne ? 'AND entry_date < ?' : ''}
+         ORDER BY entry_date DESC, id DESC LIMIT 1 OFFSET ?`,
+        [supplierId, ...rangeParams, recent - 1]);
+      if (cutRows.length) cutoff = { d: String(cutRows[0].d).slice(0, 10), id: Number(cutRows[0].id) };
+    }
+    window = { recent, total_entries: totalEntries, has_older: Boolean(cutoff) };
+  }
   const [rows] = await conn.query(
     `SELECT * FROM supplier_ledgers WHERE supplier_id = ?
      ${from ? 'AND entry_date >= ?' : ''} ${toPlusOne ? 'AND entry_date < ?' : ''}
+     ${cutoff ? 'AND (entry_date > ? OR (entry_date = ? AND id >= ?))' : ''}
      ORDER BY entry_date ASC, id ASC`,
-    [supplierId, ...(from ? [from] : []), ...(toPlusOne ? [toPlusOne] : [])]);
+    [supplierId, ...rangeParams, ...(cutoff ? [cutoff.d, cutoff.d, cutoff.id] : [])]);
   const invIds = [...new Set(rows.map((r) => r.purchase_invoice_id).filter(Boolean))];
   const allocated = await allocatedByInvoice(conn, 'purchase_invoice', invIds);
   let invoicesById = new Map();
@@ -289,7 +319,51 @@ async function buildSupplierView(conn, supplierId, from, to) {
     }
     return r;
   });
-  const openingBalance = await calculateOpeningBalance(conn, supplierId, from);
+  let openingBalance = await calculateOpeningBalance(conn, supplierId, from);
+  let netOverride = null;
+  if (cutoff) {
+    // Whole-range aggregates mirroring the JS formulas below and the
+    // page's running-balance deltas (see header comment). Amounts are
+    // DECIMAL(15,2); SQL SUM + r2 lands on the same paisa.
+    const [[agg]] = await conn.query(
+      `SELECT
+         COALESCE(SUM(CASE WHEN (sl.entry_date < ? OR (sl.entry_date = ? AND sl.id < ?))
+              THEN CASE WHEN sl.entry_type = 'payment' THEN -sl.debited_amount
+                        WHEN sl.entry_type = 'invoice' AND pi.id IS NOT NULL
+                        THEN CASE WHEN pi.total_amount - LEAST(pi.total_paid, pi.total_amount) > 0
+                                  THEN pi.total_amount - LEAST(pi.total_paid, pi.total_amount)
+                                  ELSE 0 END
+                        ELSE sl.credit_remaining END
+              ELSE 0 END), 0) AS pre_delta,
+         COALESCE(SUM(CASE WHEN sl.entry_type IN ('invoice','manual')
+              THEN CASE WHEN sl.entry_type = 'invoice' AND pi.id IS NOT NULL
+                        THEN pi.total_amount ELSE sl.invoice_total END
+              ELSE 0 END), 0) AS invoiced,
+         COALESCE(SUM(CASE WHEN sl.entry_type IN ('invoice','manual')
+              THEN CASE WHEN sl.entry_type = 'invoice' AND pi.id IS NOT NULL
+                        THEN CASE WHEN pi.total_amount <= 0 THEN 0
+                                  WHEN (pi.total_paid - COALESCE(a.alloc, 0)) <= 0 THEN 0
+                                  WHEN (pi.total_paid - COALESCE(a.alloc, 0)) >= pi.total_amount
+                                  THEN pi.total_amount
+                                  ELSE (pi.total_paid - COALESCE(a.alloc, 0)) END
+                        ELSE sl.total_paid END
+              ELSE 0 END), 0) AS cash_paid,
+         COALESCE(SUM(CASE WHEN sl.entry_type = 'payment' THEN sl.debited_amount ELSE 0 END), 0)
+           AS payments_debited
+       FROM supplier_ledgers sl
+       LEFT JOIN purchase_invoices pi ON pi.id = sl.purchase_invoice_id
+       LEFT JOIN (
+         SELECT pa.invoice_id, SUM(pa.amount) AS alloc FROM payment_allocations pa
+         JOIN payments p ON p.id = pa.payment_id AND p.status = 'posted'
+         WHERE pa.invoice_type = 'purchase_invoice' GROUP BY pa.invoice_id
+       ) a ON a.invoice_id = sl.purchase_invoice_id
+       WHERE sl.supplier_id = ?
+         ${from ? 'AND sl.entry_date >= ?' : ''} ${toPlusOne ? 'AND sl.entry_date < ?' : ''}`,
+      [cutoff.d, cutoff.d, cutoff.id, supplierId, ...rangeParams]);
+    netOverride = r2(openingBalance + Number(agg.invoiced)
+      - (Number(agg.cash_paid) + Number(agg.payments_debited)));
+    openingBalance = r2(openingBalance + Number(agg.pre_delta));
+  }
   const invoiceRows = out.filter((r) => ['invoice', 'manual'].includes(r.entry_type));
   const paymentRows = out.filter((r) => r.entry_type === 'payment');
   const sum = (arr, f) => arr.reduce((s, r) => s + Number(r[f] || 0), 0);
@@ -300,8 +374,13 @@ async function buildSupplierView(conn, supplierId, from, to) {
     total_invoiced: r2(sum(invoiceRows, 'invoice_total')),
     paid_on_invoice: r2(sum(invoiceRows, 'total_paid')),
     payments_debited: r2(sum(paymentRows, 'debited_amount')),
-    net_balance: r2(openingBalance + sum(invoiceRows, 'invoice_total') - (cashPaidTotal + sum(paymentRows, 'debited_amount'))),
+    net_balance: netOverride !== null ? netOverride
+      : r2(openingBalance + sum(invoiceRows, 'invoice_total') - (cashPaidTotal + sum(paymentRows, 'debited_amount'))),
   };
+  if (window) {
+    window.shown_entries = out.length;
+    return { data: out, summary, window };
+  }
   return { data: out, summary };
 }
 
@@ -376,7 +455,13 @@ router.get('/', requirePerm('supplier-ledger.view'), async (req, res, next) => {
     const [sRows] = await pool.query('SELECT * FROM suppliers WHERE id = ? LIMIT 1', [supplierId]);
     if (!sRows.length) return res.status(404).json({ message: 'Not found' });
     await ensureLedgerColumns();
-    const view = await buildSupplierView(pool, supplierId, req.query.from || null, req.query.to || null);
+    // Perf Batch 4: opt-in recent window (?recent=500); absent or
+    // ?all=1 returns the full history exactly as before.
+    const recentRaw = Number(req.query.recent);
+    const recent = req.query.all === '1' || req.query.all === 'true'
+      ? null
+      : (Number.isInteger(recentRaw) && recentRaw > 0 ? Math.min(recentRaw, 5000) : null);
+    const view = await buildSupplierView(pool, supplierId, req.query.from || null, req.query.to || null, recent);
     res.json(serialize(view));
   } catch (e) { next(e); }
 });

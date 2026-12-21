@@ -55,7 +55,6 @@ function ensurePrescriptionsTable() {
           created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
           updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
         )`);
-        await pool.query('CREATE INDEX IF NOT EXISTS idx_rx_invoice ON sale_invoice_prescriptions (sale_invoice_id)');
         await pool.query('CREATE INDEX IF NOT EXISTS idx_rx_staged ON sale_invoice_prescriptions (sale_invoice_id, created_at)');
       } else {
         await pool.query(`CREATE TABLE IF NOT EXISTS sale_invoice_prescriptions (
@@ -73,7 +72,6 @@ function ensurePrescriptionsTable() {
           created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
           updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
           PRIMARY KEY (id),
-          KEY idx_rx_invoice (sale_invoice_id),
           KEY idx_rx_staged (sale_invoice_id, created_at)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
       }
