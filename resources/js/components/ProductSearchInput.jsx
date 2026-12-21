@@ -17,6 +17,7 @@ import {
   XMarkIcon,
 } from "@heroicons/react/24/solid";
 import { GlassToolbar } from "@/components/Glass";
+import { scheduleSearchFocus } from "@/utils/searchModalFocus.js";
 import {
   PICKER_PAGE_SIZE,
   filterPickerProducts,
@@ -226,9 +227,17 @@ const MIN_WIDTH = typeof window !== "undefined" && window.innerWidth < 1024
       closeMenu: () => closeModal(),
     }));
 
+    // Mirror of isOpen for event handlers that fire before React
+    // commits (trigger focus/click, parent focus retries): opening
+    // an already-open picker must never reset the search text or
+    // blur the search field the cashier is typing in.
+    const isOpenRef = useRef(false);
+    const typedRef = useRef(false);
+
     // Listen for global close event (e.g. when resuming invoice drafts)
     useEffect(() => {
       const handleClose = () => {
+        isOpenRef.current = false;
         setIsOpen(false);
       };
       window.addEventListener("product-search:close", handleClose);
@@ -239,16 +248,31 @@ const MIN_WIDTH = typeof window !== "undefined" && window.innerWidth < 1024
       if (typeof window !== "undefined" && window.__isResumingInvoiceDraft) {
         return;
       }
+      const seed =
+        typeof seedChar === "string" && seedChar.length === 1 ? seedChar : null;
+      if (isOpenRef.current) {
+        // Already open (trigger re-focused behind the modal by a
+        // parent focus retry, or click after focus): keep the
+        // search text and the search field's focus. A seed char
+        // typed on the trigger still lands in the search.
+        triggerRef.current?.blur?.();
+        if (seed) {
+          typedRef.current = true;
+          setSearch((prev) => (prev + seed).toLowerCase());
+        }
+        return;
+      }
+      isOpenRef.current = true;
+      typedRef.current = Boolean(seed);
       triggerRef.current?.blur?.();
       setIsOpen(true);
       setHighlightIndex(0);
-      setSearch(
-        typeof seedChar === "string" && seedChar.length === 1
-          ? (search + seedChar).toLowerCase() // Append character to existing search
-          : (display || "")
-      );
+      setSearch(seed ? (search + seed).toLowerCase() : display || "");
     };
-    const closeModal = () => setIsOpen(false);
+    const closeModal = () => {
+      isOpenRef.current = false;
+      setIsOpen(false);
+    };
 
     useEffect(() => {
       if (!isOpen) return;
@@ -257,12 +281,18 @@ const MIN_WIDTH = typeof window !== "undefined" && window.innerWidth < 1024
       return () => (document.body.style.overflow = prev);
     }, [isOpen]);
 
+    // Search field must be focused on every open/reopen so typing
+    // works immediately — asserted on a short schedule because the
+    // parent focus move that opened us can steal focus back after
+    // a single timer (see searchModalFocus.js).
     useEffect(() => {
-      if (!isOpen) return;
-      setTimeout(() => {
-        searchRef.current?.focus();
-        searchRef.current?.select?.();
-      }, 50);
+      if (!isOpen) return undefined;
+      return scheduleSearchFocus({
+        getSearch: () => searchRef.current,
+        getModal: () => modalRef.current,
+        isStillOpen: () => isOpenRef.current,
+        hasTyped: () => typedRef.current,
+      });
     }, [isOpen]);
 
     // ONE fetch path per query. Previously opening fired an immediate
@@ -345,6 +375,7 @@ const MIN_WIDTH = typeof window !== "undefined" && window.innerWidth < 1024
       setDisplay(product?.name || "");
       setSelectedProduct(product);
       onChangeRef.current?.(product);
+      isOpenRef.current = false;
       setIsOpen(false);
     }, []);
     const handleHighlight = useCallback((idx) => setHighlightIndex(idx), []);
@@ -395,6 +426,7 @@ const MIN_WIDTH = typeof window !== "undefined" && window.innerWidth < 1024
         setTimeout(() => setIsInvalidInput(false), 200);
         return;
       }
+      typedRef.current = true;
       setSearch(val);
       setHighlightIndex(0);
     };

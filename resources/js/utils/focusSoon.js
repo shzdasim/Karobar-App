@@ -60,7 +60,17 @@ export function focusSoon(getTarget, { select = false, retries = 3 } = {}) {
     setTimeout(() => reselect(true), 60);
   };
 
-  const tryFocus = () => {
+  const tryFocus = (isRetry = false) => {
+    // A modal opened by the first attempt (sale product picker:
+    // focusing the row trigger opens the search modal and blurs the
+    // trigger) owns focus now. Retrying would re-focus the trigger
+    // behind the modal and steal focus from the modal's search
+    // field — Malik 2026-12-21, typing went nowhere until he
+    // clicked the search box. The modal asserts its own focus, so
+    // a retry that finds a modal open is done, not failed.
+    if (isRetry && typeof document !== "undefined") {
+      if (document.querySelector?.('[role="dialog"][aria-modal="true"]')) return true;
+    }
     let el = null;
     try {
       el = typeof getTarget === "function" ? getTarget() : getTarget;
@@ -99,7 +109,7 @@ export function focusSoon(getTarget, { select = false, retries = 3 } = {}) {
 
   let left = retries;
   const retry = () => {
-    if (tryFocus()) return;
+    if (tryFocus(true)) return;
     if (--left > 0) schedule(retry);
   };
   if (left > 0) schedule(retry);
