@@ -104,7 +104,27 @@ async function restoreSqlFile(filepath) {
   const [users] = await pool.query('SELECT * FROM users');
   const [backupLogs] = await pool.query('SELECT * FROM backup_logs');
   const [schedules] = await pool.query('SELECT * FROM backup_schedules');
+  const access = {};
+  for (const t of ['roles', 'permissions', 'role_has_permissions', 'model_has_roles', 'model_has_permissions']) {
+    try { [access[t]] = await pool.query(`SELECT * FROM ${t}`); } catch { access[t] = []; }
+  }
   await runMysqlRestore(sql);
+  // Current access rights survive: a restore must not lock out admins
+  // created after the backup or resurrect revoked access.
+  for (const t of ['model_has_roles', 'model_has_permissions', 'role_has_permissions', 'permissions', 'roles']) {
+    try { await pool.query(`DELETE FROM ${t}`); } catch { /* older dump */ }
+  }
+  for (const t of ['roles', 'permissions', 'role_has_permissions', 'model_has_roles', 'model_has_permissions']) {
+    for (const row of access[t] || []) {
+      const cols = Object.keys(row).filter((k) => /^[a-zA-Z0-9_]+$/.test(k));
+      if (!cols.length) continue;
+      try {
+        await pool.query(
+          `INSERT IGNORE INTO ${t} (${cols.map((c) => `\`${c}\``).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`,
+          cols.map((c) => jsonVal(row[c])));
+      } catch { /* column drift in old dump */ }
+    }
+  }
   // Re-apply preserved auth rows (the dump may carry older tokens/users).
   for (const t of tokens) {
     await pool.query(
@@ -567,7 +587,7 @@ router.post('/backups', requirePerm('backup.create'), async (req, res, next) => 
 });
 
 // GET /api/backups/:id/download
-router.get('/backups/:id/download', requirePerm('backup.view'), async (req, res, next) => {
+router.get('/backups/:id/download', requirePerm('backup.download'), async (req, res, next) => {
   try {
     const [rows] = await pool.query('SELECT * FROM backup_logs WHERE id = ? LIMIT 1', [req.params.id]);
     const backup = rows[0];
@@ -674,15 +694,33 @@ router.delete('/backups/:id', requirePerm('backup.delete'), async (req, res, nex
   } catch (e) { next(e); }
 });
 
+// Multipart (UI FormData) or JSON {filename, sql|content_base64} payload.
+// The uploaded temp file is always removed when the response finishes.
+async function backupUploadPayload(req, res) {
+  const data = req.body || {};
+  const file = Array.isArray(req.files) ? req.files[0] : null;
+  if (!file) {
+    const buffer = data.content_base64 ? Buffer.from(String(data.content_base64), 'base64') : null;
+    return { data, buffer, sql: data.sql || (buffer ? buffer.toString('utf8') : null), originalName: data.filename || null };
+  }
+  res.on('finish', () => { fs.promises.unlink(file.path).catch(() => {}); });
+  const stat = await fs.promises.stat(file.path);
+  if (stat.size > 512 * 1024 * 1024) {
+    const err = new Error('The file must not be greater than 512000 kilobytes.');
+    err.status = 422; err.body = { message: 'Validation failed', errors: [err.message] };
+    throw err;
+  }
+  const buffer = await fs.promises.readFile(file.path);
+  return { data, buffer, sql: buffer.toString('utf8'), originalName: file.originalname || data.filename || null };
+}
+
 // POST /api/backups/upload/validate
 // Laravel accepts a multipart file upload; this Node backend has no upload
 // middleware, so the JSON equivalent is {filename, sql} (raw dump text) or
 // {filename, content_base64}.
 router.post('/backups/upload/validate', requirePerm('backup.upload'), async (req, res, next) => {
   try {
-    const data = req.body || {};
-    const buffer = data.content_base64 ? Buffer.from(String(data.content_base64), 'base64') : null;
-    const sql = data.sql || (buffer ? buffer.toString('utf8') : null);
+    const { data, buffer, sql } = await backupUploadPayload(req, res);
     if (!sql && !buffer) return validationError(res, { file: ['The file field is required.'] });
     if (buffer && buffer.subarray(0, backupCrypto.MAGIC.length).equals(backupCrypto.MAGIC)) {
       const tmp = path.join(os.tmpdir(), `karobar-upload-validate-${process.pid}-${Date.now()}.enc`);
@@ -698,7 +736,7 @@ router.post('/backups/upload/validate', requirePerm('backup.upload'), async (req
             if (/\.sqlite$/i.test(parsed.header.original_filename || '')) {
               const info = inspectSqliteBackup(dec.path);
               out.integrity = info.integrity;
-              out.valid = info.integrity === 'ok';
+              out.valid = info.integrity === 'ok' && !(info.missing_tables || []).length;
             }
             out.decrypt_verified = true;
           } finally { await dec.cleanup(); }
@@ -718,8 +756,9 @@ router.post('/backups/upload/validate', requirePerm('backup.upload'), async (req
       try {
         await fs.promises.writeFile(tmp, buffer);
         const info = inspectSqliteBackup(tmp);
-        return res.json({ valid: info.integrity === 'ok', kind: 'sqlite', ...info,
-          errors: info.integrity === 'ok' ? [] : [info.integrity] });
+        const ok = info.integrity === 'ok' && !(info.missing_tables || []).length;
+        return res.json({ valid: ok, kind: 'sqlite', ...info,
+          errors: ok ? [] : [info.integrity !== 'ok' ? info.integrity : `Not a Karobar backup — missing tables: ${info.missing_tables.join(', ')}`] });
       } catch (e) {
         return res.json({ valid: false, kind: 'sqlite', errors: [e.message] });
       } finally {
@@ -734,9 +773,7 @@ router.post('/backups/upload/validate', requirePerm('backup.upload'), async (req
 // POST /api/backups/upload
 router.post('/backups/upload', requirePerm('backup.upload'), async (req, res, next) => {
   try {
-    const data = req.body || {};
-    const buffer = data.content_base64 ? Buffer.from(String(data.content_base64), 'base64') : null;
-    const sql = data.sql || (buffer ? buffer.toString('utf8') : null);
+    const { data, buffer, sql, originalName: uploadedName } = await backupUploadPayload(req, res);
     if (!sql && !buffer) return validationError(res, { file: ['The file field is required.'] });
     const byteLength = buffer ? buffer.length : Buffer.byteLength(sql, 'utf8');
     if (byteLength > 512 * 1024 * 1024) {
@@ -778,6 +815,7 @@ router.post('/backups/upload', requirePerm('backup.upload'), async (req, res, ne
       try {
         const info = inspectSqliteBackup(filepath);
         if (info.integrity !== 'ok') throw new Error(info.integrity);
+        if ((info.missing_tables || []).length) throw new Error(`Not a Karobar backup — missing tables: ${info.missing_tables.join(', ')}`);
         uploadMeta = { driver: 'sqlite', integrity: 'ok', tables: info.tables };
       } catch (e) {
         try { await fs.promises.unlink(filepath); } catch { /* gone */ }
@@ -785,7 +823,7 @@ router.post('/backups/upload', requirePerm('backup.upload'), async (req, res, ne
       }
     }
     const size = (await fs.promises.stat(filepath)).size;
-    const originalName = data.filename || filename;
+    const originalName = uploadedName || data.filename || filename;
     const [ins] = await pool.query(
       `INSERT INTO backup_logs
          (filename, type, size, path, metadata, created_by, is_automated, storage_destination,

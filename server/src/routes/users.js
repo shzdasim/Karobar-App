@@ -125,6 +125,30 @@ async function currentPermissionIds(db, userId) {
 }
 const sameIdSet = (a, b) => a.length === b.length && a.every((id) => b.includes(id));
 
+// Last-active-admin guard: delegated managers must not deactivate, delete
+// or de-admin the sole Admin (permanent lockout). Returns true when the
+// proposed change would leave zero active Admins.
+async function removesLastAdmin(db, targetIds, { keepAdmin = false } = {}) {
+  if (keepAdmin) return false;
+  const ids = [...new Set((targetIds || []).map(Number).filter(Boolean))];
+  if (!ids.length) return false;
+  const [admins] = await db.query(
+    `SELECT DISTINCT u.id FROM users u
+     JOIN model_has_roles m ON m.model_id = u.id AND m.model_type IN (?, ?)
+     JOIN roles r ON r.id = m.role_id
+     WHERE LOWER(r.name) IN ('admin', 'super-admin') AND u.status = 'active'`,
+    ['App\\Models\\User', 'AppModelsUser']);
+  const adminIds = admins.map((r) => Number(r.id));
+  return adminIds.length > 0 && adminIds.every((id) => ids.includes(id));
+}
+async function roleIdsIncludeAdmin(db, roleIds) {
+  if (!roleIds?.length) return false;
+  const [rows] = await db.query(
+    `SELECT id FROM roles WHERE id IN (${roleIds.map(() => '?').join(',')})
+      AND LOWER(name) IN ('admin', 'super-admin')`, roleIds);
+  return rows.length > 0;
+}
+
 // POST /api/users/bulk-action
 router.post('/users/bulk-action', requirePerm('user.update'), async (req, res, next) => {
   try {
@@ -149,6 +173,9 @@ router.post('/users/bulk-action', requirePerm('user.update'), async (req, res, n
     if (action === 'deactivate' && targetIds.includes(Number(req.user.id))) {
       return res.status(422).json({ message: 'You cannot deactivate your own account.' });
     }
+    if (action === 'deactivate' && await removesLastAdmin(pool, targetIds)) {
+      return res.status(422).json({ message: 'Cannot deactivate the last active Admin.' });
+    }
     if (action === 'activate' || action === 'deactivate') {
       const status = action === 'activate' ? 'active' : 'inactive';
       const [upd] = await pool.query(`UPDATE users SET status = ? WHERE id IN (${targetIds.map(() => '?').join(',')})`, [status, ...targetIds]);
@@ -157,6 +184,9 @@ router.post('/users/bulk-action', requirePerm('user.update'), async (req, res, n
     if (action === 'delete') {
       if (targetIds.includes(Number(req.user.id))) {
         return res.status(422).json({ message: 'You cannot delete your own account. Remove yourself from the selection first.' });
+      }
+      if (await removesLastAdmin(pool, targetIds)) {
+        return res.status(422).json({ message: 'Cannot delete the last active Admin.' });
       }
       const deleteIds = targetIds;
       if (deleteIds.length) {
@@ -193,6 +223,9 @@ router.post('/users/bulk-action', requirePerm('user.update'), async (req, res, n
         if (targetIds.includes(Number(req.user.id))
             && !sameIdSet(roleIds, await currentRoleIds(pool, req.user.id))) {
           return res.status(422).json({ message: 'You cannot change your own roles. Ask another admin to do it.' });
+        }
+        if (await removesLastAdmin(pool, targetIds, { keepAdmin: await roleIdsIncludeAdmin(pool, roleIds) })) {
+          return res.status(422).json({ message: 'Cannot remove the Admin role from the last active Admin.' });
         }
         await withTx(async (conn) => {
           for (const uid of targetIds) {
@@ -314,7 +347,7 @@ router.post('/users', requirePerm('user.create'), async (req, res, next) => {
 });
 
 // GET /api/users/:user
-router.get('/users/:user', requirePerm('user.view'), async (req, res, next) => {
+router.get('/users/:user', requirePerm('user.view', 'user.update', 'user.manage'), async (req, res, next) => {
   try {
     const u = await loadUserWithAccess(req.params.user);
     if (!u) return res.status(404).json({ message: 'User not found' });
@@ -382,6 +415,26 @@ router.put('/users/:user', requirePerm('user.update'), async (req, res, next) =>
         throw e;
       }
     }
+    if (updates.status === 'inactive' && await removesLastAdmin(pool, [req.params.user])) {
+      return res.status(422).json({ message: 'Cannot deactivate the last active Admin.' });
+    }
+    {
+      const body = req.body || {};
+      const rawRoles = body.roles ?? body.role_ids
+        ?? (body.role_id !== undefined && body.role_id !== null && body.role_id !== '' ? [body.role_id] : undefined)
+        ?? (body.role !== undefined ? [body.role] : undefined);
+      if (Array.isArray(rawRoles) && can(req.user, 'user.assign.roles')) {
+        try {
+          const roleIds = await resolveRoleIds(pool, rawRoles);
+          if (await removesLastAdmin(pool, [req.params.user], { keepAdmin: await roleIdsIncludeAdmin(pool, roleIds) })) {
+            return res.status(422).json({ message: 'Cannot remove the Admin role from the last active Admin.' });
+          }
+        } catch (e) {
+          if (e.status && e.body) return res.status(e.status).json(e.body);
+          throw e;
+        }
+      }
+    }
     await withTx(async (conn) => {
       if (Object.keys(updates).length) {
         const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
@@ -415,6 +468,9 @@ router.delete('/users/:user', requirePerm('user.delete'), async (req, res, next)
     // user owns any of those rows. The route guard is the real protection
     // for existing DBs — SQLite cannot ALTER an FK in place (the schema
     // files now say SET NULL + nullable user_id for fresh DBs).
+    if (await removesLastAdmin(pool, [userId])) {
+      return res.status(422).json({ message: 'Cannot delete the last active Admin.' });
+    }
     const owned = await userOwnedHistory(pool, userId);
     if (owned.length) {
       return res.status(422).json({ message: `Cannot delete: user owns ${owned.join(', ')}.` });
@@ -451,6 +507,9 @@ router.put('/users/:user/roles', requirePerm('user.assign.roles'), async (req, r
     }
     await withTx(async (conn) => {
       const roleIds = await resolveRoleIds(conn, rawList);
+      if (await removesLastAdmin(conn, [req.params.user], { keepAdmin: await roleIdsIncludeAdmin(conn, roleIds) })) {
+        throwValidation({ roles: ['Cannot remove the Admin role from the last active Admin.'] });
+      }
       await conn.query("DELETE FROM model_has_roles WHERE model_type IN (?, ?) AND model_id = ?", ['App\\Models\\User', 'AppModelsUser', req.params.user]);
       for (const rid of roleIds) {
         await conn.query("INSERT IGNORE INTO model_has_roles (role_id, model_type, model_id) VALUES (?, 'App\\Models\\User', ?)", [rid, req.params.user]);
@@ -519,6 +578,9 @@ router.post('/roles', requirePerm('role.create'), async (req, res, next) => {
     const [dup] = await pool.query("SELECT id FROM roles WHERE name = ? AND guard_name = 'sanctum' LIMIT 1", [name]);
     if (dup.length) return validationError(res, { name: ['The name has already been taken.'] });
     const rawPerms = req.body?.permissions ?? req.body?.permission_ids;
+    if (Array.isArray(rawPerms) && rawPerms.length && !can(req.user, 'role.sync.permissions')) {
+      return res.status(403).json({ message: 'You do not have permission to set role permissions.' });
+    }
     const roleId = await withTx(async (conn) => {
       const permIds = Array.isArray(rawPerms) ? await resolvePermissionIds(conn, rawPerms) : null;
       const [ins] = await conn.query("INSERT INTO roles (name, guard_name) VALUES (?, 'sanctum')", [name]);
@@ -539,7 +601,7 @@ router.post('/roles', requirePerm('role.create'), async (req, res, next) => {
   }
 });
 // GET /api/roles/:role
-router.get('/roles/:role', requirePerm('role.view'), async (req, res, next) => {
+router.get('/roles/:role', requirePerm('role.view', 'role.update', 'role.sync.permissions'), async (req, res, next) => {
   try {
     if (!/^\d+$/.test(String(req.params.role))) return res.status(404).json({ message: 'Role not found' });
     const [rows] = await pool.query('SELECT * FROM roles WHERE id = ? LIMIT 1', [req.params.role]);
@@ -569,6 +631,14 @@ router.put('/roles/:role', requirePerm('role.update'), async (req, res, next) =>
         if (dup.length) throwValidation({ name: ['The name has already been taken.'] });
       }
       const permIds = Array.isArray(rawPerms) ? await resolvePermissionIds(conn, rawPerms) : null;
+      if (permIds !== null && !can(req.user, 'role.sync.permissions')) {
+        const [cur] = await conn.query('SELECT permission_id FROM role_has_permissions WHERE role_id = ?', [roleId]);
+        if (!sameIdSet(permIds, cur.map((r) => Number(r.permission_id)))) {
+          const err = new Error('You do not have permission to change role permissions.');
+          err.status = 403; err.body = { message: err.message };
+          throw err;
+        }
+      }
       if (name) {
         await conn.query('UPDATE roles SET name = ? WHERE id = ?', [name, roleId]);
       }

@@ -166,7 +166,9 @@ test('sidebar search aliases: udhar/khata/expiry/tankhwah/supplier/wholesale/for
   assert.ok(hits('udhar').includes('Customer Ledger'));
   assert.ok(hits('khata').includes('Customer Ledger'));
   assert.ok(hits('expiry').includes('Batches & Expiry'));
-  assert.ok(hits('tankhwah').includes('HR, Payroll & Commissions'));
+  // Plain-words HR label (2026-12-20 redesign) replaced
+  // 'HR, Payroll & Commissions'; tankhwah alias still finds it.
+  assert.ok(hits('tankhwah').includes('Employees, Salary & Advance Money'));
   assert.ok(hits('supplier').includes('Suppliers'));
   assert.ok(hits('wholesale').includes('Wholesale Invoices'));
   assert.ok(hits('forecast').includes('Smart Order Forecast'));
@@ -231,4 +233,12 @@ test('no Online Orders in nodejs navigation (City Pharmacy only)', () => {
     assert.ok(!src.includes('useCustomerAppOrders'), `${rel}: no customer hook`);
     assert.ok(!src.includes('customer_app'), `${rel}: no customer_app perm`);
   }
+});
+
+test('catch-all route redirects unknown paths to the dashboard', () => {
+  // Full-page test: an unknown/typo path rendered a blank page (no
+  // catch-all). It must redirect to /dashboard (protected shell there
+  // still bounces signed-out visitors to login).
+  const routes = read('resources/js/routes/index.jsx');
+  assert.match(routes, /<Route path="\*" element=\{<Navigate to="\/dashboard" replace \/>\} \/>/);
 });

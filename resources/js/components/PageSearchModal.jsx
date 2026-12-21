@@ -548,7 +548,7 @@ export default function PageSearchModal({ isOpen, onClose }) {
         section: "System",
         keywords: "configuration preferences theme store settings",
         icon: Cog6ToothIcon,
-        perm: "settings.view",
+        perm: "setting.view",
       },
       {
         name: "Users",

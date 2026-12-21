@@ -3,6 +3,7 @@ import { createUser } from "@/api/users";
 import { useNavigate } from "react-router-dom";
 import { usePermissions } from "@/api/usePermissions.js";
 import UserForm from "./UserForm.jsx";
+import toast from "react-hot-toast";
 
 export default function CreateUser() {
   const nav = useNavigate();
@@ -15,6 +16,10 @@ export default function CreateUser() {
     try {
       await createUser(payload);
       nav("/users");
+    } catch (e) {
+      const errs = e?.response?.data?.errors || {};
+      const first = Object.values(errs)[0]?.[0];
+      toast.error(first || e?.response?.data?.message || "Could not create user.");
     } finally {
       setSubmitting(false);
     }

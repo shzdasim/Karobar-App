@@ -107,6 +107,13 @@ async function loadUserWithAccess(userId) {
     ['App\\Models\\User', 'AppModelsUser', userId, 'App\\Models\\User', 'AppModelsUser', userId]
   );
   user.permissions = perms.map((p) => p.name);
+  const [direct] = await pool.query(
+    `SELECT p.name FROM permissions p
+     JOIN model_has_permissions m ON m.permission_id = p.id
+     WHERE m.model_type IN (?, ?) AND m.model_id = ?`,
+    ['App\\Models\\User', 'AppModelsUser', userId]
+  );
+  user.direct_permissions = direct.map((p) => p.name);
   return user;
 }
 
@@ -120,7 +127,10 @@ function can(user, ...names) {
   if (!user) return false;
   if (isAdmin(user)) return true;
   const set = new Set(user.permissions || []);
-  return names.some((n) => set.has(n));
+  if (names.some((n) => set.has(n))) return true;
+  // user.manage is the documented umbrella for user.* in the UI;
+  // align the server so manage-only users are not 403'd everywhere.
+  return set.has('user.manage') && names.some((n) => String(n).startsWith('user.'));
 }
 
 // OPTIMIZATION: last_used_at is display-only metadata (the Server Dashboard

@@ -94,7 +94,7 @@ router.get('/:id/print', requireSignedOrBearer((req) => purchasePrintScope(req.p
         qty: it.unit_quantity ?? it.quantity ?? 0,
         bonus: it.unit_bonus || 0,
         price: it.unit_purchase_price ?? 0,
-        discPct: Number(it.item_discount_percentage || 0),
+        discPct: it.item_discount_percentage == null ? null : Number(it.item_discount_percentage),
         sub: it.sub_total ?? 0,
         batch: it.batch || '',
         expiry: it.expiry ? String(it.expiry).slice(0, 10) : '',
@@ -324,6 +324,29 @@ async function loadInvoice(conn, id) {
     remaining,
     supplier_name: supRows[0]?.name ?? inv.supplier_id ?? 'N/A',
   };
+}
+
+// Total Paid guard (full-page test): the form blocks a debit/cash
+// purchase paying more than the invoice total, but the server accepted
+// it — total_paid > total_amount stored verbatim and the excess cash
+// really left Cash in Hand. Reject server-side on create AND edit so
+// cash moves exactly the invoice total at most. A CREDIT purchase may
+// still overpay on purpose: the excess is supplier credit (the
+// "Credit +X" field in the form, excess ledger row) and stays allowed.
+// A sub-paisa rounding excess is capped to the total instead of 422ing.
+function assertTotalPaidWithinTotal(data, invoiceType) {
+  if (data.total_paid === undefined || data.total_paid === null || data.total_paid === '') return;
+  const paid = Number(data.total_paid);
+  if (!Number.isFinite(paid) || paid < -0.009) {
+    vfail({ total_paid: ['The total paid must be at least 0.'] });
+  }
+  data.total_paid = r2(Math.max(0, paid));
+  if (invoiceType === 'credit') return;
+  const total = r2(Number(data.total_amount || 0));
+  if (data.total_paid > total + 0.009) {
+    vfail({ total_paid: ['Total Paid cannot exceed Total Amount'] });
+  }
+  if (data.total_paid > total) data.total_paid = total;
 }
 
 async function validatePurchasePayload(conn, body, isUpdate, invoiceId) {
@@ -634,6 +657,7 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
     if (data.total_paid === undefined || data.total_paid === null || data.total_paid === '') {
       data.total_paid = invoiceType === 'credit' ? 0 : data.total_amount;
     }
+    assertTotalPaidWithinTotal(data, invoiceType);
     const dueDate = await resolveDueDate(pool, data);
     const createTx = async (conn) => {
       if (data.draft_id) {
@@ -958,6 +982,9 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
       if (allocated > 0.009 && (newType !== 'credit' || Number(data.supplier_id) !== Number(locked.supplier_id))) {
         vfail({ invoice_type: ['Cannot change supplier or convert a credit invoice with active payment/debit-note allocations to cash/debit. Detach or reverse payments first.'] });
       }
+      // Same Total Paid guard as create, before any stock/money moves:
+      // a debit edit cannot push total_paid past the (new) total.
+      assertTotalPaidWithinTotal(data, newType);
 
       const [oldItemRows] = await conn.query('SELECT * FROM purchase_invoice_items WHERE purchase_invoice_id = ?', [id]);
       const oldGroups = groupByStockKey(oldItemRows);

@@ -224,8 +224,13 @@ const OPERATIONS = [
   { method: 'PUT', pattern: /^\/api\/supplier-ledger\/bulk$/, name: 'PUT /api/supplier-ledger/bulk' },
   { method: 'DELETE', pattern: new RegExp(`^/api/supplier-ledger/${ID}$`), name: 'DELETE /api/supplier-ledger/:id' },
   { method: 'POST', pattern: /^\/api\/supplier-ledger\/settle-invoice$/, name: 'POST /api/supplier-ledger/settle-invoice' },
-  // HR money: advances, payroll generation/payment.
+  // HR money: advances, payroll generation/payment. Advance edit/delete
+  // reverse + repost the treasury movement (full-page test: they were
+  // the only unclassified mutating routes), so they are covered like
+  // create/reverse — serialized, key-deduped, identity-gated.
   { method: 'POST', pattern: /^\/api\/hr\/advances$/, name: 'POST /api/hr/advances' },
+  { method: 'PUT', pattern: new RegExp(`^/api/hr/advances/${ID}$`), name: 'PUT /api/hr/advances/:id' },
+  { method: 'DELETE', pattern: new RegExp(`^/api/hr/advances/${ID}$`), name: 'DELETE /api/hr/advances/:id' },
   { method: 'POST', pattern: new RegExp(`^/api/hr/advances/${ID}/reverse$`), name: 'POST /api/hr/advances/:id/reverse' },
   { method: 'POST', pattern: new RegExp(`^/api/hr/advances/${ID}/cheque-status$`), name: 'POST /api/hr/advances/:id/cheque-status' },
   { method: 'POST', pattern: /^\/api\/hr\/payroll-runs\/generate$/, name: 'POST /api/hr/payroll-runs/generate' },

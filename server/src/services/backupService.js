@@ -156,7 +156,20 @@ function inspectSqliteBackup(filepath) {
     const has = (t) => Boolean(db.prepare(
       "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t));
     const count = (t) => (has(t) ? Number(db.prepare(`SELECT COUNT(*) AS n FROM "${t}"`).get().n) : null);
+    // A healthy SQLite file is not necessarily a Karobar backup:
+    // require the core tables + user columns before any restore swap.
+    const required = ['users', 'settings', 'products', 'sale_invoices',
+      'personal_access_tokens', 'backup_logs', 'backup_schedules',
+      'roles', 'permissions', 'model_has_roles', 'model_has_permissions'];
+    const missing_tables = required.filter((t) => !has(t));
+    if (!missing_tables.includes('users')) {
+      const cols = db.prepare('PRAGMA table_info(users)').all().map((r) => r.name);
+      for (const c of ['id', 'email', 'password', 'status']) {
+        if (!cols.includes(c)) missing_tables.push(`users.${c}`);
+      }
+    }
     return {
+      missing_tables,
       integrity: integrity.length === 1 && integrity[0] === 'ok' ? 'ok' : integrity.join('; ').slice(0, 500),
       tables: Number(tables),
       users: count('users'),
@@ -857,7 +870,7 @@ async function testRestoreBackup(pool, backupRow, { secret = null } = {}) {
       const info = inspectSqliteBackup(tmp);
       const sha256 = await sha256File(storedPath);
       result = {
-        ok: info.integrity === 'ok',
+        ok: info.integrity === 'ok' && !(info.missing_tables || []).length,
         kind: 'sqlite',
         ...info,
         sha256,
@@ -887,6 +900,9 @@ async function testRestoreBackup(pool, backupRow, { secret = null } = {}) {
 async function restoreSqliteBackup(pool, filepath) {
   const info = inspectSqliteBackup(filepath);
   if (info.integrity !== 'ok') throw new Error(`Backup integrity check failed: ${info.integrity}`);
+  if ((info.missing_tables || []).length) {
+    throw new Error(`Not a Karobar backup — missing tables: ${info.missing_tables.join(', ')}. Live database was not touched.`);
+  }
   const target = sqlitePath();
   const [tokens] = await pool.query('SELECT * FROM personal_access_tokens');
   const [users] = await pool.query('SELECT * FROM users');
@@ -896,6 +912,10 @@ async function restoreSqliteBackup(pool, filepath) {
   try { [licenses] = await pool.query('SELECT * FROM licenses'); } catch { /* older DB */ }
   let encConfigs = [];
   try { [encConfigs] = await pool.query('SELECT * FROM backup_encryption'); } catch { /* older DB */ }
+  const access = {};
+  for (const t of ['roles', 'permissions', 'role_has_permissions', 'model_has_roles', 'model_has_permissions']) {
+    try { [access[t]] = await pool.query(`SELECT * FROM ${t}`); } catch { access[t] = []; }
+  }
 
   const safety = `${target}.pre-restore-${stamp()}-${crypto.randomBytes(3).toString('hex')}`;
   const raw = pool.__sqlite && pool.__sqlite.raw();
@@ -924,6 +944,7 @@ async function restoreSqliteBackup(pool, filepath) {
   }
 
   const jsonVal = (v) => (v === null || v === undefined || typeof v === 'string' ? v : JSON.stringify(v));
+  try {
   for (const u of users) {
     await pool.query(
       `INSERT INTO users (id, name, email, password, status, email_verified_at, remember_token, preferences, created_at, updated_at)
@@ -1005,6 +1026,41 @@ async function restoreSqliteBackup(pool, filepath) {
        s.storage_destination, jsonVal(s.destination_config), s.notify_on_failure,
        s.notification_email, s.last_run_at, s.last_run_status, s.last_error_message,
        s.next_run_at || null, s.offsite_path || null, s.created_at, s.updated_at]);
+  }
+  // Current access rights survive the restore (no lockout / no
+  // resurrecting revoked access from backup time).
+  for (const t of ['model_has_roles', 'model_has_permissions', 'role_has_permissions', 'permissions', 'roles']) {
+    try { await pool.query(`DELETE FROM ${t}`); } catch { /* older DB */ }
+  }
+  for (const t of ['roles', 'permissions', 'role_has_permissions', 'model_has_roles', 'model_has_permissions']) {
+    for (const row of access[t] || []) {
+      const cols = Object.keys(row).filter((k) => /^[a-zA-Z0-9_]+$/.test(k));
+      if (!cols.length) continue;
+      try {
+        await pool.query(
+          `INSERT IGNORE INTO ${t} (${cols.map((c) => `\`${c}\``).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`,
+          cols.map((c) => jsonVal(row[c])));
+      } catch { /* column drift in old backup */ }
+    }
+  }
+  } catch (e) {
+    // Post-swap failure: put the pre-restore safety snapshot back so a
+    // foreign/half-restored DB never stays live.
+    try {
+      if (pool.__sqlite && pool.__sqlite.pause) pool.__sqlite.pause();
+      await pool.end().catch(() => {});
+      for (const suffix of ['-wal', '-shm']) {
+        try { await fs.promises.unlink(`${target}${suffix}`); } catch { /* none */ }
+      }
+      await fs.promises.copyFile(safety, target);
+      for (const suffix of ['-wal', '-shm']) {
+        try { await fs.promises.unlink(`${target}${suffix}`); } catch { /* none */ }
+      }
+    } catch { /* surface original error + safety path below */ }
+    finally {
+      if (pool.__sqlite && pool.__sqlite.resume) pool.__sqlite.resume();
+    }
+    throw new Error(`Restore failed after swap and was rolled back (${e.message}). Safety snapshot: ${safety}`);
   }
   return { safety_snapshot: safety };
 }

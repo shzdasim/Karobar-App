@@ -379,7 +379,7 @@ export default function Setting() {
   const can = useMemo(
     () =>
       typeof canFor === "function"
-        ? canFor("settings")
+        ? canFor("setting")
         : {
             view: false,
             create: false,

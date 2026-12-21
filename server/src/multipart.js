@@ -54,7 +54,7 @@ const upload = multer({
 // import route reads SQLite files from disk (not into memory) and caps
 // SQL/CSV text at 256 MB itself, so give its upload a 1 GB ceiling and
 // keep the 10 MB cap for ordinary form files (logos, product images).
-const LARGE_UPLOAD_PATHS = ['/api/settings/sqlite-import/upload'];
+const LARGE_UPLOAD_PATHS = ['/api/settings/sqlite-import/upload', '/api/backups/upload', '/api/backups/upload/validate'];
 const LARGE_FILE_LIMIT = 1024 * 1024 * 1024; // 1 GB
 const largeUpload = multer({
   storage,
@@ -78,6 +78,8 @@ async function multipart(req, res, next) {
   const uploader = LARGE_UPLOAD_PATHS.includes(req.path) ? largeUpload : upload;
   uploader.any()(req, res, (err) => {
     if (err) {
+      // Rejected uploads must not orphan files in uploads/.
+      for (const f of req.files || []) { try { fs.unlinkSync(f.path); } catch { /* gone */ } }
       // Turn multer rejections into a clear client error instead of a
       // bare 500 (e.g. "File too large" with no size context).
       if (err.code === 'LIMIT_FILE_SIZE') {

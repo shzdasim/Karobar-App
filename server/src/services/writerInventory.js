@@ -165,6 +165,12 @@ function enumerateRoutes(rootDir = path.join(__dirname, '..', '..', '..')) {
         push('POST', `/api/terminals/:id/${action}`, file);
       }
     }
+    if (file === 'imageFinder') {
+      // Template-literal loop routes: candidates/:id/reject|skip.
+      for (const verb of ['reject', 'skip']) {
+        push('POST', `/api/image-finder/candidates/:id/${verb}`, file);
+      }
+    }
     if (/makeCrud\(/.test(src) && /router\.use\(crud\)/.test(src)) {
       push('POST', prefix, file);
       push('PUT', `${prefix}/:id`, file);

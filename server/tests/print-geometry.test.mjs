@@ -84,12 +84,13 @@ test('resolution: invalid template/paper is loud, no silent fallback', () => {
   assert.equal(r.template, 'detailed'); // from Settings at render time
 });
 
-test('renderer: detailed thermal = 4 columns, code nested, fixed layout', () => {
+test('renderer: detailed thermal = 5 columns incl Disc %, code nested, fixed layout', () => {
   const html = renderInvoiceHtml({ doc, setting, template: 'detailed', paper: 'thermal', isSample: false });
   assert.doesNotMatch(html, /<th>Code<\/th>/);
   assert.match(html, /Code: SKU-9999/);
   assert.match(html, /table-layout:fixed/);
-  assert.match(html, /<colgroup><col style="width:44%">/);
+  assert.match(html, /<colgroup><col style="width:34%"><col style="width:9%"><col style="width:18%"><col style="width:16%"><col style="width:23%">/);
+  assert.match(html, /Disc %/);
   assert.match(html, /width:68mm/);
   assert.match(html, /margin:0 0 0 6mm/);
   assert.match(html, /karobarOverflowPx/);

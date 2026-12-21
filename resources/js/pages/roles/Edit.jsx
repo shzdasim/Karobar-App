@@ -12,6 +12,8 @@ export default function EditRole() {
   const [initial, setInitial] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
+  const [loadError, setLoadError] = useState(null);
+  const [reloadTick, setReloadTick] = useState(0);
   const { loading: permsLoading, canFor } = usePermissions();
   const can = canFor("role");
 
@@ -24,11 +26,11 @@ export default function EditRole() {
         // Expecting { id, name, permissions: ["perm.a","perm.b", ...] }
         if (alive) setInitial(data);
       } catch (e) {
-        console.error(e);
+        if (alive) setLoadError(e?.response?.data?.message || "Could not load this role.");
       }
     })();
     return () => { alive = false; };
-  }, [id, permsLoading, can.update, can.syncPerms]);
+  }, [id, permsLoading, can.update, can.syncPerms, reloadTick]);
 
   const onSubmit = async (payload) => {
     setSubmitting(true);
@@ -51,7 +53,7 @@ export default function EditRole() {
     }
   };
 
-  if (permsLoading) return null;
+  if (permsLoading) return <div className="p-6 text-sm">Checking permissions…</div>;
 
   if (!(can.update || can.syncPerms)) {
     return (
@@ -62,7 +64,18 @@ export default function EditRole() {
   }
 
   // Don’t render until we have the current role
-  if (!initial) return null; // or a spinner
+  if (!initial) {
+    return (
+      <div className="p-6 text-sm">
+        {loadError ? (
+          <>
+            <p className="text-rose-600">{loadError}</p>
+            <button type="button" onClick={() => setReloadTick((t) => t + 1)}>Retry</button>
+          </>
+        ) : "Loading role…"}
+      </div>
+    );
+  }
 
   // key={id} guarantees the form resets if you switch between roles
   return <RoleForm key={id} initial={initial} onSubmit={onSubmit} submitting={submitting} serverError={error} />;

@@ -367,7 +367,7 @@ async function resolveShareContext(type, params) {
           productItems('sale_invoice_items', 'sale_invoice_id', id, (it) => ({
             name: it.p_name || 'Item', code: it.p_code || '', barcode: it.p_barcode || it.p_code || '',
             qty: it.quantity, bonus: it.bonus || 0, price: it.price,
-            discPct: num(it.item_discount_percentage), sub: it.sub_total,
+            discPct: it.item_discount_percentage == null ? null : num(it.item_discount_percentage), sub: it.sub_total,
             batch: it.batch_number || '', expiry: dateOnly(it.expiry),
             dosage: it.dosage_instruction || it.p_dosage || '',
           })),
@@ -477,7 +477,7 @@ async function resolveShareContext(type, params) {
             qty: packQty, bonus: num(it.pack_bonus) || 0,
             price: packPrice, sub,
             packQty, packSize, packPrice, unitQty, unitPrice,
-            unitBonus: num(it.unit_bonus) || 0, discPct,
+            unitBonus: num(it.unit_bonus) || 0, discPct: it.item_discount_percentage == null ? null : discPct,
             batch: it.batch || '', expiry: dateOnly(it.expiry), dosage: '',
           };
         });
@@ -536,7 +536,7 @@ async function resolveShareContext(type, params) {
           const disc = qty * price * (num(it.item_discount_percentage) / 100);
           return {
             name: it.p_name || 'Item', code: it.p_code || '', barcode: it.p_barcode || it.p_code || '',
-            qty, bonus: it.unit_bonus || 0, price, discPct: num(it.item_discount_percentage),
+            qty, bonus: it.unit_bonus || 0, price, discPct: it.item_discount_percentage == null ? null : num(it.item_discount_percentage),
             sub: Math.round((qty * price - disc) * 100) / 100,
             batch: '', expiry: '', dosage: '',
           };
@@ -590,13 +590,13 @@ async function resolveShareContext(type, params) {
           ? await productItems('sale_return_items', 'sale_return_id', id, (it) => ({
             name: it.p_name || 'Item', code: it.p_code || '', barcode: it.p_barcode || it.p_code || '',
             qty: it.unit_return_quantity, bonus: 0, price: it.unit_sale_price,
-            discPct: num(it.item_discount_percentage), sub: it.sub_total,
+            discPct: it.item_discount_percentage == null ? null : num(it.item_discount_percentage), sub: it.sub_total,
             batch: it.batch_number || '', expiry: dateOnly(it.expiry), dosage: '',
           }))
           : await productItems('purchase_return_items', 'purchase_return_id', id, (it) => ({
             name: it.p_name || 'Item', code: it.p_code || '', barcode: it.p_barcode || it.p_code || '',
             qty: it.return_unit_quantity, bonus: 0, price: it.unit_purchase_price,
-            discPct: num(it.item_discount_percentage), sub: it.sub_total,
+            discPct: it.item_discount_percentage == null ? null : num(it.item_discount_percentage), sub: it.sub_total,
             batch: it.batch || '', expiry: dateOnly(it.expiry), dosage: '',
           }));
         const total = num(r.total);

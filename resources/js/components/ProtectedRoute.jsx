@@ -57,7 +57,7 @@ const ROUTE_PERMISSION_MAP = {
   "/reports/near-expiry-product": ["report.near-expiry-product.view"],
   "/reports/outstanding-aging": ["report.outstanding-aging.view"],
   "/reports/reorder": ["report.reorder.view"],
-  "/settings": ["settings.view"],
+  "/settings": ["setting.view"],
   "/backups": ["backup.view"],
   "/users": ["user.view", "user.manage"],
   "/users/create": ["user.create", "user.manage"],

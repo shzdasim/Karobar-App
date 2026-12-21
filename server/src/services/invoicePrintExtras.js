@@ -11,16 +11,25 @@ const SOFTWARE_FOOTER = 'Software created by Malik Asim Shahzad, Software Engine
 // builder that forgets the field still prints the true percentage
 // instead of a blank column. Totals are never recomputed from this.
 function itemDiscPct(it) {
-  const direct = Number(it?.discPct ?? it?.item_discount_percentage);
-  if (Number.isFinite(direct) && direct !== 0) return direct;
+  // An explicitly carried percentage wins — including an explicit 0.
+  // The old `direct !== 0` check let an explicit 0% fall through to
+  // the qty/price/sub derivation, printing a discount the document
+  // builder had deliberately zeroed (full-page test). A negative
+  // percentage is a markup, not a discount: the Disc % column shows
+  // 0% (the higher amount already shows in the line total).
+  const raw = it?.discPct ?? it?.item_discount_percentage;
+  if (raw !== undefined && raw !== null && raw !== '') {
+    const direct = Number(raw);
+    if (Number.isFinite(direct)) return Math.min(100, Math.max(0, direct));
+  }
   const qty = Number(it?.qty ?? it?.packQty ?? 0);
   const price = Number(it?.price ?? it?.packPrice ?? 0);
   const sub = Number(it?.sub ?? it?.sub_total ?? NaN);
   const gross = qty * price;
   if (gross > 0 && Number.isFinite(sub) && sub < gross - 0.004) {
-    return Math.round(((gross - sub) / gross) * 10000) / 100;
+    return Math.min(100, Math.max(0, Math.round(((gross - sub) / gross) * 10000) / 100));
   }
-  return Number.isFinite(direct) ? direct : 0;
+  return 0;
 }
 
 // "13", "8.83", "0" — no trailing zeros, never blank.

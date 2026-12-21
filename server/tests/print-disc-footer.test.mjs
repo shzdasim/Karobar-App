@@ -21,8 +21,17 @@ test('disc pct formatting and derivation', () => {
   assert.equal(formatDiscPct({ discPct: 13 }), '13%');
   assert.equal(formatDiscPct({ discPct: 8.83 }), '8.83%');
   assert.equal(formatDiscPct({ discPct: 0 }), '0%');
+  // Explicit 0 wins over derivation (full-page test): a builder that
+  // deliberately zeroed the discount must not print a derived one.
+  assert.equal(formatDiscPct({ discPct: 0, qty: 2, price: 100, sub: 150 }), '0%');
+  assert.equal(formatDiscPct({ item_discount_percentage: 0, qty: 2, price: 100, sub: 150 }), '0%');
+  // Negative is a markup, not a discount: Disc % shows 0%.
+  assert.equal(formatDiscPct({ discPct: -5, qty: 1, price: 100, sub: 105 }), '0%');
+  assert.equal(formatDiscPct({ discPct: 150 }), '100%');
   // Builder forgot discPct: derive from qty/price/sub (2 x 164.50 -> 286.23 = 13%).
   assert.equal(formatDiscPct({ qty: 2, price: 164.50, sub: 286.23 }), '13%');
+  // Null discPct (legacy row, pct column empty) still derives.
+  assert.equal(formatDiscPct({ discPct: null, qty: 2, price: 164.50, sub: 286.23 }), '13%');
   assert.ok(hasArabic(setting.note));
   assert.ok(!hasArabic('Thank you'));
 });
