@@ -47,4 +47,22 @@ function nextBackendRestart(attempt, {
   };
 }
 
-module.exports = { resolveKeepAlive, nextBackendRestart, truthy };
+// Perf Batch 2: change-only application. The 30s tick used to open
+// SQLite and rewrite the Windows login item unconditionally, all
+// day. Now: settings are re-read only when the DB/WAL file stamp
+// changes (5-minute backstop re-read regardless), and the login
+// item is written only when openAtLogin actually flips.
+function keepAliveFileStamp(stats) {
+  return (stats || [])
+    .map((st) => (st ? `${st.mtimeMs}:${st.size}` : 'missing'))
+    .join('|');
+}
+
+function shouldReapplyLoginItem(previous, next) {
+  return previous === null || previous === undefined || previous !== next;
+}
+
+module.exports = {
+  resolveKeepAlive, nextBackendRestart, truthy,
+  keepAliveFileStamp, shouldReapplyLoginItem,
+};

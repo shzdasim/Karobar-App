@@ -1077,18 +1077,40 @@ router.get('/unread', requirePerm('whatsapp.view'), async (req, res, next) => {
   try {
     let unreadTotal = 0;
     let unreadChats = 0;
+    let inboundTotal = 0;
     try {
+      // Perf Batch 2: inbound_total rides along so the Topbar poll is
+      // ONE request per cycle (it used to probe /messages?per_page=1
+      // in parallel just for this total). Same count the messages
+      // list reports as `total` for direction=inbound.
       const [rows] = await pool.query(
         'SELECT COALESCE(SUM(CASE WHEN unread_count > 0 THEN unread_count ELSE 0 END), 0) AS unread_total, ' +
-        'COALESCE(SUM(CASE WHEN unread_count > 0 THEN 1 ELSE 0 END), 0) AS unread_chats ' +
+        'COALESCE(SUM(CASE WHEN unread_count > 0 THEN 1 ELSE 0 END), 0) AS unread_chats, ' +
+        "(SELECT COUNT(*) FROM whatsapp_messages WHERE direction = 'inbound') AS inbound_total " +
         'FROM whatsapp_contacts',
       );
       unreadTotal = Number(rows?.[0]?.unread_total || 0);
       unreadChats = Number(rows?.[0]?.unread_chats || 0);
+      inboundTotal = Number(rows?.[0]?.inbound_total || 0);
+      if (!rows?.length) {
+        // No contacts yet: the aggregate above returns one row on
+        // SQLite/MySQL, but never let an empty result hide inbound.
+        const [m] = await pool.query(
+          "SELECT COUNT(*) AS c FROM whatsapp_messages WHERE direction = 'inbound'");
+        inboundTotal = Number(m?.[0]?.c || 0);
+      }
     } catch {
       // Unmigrated DB: no contacts table yet — badge is honestly zero.
+      try {
+        const [m] = await pool.query(
+          "SELECT COUNT(*) AS c FROM whatsapp_messages WHERE direction = 'inbound'");
+        inboundTotal = Number(m?.[0]?.c || 0);
+      } catch { /* messages table missing too — total stays zero */ }
     }
-    res.json({ ok: true, unread_total: unreadTotal, unread_chats: unreadChats });
+    res.json({
+      ok: true, unread_total: unreadTotal, unread_chats: unreadChats,
+      inbound_total: inboundTotal,
+    });
   } catch (e) {
     next(e);
   }

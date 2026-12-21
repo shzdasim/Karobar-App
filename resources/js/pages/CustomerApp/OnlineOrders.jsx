@@ -45,6 +45,7 @@ import {
 import { StatusBadge, ChannelBadge } from "./badges.jsx";
 import { usePageTitle } from "@/utils/usePageTitle.js";
 import useRovingTabs from "@/hooks/useRovingTabs.js";
+import { startVisibilityPoll } from "@/utils/visibilityPoll.js";
 import {
   DealsSection, CouponsSection, AppContentSection,
 } from "./AppManagement.jsx";
@@ -96,8 +97,8 @@ function FeedbackSection({ canManage }) {
 
   useEffect(() => {
     load();
-    const t = setInterval(load, ONLINE_ORDERS_POLL_MS);
-    return () => clearInterval(t);
+    // Perf Batch 2: pause while hidden, refresh at once on return.
+    return startVisibilityPoll(load, ONLINE_ORDERS_POLL_MS);
   }, [load]);
 
   const mark = async (item, status) => {
@@ -301,11 +302,12 @@ export default function OnlineOrders() {
   // the nav badge/alert hook, this keeps the queue itself fresh.
   useEffect(() => {
     if (!canView || !channel || activeTab !== "orders") return undefined;
-    const t = setInterval(() => fetchOrders({ silent: true }), ONLINE_ORDERS_POLL_MS);
+    const stopPoll = startVisibilityPoll(
+      () => fetchOrders({ silent: true }), ONLINE_ORDERS_POLL_MS);
     const onChanged = () => fetchOrders({ silent: true });
     window.addEventListener("customer-app-settings-changed", onChanged);
     return () => {
-      clearInterval(t);
+      stopPoll();
       window.removeEventListener("customer-app-settings-changed", onChanged);
     };
   }, [canView, channel, activeTab, fetchOrders]);

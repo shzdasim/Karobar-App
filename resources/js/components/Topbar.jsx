@@ -29,6 +29,7 @@ import {
 } from "./GuideBotTrigger.jsx";
 import axios from "axios";
 import { useWhatsAppUnread, displayNameForConversation } from "@/hooks/useWhatsAppUnread.js";
+import { startVisibilityPoll } from "@/utils/visibilityPoll.js";
 import {
   displayNameForMessage,
   shouldFireDesktop,
@@ -539,7 +540,12 @@ export default function Topbar({
       }
     };
     fetchCount({ isInitialMount: true });
-    const interval = setInterval(() => fetchCount({ isInitialMount: false }), 30000); // poll every 30s
+    // Perf Batch 2: 30s poll pauses while the tab/window is hidden
+    // (low-stock/demand/expiry badges nobody can see) and refreshes
+    // at once on return. WhatsApp/order alerts keep their own
+    // hidden heartbeat — those must still notify.
+    const stopPoll = startVisibilityPoll(
+      () => fetchCount({ isInitialMount: false }), 30000);
 
     // Refresh immediately when any relevant event occurs across the application
     const onChanged = () => fetchCount({ isInitialMount: false });
@@ -551,7 +557,7 @@ export default function Topbar({
 
     return () => {
       cancelled = true;
-      clearInterval(interval);
+      stopPoll();
       window.removeEventListener("notifications-changed", onChanged);
       window.removeEventListener("live-notification", onCustomLive);
     };

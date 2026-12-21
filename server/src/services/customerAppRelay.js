@@ -62,6 +62,29 @@ const COLLECTIONS = {
   prescriptionReuploads: 'customer_prescription_reuploads',
 };
 const MANIFEST_DOC_ID = 'current';
+// Perf Batch 2: customer-received stamps are only ever re-read
+// inside a recent window. The old query (customer_received_at !=
+// null, no bound) re-read EVERY historical received order from
+// Firestore on each supervisor tick, forever, growing with every
+// delivered order. 90 days is far beyond any real drain delay (the
+// listener is primary; the queue is a safety net), and drained docs
+// are stamped customer_received_drained_at so repeat reads inside
+// the window skip the DB entirely.
+const RECEIVED_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
+function receivedWindowStart(nowMs = Date.now()) {
+  return new Date(nowMs - RECEIVED_WINDOW_MS);
+}
+function receivedStampMs(value) {
+  if (!value) return null;
+  if (typeof value.toDate === 'function') return value.toDate().getTime();
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === 'object') {
+    const sec = Number(value.seconds ?? value._seconds);
+    return Number.isFinite(sec) && sec > 0 ? sec * 1000 : null;
+  }
+  const ms = Date.parse(String(value));
+  return Number.isNaN(ms) ? null : ms;
+}
 // Firestore caps a batch at 500 writes; stay under it.
 const BATCH_LIMIT = 400;
 
@@ -151,6 +174,7 @@ class FileRelayAdapter {
   async readCustomerReceivedQueue() {
     const statusDir = path.join(this.dir, 'status');
     if (!fs.existsSync(statusDir)) return [];
+    const cutoff = receivedWindowStart().getTime();
     return fs.readdirSync(statusDir)
       .filter((n) => n.endsWith('.json'))
       .sort()
@@ -158,7 +182,22 @@ class FileRelayAdapter {
         doc_id: n.replace(/\.json$/, ''),
         ...JSON.parse(fs.readFileSync(path.join(statusDir, n), 'utf8')),
       }))
-      .filter((d) => d.customer_received_at);
+      .filter((d) => d.customer_received_at
+        && !d.customer_received_drained_at
+        && (receivedStampMs(d.customer_received_at) ?? cutoff) >= cutoff);
+  }
+
+  // Stamp a status doc drained so it leaves the received queue.
+  async markCustomerReceivedDrained(docId) {
+    const statusDir = path.join(this.dir, 'status');
+    fs.mkdirSync(statusDir, { recursive: true });
+    const file = path.join(statusDir, `${safeName(docId)}.json`);
+    const cur = fs.existsSync(file)
+      ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+    writeJsonAtomic(file, {
+      ...cur,
+      customer_received_drained_at: new Date().toISOString(),
+    });
   }
 
   async readPrescriptionReuploadQueue() {
@@ -369,17 +408,31 @@ class FirebaseRelayAdapter {
   // no composite index needed; docs without the field never match.
   async readCustomerReceivedQueue() {
     const db = await this.resolveDb();
+    // Bounded window (Perf Batch 2): single-field range, no
+    // composite index. Docs without the field never match; drained
+    // docs are filtered here so the watcher does no DB work for them.
     const snap = await db.collection(COLLECTIONS.status)
-      .where('customer_received_at', '!=', null).get();
+      .where('customer_received_at', '>=', receivedWindowStart()).get();
     const docs = [];
     snap.forEach((doc) => docs.push({ doc_id: doc.id, ...(doc.data() || {}) }));
-    return docs;
+    return docs.filter((d) => d.customer_received_at
+      && !d.customer_received_drained_at);
+  }
+
+  async markCustomerReceivedDrained(docId) {
+    const db = await this.resolveDb();
+    await db.collection(COLLECTIONS.status).doc(safeName(docId)).set(
+      { customer_received_drained_at: new Date().toISOString() },
+      { merge: true });
   }
 
   async watchCustomerReceived(handler, onError) {
     const db = await this.resolveDb();
+    // Window fixed at watch start: bounds the initial snapshot to
+    // recent stamps; every NEW stamp is after the cutoff by
+    // construction. Auth recovery re-watches and recomputes it.
     return db.collection(COLLECTIONS.status)
-      .where('customer_received_at', '!=', null)
+      .where('customer_received_at', '>=', receivedWindowStart())
       .onSnapshot((snap) => {
         snap.docChanges().forEach((ch) => {
           // 'added' covers stamps made while the PC was off (initial
@@ -387,7 +440,10 @@ class FirebaseRelayAdapter {
           // already existed without one... a doc only enters this
           // query once the field is set, so both are handled; the
           // drain is idempotent (first stamp wins in the DB).
-          if (ch.type === 'added' || ch.type === 'modified') handler(ch.doc);
+          // Drained docs re-enter on restart snapshot — skip them
+          // here so history costs no DB query per doc.
+          if ((ch.type === 'added' || ch.type === 'modified')
+              && !ch.doc.data()?.customer_received_drained_at) handler(ch.doc);
         });
       }, (err) => {
         if (onError) onError(err);
@@ -455,4 +511,6 @@ module.exports = {
   isFirebaseConfigured,
   defaultRelayDir,
   chunkDocId,
+  RECEIVED_WINDOW_MS,
+  receivedWindowStart,
 };

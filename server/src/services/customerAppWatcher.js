@@ -484,10 +484,28 @@ function formatLocalDatetime(ms) {
     + `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
+// Perf Batch 2: once a stamp is recorded (or already was), stamp
+// the status doc drained so it leaves the received queue for good.
+// Best-effort: a failed stamp only means one idempotent re-drain.
+// Skipped-for-now outcomes (order not imported yet, desk status not
+// dispatched/delivered yet) are NOT stamped — the supervisor
+// re-drain must retry those.
+async function markReceivedDrained(relay, docId) {
+  if (!relay || typeof relay.markCustomerReceivedDrained !== 'function') return;
+  await relay.markCustomerReceivedDrained(docId).catch((e) => console.error(
+    '[customer-app] mark received drained failed:', e.message));
+}
+
 async function handleCustomerReceivedData(data, relay, deps = {}) {
   const docId = data?.doc_id;
   const stampMs = receivedStampMs(data?.customer_received_at);
-  if (!docId || stampMs === null) return { outcome: 'skipped' };
+  if (!docId) return { outcome: 'skipped' };
+  if (stampMs === null) {
+    // Unparseable stamp can never drain; quarantine it out of the
+    // queue instead of re-reading it every supervisor cycle.
+    await markReceivedDrained(relay, docId);
+    return { outcome: 'skipped', reason: 'invalid-stamp' };
+  }
   const idempotencyKey = String(data.idempotency_key || docId);
   const [rows] = await pool.query(
     `SELECT id, reference, status, customer_received_at
@@ -497,6 +515,7 @@ async function handleCustomerReceivedData(data, relay, deps = {}) {
   if (!rows.length) return { outcome: 'skipped', reason: 'order-not-found' };
   const order = rows[0];
   if (order.customer_received_at) {
+    await markReceivedDrained(relay, docId);
     return { outcome: 'already-recorded', reference: order.reference };
   }
   if (!RECEIVED_DRAIN_STATUSES.includes(order.status)) {
@@ -513,6 +532,7 @@ async function handleCustomerReceivedData(data, relay, deps = {}) {
       WHERE id = ? AND customer_received_at IS NULL`,
     [receivedAt, order.id]);
   if (!upd.affectedRows) {
+    await markReceivedDrained(relay, docId);
     return { outcome: 'already-recorded', reference: order.reference };
   }
   health.last_customer_received_at = new Date(stampMs).toISOString();
@@ -527,6 +547,7 @@ async function handleCustomerReceivedData(data, relay, deps = {}) {
       '[customer-app] customer-received audit failed:', e.message));
   console.log(`[customer-app] order ${order.reference} `
     + 'customer-confirmed received (drained from status doc)');
+  await markReceivedDrained(relay, docId);
   return { outcome: 'recorded', reference: order.reference,
     customer_received_at: receivedAt };
 }
@@ -660,6 +681,8 @@ let supervisorTickInFlight = false;
 let lastProbeMs = 0;
 let lastAutoPublishAttemptMs = 0;
 let lastRxCleanupAttemptMs = 0;
+const RECEIVED_REDRAIN_MS = 10 * 60 * 1000;
+let lastReceivedDrainMs = 0;
 let autoPublishInFlight = false;
 
 async function probeFirebase(deps = {}) {
@@ -819,7 +842,16 @@ async function supervisorTick(deps = {}) {
       // before the desk status reached dispatched/delivered, or one
       // the listener missed. Idempotent (first stamp wins).
       const adapter = deps.relay || activeRelay;
-      if (adapter && typeof adapter.readCustomerReceivedQueue === 'function') {
+      // Perf Batch 2: the listener is the primary path; this queue
+      // re-drain is only a safety net (stamp landed before desk
+      // status allowed it, listener gap). Every 60s tick re-read
+      // the whole received window from Firestore — throttle to
+      // 10 minutes. Worst case a healed stamp lands 10 min late on
+      // the desk timeline; the customer's own app already shows it.
+      const receivedNowMs = deps.now ? deps.now() : Date.now();
+      if (adapter && typeof adapter.readCustomerReceivedQueue === 'function'
+          && receivedNowMs - lastReceivedDrainMs >= RECEIVED_REDRAIN_MS) {
+        lastReceivedDrainMs = receivedNowMs;
         const docs = await adapter.readCustomerReceivedQueue();
         for (const doc of docs) {
           await handleCustomerReceivedData(doc, adapter, deps);

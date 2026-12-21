@@ -20,7 +20,10 @@ const { fork, execFile } = require('child_process');
 const { autoUpdater } = require('electron-updater');
 const patchUpdater = require('./patchUpdater.cjs');
 const fullInstallerUpdater = require('./fullInstallerUpdater.cjs');
-const { resolveKeepAlive, nextBackendRestart } = require('./keepAlive.cjs');
+const {
+  resolveKeepAlive, nextBackendRestart,
+  keepAliveFileStamp, shouldReapplyLoginItem,
+} = require('./keepAlive.cjs');
 const {
   SERVICE_NAME,
   DEFAULT_WATCHER_PORT,
@@ -312,16 +315,45 @@ function readKeepAliveSettings() {
   }
 }
 
+let lastKeepAliveStamp = null;
+let lastKeepAliveState = null;
+let lastKeepAliveReadMs = 0;
+let lastLoginItemApplied = null;
+
 function applyKeepAlive() {
   if (!app.isPackaged) return resolveKeepAlive(null);
-  const state = readKeepAliveSettings();
+  // Change-only settings read (Perf Batch 2): stat the DB + WAL;
+  // unchanged stamp (and <5 min since last read) reuses the state
+  // instead of opening SQLite every 30s forever.
+  const sqlitePath = backendConfig?.sqlitePath || readConfig()?.sqlitePath;
+  let stamp = null;
+  if (sqlitePath) {
+    const statOrNull = (f) => { try { return fs.statSync(f); } catch { return null; } };
+    stamp = keepAliveFileStamp([
+      statOrNull(sqlitePath), statOrNull(`${sqlitePath}-wal`),
+    ]);
+  }
+  let state;
+  if (stamp !== null && stamp === lastKeepAliveStamp && lastKeepAliveState
+      && Date.now() - lastKeepAliveReadMs < 5 * 60 * 1000) {
+    state = lastKeepAliveState;
+  } else {
+    state = readKeepAliveSettings();
+    lastKeepAliveStamp = stamp;
+    lastKeepAliveState = state;
+    lastKeepAliveReadMs = Date.now();
+  }
   try {
-    // Windows + macOS login item. openAsHidden stays false: staff
-    // must SEE Karobar came back after a reboot/update, not wonder.
-    app.setLoginItemSettings({
-      openAtLogin: state.openAtLogin,
-      openAsHidden: false,
-    });
+    // Windows + macOS login item, written only on change.
+    // openAsHidden stays false: staff must SEE Karobar came back
+    // after a reboot/update, not wonder.
+    if (shouldReapplyLoginItem(lastLoginItemApplied, state.openAtLogin)) {
+      app.setLoginItemSettings({
+        openAtLogin: state.openAtLogin,
+        openAsHidden: false,
+      });
+      lastLoginItemApplied = state.openAtLogin;
+    }
   } catch (err) {
     console.warn('[keep-alive] login item failed:', err?.message || err);
   }
@@ -1101,11 +1133,29 @@ function serializeTabState() {
   };
 }
 
+// Perf Batch 2: broadcastTabs fires on every title/loading/navigation
+// event, and rebuilding the whole ~210-line application menu each
+// time is main-process work on the counter's critical path. The menu
+// only depends on the tab set (ids + titles), the active tab, and
+// the open-in-new-tab checkbox — rebuild only when that signature
+// actually changes. Loading/url-only broadcasts skip the rebuild.
+let lastMenuSignature = null;
+function menuSignature() {
+  return JSON.stringify([
+    openSidebarInNewTab,
+    activeTabId,
+    tabs.map((t) => [t.id, t.title || 'Karobar App']),
+  ]);
+}
 function broadcastTabs() {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('tabs:updated', serializeTabState());
   }
-  buildApplicationMenu();
+  const sig = menuSignature();
+  if (sig !== lastMenuSignature) {
+    lastMenuSignature = sig;
+    buildApplicationMenu();
+  }
 }
 
 function switchToTab(tabId) {
@@ -1457,7 +1507,7 @@ function buildApplicationMenu() {
           label: 'Open Module Links in New Tab',
           type: 'checkbox',
           checked: openSidebarInNewTab,
-          click: (item) => { openSidebarInNewTab = item.checked; },
+          click: (item) => { openSidebarInNewTab = item.checked; lastMenuSignature = menuSignature(); },
         },
         { type: 'separator' },
         {
@@ -1933,10 +1983,14 @@ async function openMainWindow(config) {
   // only when an update actually needs showing (perf Batch 1).
 
   buildApplicationMenu();
+  lastMenuSignature = menuSignature();
   createTab('/');
   startKeepAlivePoll();
 
-  setTimeout(() => triggerUpdateCheck(false), 8000);
+  // Perf Batch 2: automatic update check waits for idle (60s) instead
+  // of competing with first login/dashboard work at +8s. Manual
+  // Check for Updates is unaffected.
+  setTimeout(() => triggerUpdateCheck(false), 60000);
 }
 
 // ---- Dialog Printing ----

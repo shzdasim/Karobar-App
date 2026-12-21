@@ -31,6 +31,7 @@ import { StatusBadge, ChannelBadge } from "./badges.jsx";
 import { GlassCard } from "@/components/Glass.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
 import { usePageTitle } from "@/utils/usePageTitle.js";
+import { startVisibilityPoll } from "@/utils/visibilityPoll.js";
 
 function formatDateTime(v) {
   if (!v) return "—";
@@ -89,10 +90,8 @@ export default function CustomerOrderDetail() {
 
   useEffect(() => { load(); }, [load]);
   // Keep the page live while open (another terminal may dispatch).
-  useEffect(() => {
-    const t = setInterval(() => { if (!busy) load(); }, 15000);
-    return () => clearInterval(t);
-  }, [load, busy]);
+  useEffect(() => startVisibilityPoll(
+    () => { if (!busy) load(); }, 15000), [load, busy]);
 
   const run = async (key, fn, successMessage) => {
     if (busy) return;

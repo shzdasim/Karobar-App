@@ -74,7 +74,7 @@ const importOrder = (qty) => api('/api/customer-app/orders/import',
   { method: 'POST', body: orderPayload(qty) });
 
 // Minimal Firestore mock: collection().where().get()/onSnapshot(),
-// doc().set/get. Supports == and != (customer_received_at query).
+// doc().set/get. Supports ==, != and >= (received-window query).
 class MockFirestore {
   constructor() { this.store = new Map(); }
   col(name) {
@@ -105,9 +105,14 @@ class MockFirestore {
       },
       async get() { return snapOf([...self.col(name).entries()]); },
       where(field, op, value) {
+        const ms = (v) => (v instanceof Date ? v.getTime()
+          : v && typeof v === 'object' && v.seconds !== undefined
+            ? v.seconds * 1000
+            : Date.parse(String(v)));
         const matching = () => [...self.col(name).entries()].filter(([, d]) => (
           op === '!=' ? d[field] !== undefined && d[field] !== value
-            : d[field] === value));
+            : op === '>=' ? d[field] !== undefined && ms(d[field]) >= ms(value)
+              : d[field] === value));
         return {
           async get() { return snapOf(matching()); },
           onSnapshot(onNext) {
@@ -328,7 +333,7 @@ test('customer_received_at: watcher drains stamp into DB + API, first stamp wins
 
   const key = dbq(
     `SELECT idempotency_key FROM order_requests WHERE id=${invoicedOrder.id};`);
-  const stamp = new Date('2026-12-19T05:30:00.000Z');
+  const stamp = new Date(Date.now() - 3600_000); // inside received window
   const mock = new MockFirestore();
   mock.seed('customer_order_status', key, {
     uid: 'uid-1', status: 'dispatched', idempotency_key: key,

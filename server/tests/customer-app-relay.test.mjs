@@ -113,10 +113,14 @@ class MockFirestore {
         return snapOf([...self.col(name).entries()]);
       },
       where(field, op, value) {
-        assert.ok(op === '==' || op === '!=');
+        assert.ok(op === '==' || op === '!=' || op === '>=');
+        const ms = (v) => (v instanceof Date ? v.getTime()
+          : v && typeof v === 'object' && v.seconds !== undefined
+            ? v.seconds * 1000 : Date.parse(String(v)));
         const matching = () => [...self.col(name).entries()]
           .filter(([, d]) => (op === '!=' ? d[field] != null && d[field] !== value
-            : d[field] === value));
+            : op === '>=' ? d[field] != null && ms(d[field]) >= ms(value)
+              : d[field] === value));
         return {
           async get() { return snapOf(matching()); },
           onSnapshot(onNext, onError) {

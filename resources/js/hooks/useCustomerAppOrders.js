@@ -29,8 +29,16 @@ import { usePermissions } from "@/api/usePermissions.js";
 import {
   currentWhatsAppSoundEnabled, playWhatsAppNotificationSound,
 } from "@/utils/whatsappNotificationSound.js";
+import { startVisibilityPoll } from "@/utils/visibilityPoll.js";
 
 export const CUSTOMER_APP_POLL_MS = 30000;
+// Perf Batch 2: hidden tabs/windows heartbeat at 60s (new-order
+// alert still arrives, ~60s worst case minimized, instead of every
+// background tab polling at full rate); visible refresh is instant.
+export const CUSTOMER_APP_POLL_HIDDEN_MS = 60000;
+// Ordering on/off changes rarely and broadcasts an event when it
+// does — re-reading settings every 30s poll was pure duplication.
+export const CUSTOMER_APP_SETTINGS_CACHE_MS = 5 * 60 * 1000;
 
 export function useCustomerAppOrders() {
   const { loading: permsLoading, has } = usePermissions();
@@ -45,13 +53,28 @@ export function useCustomerAppOrders() {
   const receivedRef = useRef(null); // baseline null = never alert
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
+  const settingsCacheRef = useRef({ at: 0, value: null });
+  const inFlightRef = useRef(false);
 
-  const poll = useCallback(async () => {
-    let orderingEnabled = null;
-    if (canSettings) {
+  const poll = useCallback(async ({ forceSettings = false } = {}) => {
+    // Perf Batch 2 dedupe: while the Online Orders desk itself is
+    // open it polls the queue every 30s — the badge hook fetching
+    // the same orders + settings beside it was 2 duplicate requests
+    // per cycle. Badge refreshes the moment staff leave the desk
+    // (pathname effect below); alerts were already suppressed there.
+    if (pathnameRef.current.startsWith("/online-orders")) return;
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    try {
+    let orderingEnabled = settingsCacheRef.current.value;
+    if (canSettings
+        && (forceSettings
+          || Date.now() - settingsCacheRef.current.at
+            >= CUSTOMER_APP_SETTINGS_CACHE_MS)) {
       try {
         const { data } = await axios.get("/api/customer-app/settings");
         orderingEnabled = Boolean(Number(data?.ordering_enabled));
+        settingsCacheRef.current = { at: Date.now(), value: orderingEnabled };
         setEnabled(orderingEnabled);
       } catch {
         /* keep last known value; badge poll below still runs */
@@ -120,6 +143,9 @@ export function useCustomerAppOrders() {
     } catch {
       /* badge is best-effort; a failed poll keeps the last value */
     }
+    } finally {
+      inFlightRef.current = false;
+    }
   }, [canSettings, navigate]);
 
   useEffect(() => {
@@ -128,14 +154,28 @@ export function useCustomerAppOrders() {
       return undefined;
     }
     poll();
-    const t = setInterval(poll, CUSTOMER_APP_POLL_MS);
-    const onChanged = () => poll();
+    const stopPoll = startVisibilityPoll(() => poll(), CUSTOMER_APP_POLL_MS, {
+      hiddenIntervalMs: CUSTOMER_APP_POLL_HIDDEN_MS,
+    });
+    const onChanged = () => {
+      settingsCacheRef.current.at = 0; // stale even if desk dedupe skips this poll
+      poll({ forceSettings: true });
+    };
     window.addEventListener("customer-app-settings-changed", onChanged);
     return () => {
-      clearInterval(t);
+      stopPoll();
       window.removeEventListener("customer-app-settings-changed", onChanged);
     };
   }, [permsLoading, canView, poll]);
+
+  // Leaving the desk: refresh the badge at once (it was deduped
+  // while the desk page owned polling).
+  const wasOnDeskRef = useRef(false);
+  useEffect(() => {
+    const onDesk = pathname.startsWith("/online-orders");
+    if (wasOnDeskRef.current && !onDesk && canView && !permsLoading) poll();
+    wasOnDeskRef.current = onDesk;
+  }, [pathname, canView, permsLoading, poll]);
 
   return {
     // Nav entry visible with permission, ordering ON or OFF.

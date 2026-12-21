@@ -328,6 +328,11 @@ async function dayTotals(date = todayStr()) {
 const subscribers = new Set();
 function subscribeLiveBilling(sendFn) {
   subscribers.add(sendFn);
+  // Perf Batch 2: the publisher no longer drains on a timer while
+  // nobody is listening, so a (re)connecting window kicks one drain
+  // to stamp the backlog published. The WS layer subscribes BEFORE
+  // replay and dedupes by seq, so overlap with replay is harmless.
+  setImmediate(() => { drainOutbox().catch(() => {}); });
   return () => subscribers.delete(sendFn);
 }
 function liveBillingSubscriberCount() {
@@ -378,6 +383,11 @@ let publisherStopped = false;
 function wakeLiveBillingPublisher() {
   emitAwaitingWake = false;
   if (publisherStopped) return; // shutdown / crash-simulation: rows stay unpublished
+  // Perf Batch 2: zero subscribers = zero queries. The event row is
+  // durable in the outbox; a window that opens later catches up by
+  // seq replay (recentEvents ignores published_at) and its subscribe
+  // kicks the drain that stamps the backlog.
+  if (subscribers.size === 0) return;
   setImmediate(() => { drainOutbox().catch(() => {}); });
 }
 
@@ -386,6 +396,11 @@ function startLiveBillingPublisher(intervalMs = 500) {
   publisherStopped = false;
   if (publisherTimer) return publisherTimer;
   publisherTimer = setInterval(() => {
+    // Perf Batch 2: safety net only matters while a window is
+    // listening. Standalone/no-window shops previously paid ~2
+    // queries every 500ms forever (~345k/day) on the shared SQLite
+    // connection. With subscribers present the cadence is unchanged.
+    if (subscribers.size === 0) return;
     // Safety-net drain. Skip while an emit is fresh and unwoken: that
     // money transaction may still be open, and on the single shared
     // SQLite connection a drain now could broadcast an uncommitted
@@ -398,8 +413,11 @@ function startLiveBillingPublisher(intervalMs = 500) {
   }, intervalMs);
   publisherTimer.unref();
   // Crash recovery: deliver whatever a previous process committed but
-  // never published.
-  setImmediate(() => { drainOutbox().catch(() => {}); });
+  // never published — only if a window is already listening (none can
+  // be at boot; the first subscribe kicks its own drain).
+  if (subscribers.size > 0) {
+    setImmediate(() => { drainOutbox().catch(() => {}); });
+  }
   return publisherTimer;
 }
 function stopLiveBillingPublisher() {
