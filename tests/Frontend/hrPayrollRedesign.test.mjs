@@ -3,10 +3,24 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 
-const src = fs.readFileSync(
-  path.join(process.cwd(), "resources/js/pages/HrPayroll/HrPayrollCenter.jsx"),
-  "utf8"
-);
+// Perf Batch 5: tabs split into lazy chunks — assertions run over the
+// shell + every tab file + shared helpers, same wording contract.
+const src = [
+  "HrPayrollCenter.jsx",
+  "HrEmployeesTab.jsx",
+  "HrAttendanceTab.jsx",
+  "HrSalaryTab.jsx",
+  "HrAdvanceMoneyTab.jsx",
+  "HrCommissionTab.jsx",
+  "hrShared.js",
+]
+  .map((f) =>
+    fs.readFileSync(
+      path.join(process.cwd(), "resources/js/pages/HrPayroll", f),
+      "utf8"
+    )
+  )
+  .join("\n");
 
 test("clear top tabs with legacy tab params mapped", () => {
   for (const label of ["Employees", "Attendance", "Salary", "Advance Money", "Sales Commission"]) {

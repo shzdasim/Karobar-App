@@ -122,7 +122,7 @@ test('badge: unreadTotalFromResponse parses the /unread payload defensively', ()
 test('badge wiring: hook reads /unread for the badge, seen-total is toast-only', () => {
   const hook = fs.readFileSync(new URL('../../resources/js/hooks/useWhatsAppUnread.js', import.meta.url), 'utf8');
   assert.match(hook, /axios\.get\("\/api\/whatsapp\/unread"\)/);
-  assert.match(hook, /setUnreadCount\(unreadTotalFromResponse\(unreadRes\.data\)\)/);
+  assert.match(hook, /unreadCount = unreadTotalFromResponse\(unreadRes\.data\)/);
   assert.doesNotMatch(hook, /setUnreadCount\(unreadCountFor/);
 });
 

@@ -42,6 +42,17 @@ const NEVER_CACHE_PATTERNS = [
   /^\/api\/customers\/\d+\/channel-prices(\?|$)/,
   // Spendable customer credit at checkout (money, same principle).
   /^\/api\/payments\/available-credits(\?|$)/,
+  // Perf Batch 5 (audit M2): money totals/balances are never served
+  // from the memory cache either. Dashboard previously escaped the
+  // cache only because its callers pass an AbortSignal (the old
+  // signal bypass); now that signal requests dedupe/cache like any
+  // other GET, these paths are excluded explicitly so a dashboard or
+  // ledger opened right after a write — on this counter or another
+  // terminal — always shows server truth, never a 5s-old balance.
+  /^\/api\/dashboard(\/|\?|$)/,
+  /^\/api\/(customer-ledger|supplier-ledger)(\/|\?|$)/,
+  /^\/api\/cash-drawer(\/|\?|$)/,
+  /^\/api\/customers\/\d+\/credit-summary(\?|$)/,
   // Print URLs bake in the Settings-selected template/paper at mint
   // time — a cached print-url prints the previous template after a
   // Settings change.
@@ -158,6 +169,71 @@ function forceLogoutAndRedirect() {
   }
 }
 
+/* Perf Batch 5 (audit M2): requests carrying an AbortSignal /
+ * CancelToken used to bypass the cache AND in-flight dedupe entirely,
+ * so every search-as-you-type component and list page refetched on
+ * every mount/keystroke-burst even when an identical GET was already
+ * in flight or had just completed. They now share the dedupe/cache
+ * like any other GET, with per-caller cancellation: aborting rejects
+ * only that caller's promise (with an axios CanceledError, so
+ * axios.isCancel checks keep working) and never cancels the shared
+ * underlying request other callers are waiting on — the signal is
+ * stripped from the shared request for exactly that reason. The
+ * trade-off: a sole caller's abort no longer stops the network
+ * request itself; it completes in the background and populates the
+ * short-TTL cache (which is what makes backspacing in a search box
+ * instant). Freshness-critical paths (TTL 0 above: stock, price,
+ * money balances) still pass straight through with the caller's
+ * signal untouched, so counter stock/money freshness is unchanged. */
+function makeCancelError() {
+  if (typeof axios.CanceledError === "function") {
+    return new axios.CanceledError("canceled");
+  }
+  const err = new Error("canceled");
+  err.name = "CanceledError";
+  err.code = "ERR_CANCELED";
+  err.__CANCEL__ = true;
+  return err;
+}
+
+function withCallerAbort(promise, config) {
+  const signal = config?.signal;
+  const cancelToken = config?.cancelToken;
+  if (!signal && !cancelToken) return promise;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      reject(makeCancelError());
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener?.("abort", onAbort, { once: true });
+    }
+    if (cancelToken?.promise) {
+      cancelToken.promise.then(onAbort);
+    }
+    promise.then(
+      (res) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener?.("abort", onAbort);
+        resolve(res);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener?.("abort", onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
 let isInitialized = false;
 
 export function initAxiosAuth() {
@@ -173,8 +249,6 @@ export function initAxiosAuth() {
     const skipCache =
       !ttl ||
       config?.cache === false ||
-      config?.signal ||
-      config?.cancelToken ||
       (config?.responseType && config.responseType !== "json");
 
     if (skipCache) {
@@ -187,15 +261,22 @@ export function initAxiosAuth() {
 
     const cached = responseCacheMap.get(cacheKey);
     if (cached && cached.expiresAt > now) {
-      return Promise.resolve(cloneResponse(cached.response));
+      return withCallerAbort(Promise.resolve(cloneResponse(cached.response)), config);
     }
 
     const existingInflight = inflightGetMap.get(cacheKey);
     if (existingInflight) {
-      return existingInflight.then((res) => cloneResponse(res));
+      return withCallerAbort(existingInflight.then((res) => cloneResponse(res)), config);
     }
 
-    const reqPromise = rawGet(url, config)
+    // Shared request: strip the caller's signal/cancelToken so one
+    // caller aborting cannot cancel the fetch for everyone else (see
+    // withCallerAbort above).
+    const sharedConfig =
+      config?.signal || config?.cancelToken
+        ? { ...config, signal: undefined, cancelToken: undefined }
+        : config;
+    const reqPromise = rawGet(url, sharedConfig)
       .then((res) => {
         inflightGetMap.delete(cacheKey);
         if (res && res.status >= 200 && res.status < 300) {
@@ -217,7 +298,7 @@ export function initAxiosAuth() {
       });
 
     inflightGetMap.set(cacheKey, reqPromise);
-    return reqPromise.then((res) => cloneResponse(res));
+    return withCallerAbort(reqPromise.then((res) => cloneResponse(res)), config);
   };
 
   // Request interceptor to attach token on every request

@@ -47,15 +47,28 @@ function gatedQuery(sql, params) {
 
 function openDb() {
   if (db) return db;
+  // Perf Batch 5: the report worker thread opens its own READ-ONLY
+  // connection (KAROBAR_SQLITE_READONLY=1, set before require). It
+  // must never write, take the writer lock, or change journal mode;
+  // WAL readers run beside the main writer. synchronous/journal
+  // pragmas are writer concerns and are skipped (journal_mode=WAL on
+  // a read-only handle can error when the file is not yet WAL).
+  const readOnly = process.env.KAROBAR_SQLITE_READONLY === '1';
   const dir = path.dirname(SQLITE_PATH);
-  if (dir && !fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  db = new DatabaseSync(SQLITE_PATH);
+  if (!readOnly && dir && !fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  db = readOnly
+    ? new DatabaseSync(SQLITE_PATH, { readOnly: true })
+    : new DatabaseSync(SQLITE_PATH);
   db.exec('PRAGMA foreign_keys = ON');
-  db.exec('PRAGMA journal_mode = WAL');
+  if (!readOnly) db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA busy_timeout = 5000');
   // FULL synchronous: a committed money transaction survives a power cut.
   // (WAL + NORMAL would be faster but can lose the last commit on OS crash.)
-  db.exec('PRAGMA synchronous = FULL');
+  if (!readOnly) db.exec('PRAGMA synchronous = FULL');
+  // Perf Batch 5: bound the ANALYZE work PRAGMA optimize may do
+  // (services/dbMaintenance.js) so periodic optimize stays a short,
+  // predictable pause instead of scanning whole indexes.
+  db.exec('PRAGMA analysis_limit = 1000');
   db.exec('PRAGMA recursive_triggers = OFF');
   // OPTIMIZATION (measured 2026-12-04 on the 84 MB real DB): a 16 MB page
   // cache instead of the ~2 MB default gives a consistent ~5-10% warm gain
@@ -492,7 +505,7 @@ function translateInformationSchema(sql, params) {
     return {
       // sqlite_sequence is an internal AUTOINCREMENT bookkeeping table, not
       // an application table — exclude it like MySQL would have no such row.
-      sql: `SELECT COUNT(*) AS ${m[1]} FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`,
+      sql: `SELECT COUNT(*) AS ${m[1]} FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'products_fts%'`,
       params: args,
     };
   }
@@ -611,7 +624,7 @@ function computeAllColumnsSchema() {
   const database = openDb();
   const tables = database
     .prepare(
-      "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+      "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'products_fts%' ORDER BY name"
     )
     .all();
   const rows = [];
@@ -652,7 +665,7 @@ function computeAllForeignKeys() {
   const database = openDb();
   const tables = database
     .prepare(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'products_fts%' ORDER BY name"
     )
     .all();
   const rows = [];
@@ -697,7 +710,7 @@ function computeDashboardStats() {
   const database = openDb();
   const tables = database
     .prepare(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'products_fts%'"
     )
     .all();
   let rowCount = 0;
@@ -851,7 +864,7 @@ function runQuery(sql, params) {
   if (/^\s*SHOW\s+TABLES/i.test(sql)) {
     const rows = database
       .prepare(
-        "SELECT name AS `Tables_in_karobar` FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        "SELECT name AS `Tables_in_karobar` FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'products_fts%' ORDER BY name"
       )
       .all();
     return Promise.resolve([rows, []]);

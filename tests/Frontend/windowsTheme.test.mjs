@@ -115,11 +115,12 @@ test('server allows theme_key windows wherever neumorphism is validated', () => 
   assert.doesNotMatch(settingsRoute, /liquid/i);
 });
 
-test('app.css imports windows.css after neumorphism.css, excludes windows from button styles', () => {
-  const neu = appCss.indexOf("@import './themes/neumorphism.css';");
-  const win = appCss.indexOf("@import './themes/windows.css';");
-  assert.ok(neu !== -1 && win !== -1, 'both theme imports present');
-  assert.ok(win > neu, 'windows import follows neumorphism import');
+test('theme CSS lazy-loads per active theme (Batch 5), excludes windows from button styles', () => {
+  assert.equal(appCss.indexOf("@import './themes/neumorphism.css';"), -1);
+  assert.equal(appCss.indexOf("@import './themes/windows.css';"), -1);
+  const themeCss = read('resources/js/utils/themeCss.js');
+  assert.match(themeCss, /windows: \(\) => import\("\.\.\/\.\.\/css\/themes\/windows\.css"\)/);
+  assert.match(themeCss, /neumorphism: \(\) => import\("\.\.\/\.\.\/css\/themes\/neumorphism\.css"\)/);
   assert.doesNotMatch(appCss, new RegExp('liquid' + '-glass'));
   const bare = appCss.match(
     /html:not\(\[data-theme="neumorphism"\]\)(?!:not\(\[data-theme="windows"\]\))/g

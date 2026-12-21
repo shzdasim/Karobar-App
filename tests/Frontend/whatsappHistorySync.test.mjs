@@ -49,7 +49,7 @@ test('Topbar hook: baseline seed + growth fetches pass source=live; badge is ser
   // per_page:1 total query remains ONLY for toast growth detection and
   // stays unfiltered by source.
   assert.ok(/axios\.get\("\/api\/whatsapp\/unread"\)/.test(hook), 'badge must read GET /unread');
-  assert.ok(/setUnreadCount\(unreadTotalFromResponse\(unreadRes\.data\)\)/.test(hook), 'badge value comes from /unread');
+  assert.ok(/unreadCount = unreadTotalFromResponse\(unreadRes\.data\)/.test(hook), 'badge value comes from /unread');
   const totalFetch = hook.match(/params: \{ direction: "inbound", per_page: 1 \}/);
   assert.ok(totalFetch, 'toast growth total query must stay unfiltered (counts all inbound)');
   // The seed-rows fetch and the growth fetch both pass source=live.

@@ -247,6 +247,21 @@ files:
   - "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}"
   - "!**/node_modules/*/{test,__tests__,tests,powered-test,example,examples}"
   - "!**/node_modules/.bin"
+  # Perf Batch 5 (audit M12): types and source maps are never loaded
+  # at runtime (no source-map-support, no --enable-source-maps, and
+  # nothing requires @types/* or *.d.ts — proven by the require-graph
+  # check in server/tests/perf-batch5-package.test.mjs). Measured on
+  # the locked server/node_modules: @types 2.6 MB + other .d.ts
+  # 10.9 MB + .map 24.7 MB of 80.6 MB. mysql2 STAYS: MySQL mode is
+  # supported (DB_DRIVER=mysql, server/src/db.js + migrate.js).
+  - "!**/node_modules/@types/**"
+  - "!**/node_modules/undici-types/**"
+  - "!**/node_modules/**/*.d.ts"
+  - "!**/node_modules/**/*.d.mts"
+  - "!**/node_modules/**/*.d.cts"
+  - "!**/node_modules/**/*.map"
+  - "!**/node_modules/@*/*/{test,__tests__,tests,powered-test,example,examples}"
+  - "!**/node_modules/.package-lock.json"
 
 mac:
   category: public.app-category.business

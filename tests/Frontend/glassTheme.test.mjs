@@ -119,11 +119,18 @@ test('server allows theme_key glass wherever windows is validated', () => {
   assert.equal(allowlists.length, 2);
 });
 
-test('app.css imports glass.css after windows.css, excludes glass from button styles', () => {
-  const win = appCss.indexOf("@import './themes/windows.css';");
-  const glass = appCss.indexOf("@import './themes/glass.css';");
-  assert.ok(win !== -1 && glass !== -1, 'both theme imports present');
-  assert.ok(glass > win, 'glass import follows windows import');
+test('theme CSS lazy-loads per active theme (Batch 5), excludes glass from button styles', () => {
+  // Theme sheets are no longer bundled into app.css for every startup;
+  // utils/themeCss.js lazy-loads only the active theme's sheet.
+  assert.equal(appCss.indexOf("@import './themes/windows.css';"), -1);
+  assert.equal(appCss.indexOf("@import './themes/glass.css';"), -1);
+  assert.equal(appCss.indexOf("@import './themes/neumorphism.css';"), -1);
+  const themeCss = read('resources/js/utils/themeCss.js');
+  assert.match(themeCss, /glass: \(\) => import\("\.\.\/\.\.\/css\/themes\/glass\.css"\)/);
+  assert.match(themeCss, /windows: \(\) => import\("\.\.\/\.\.\/css\/themes\/windows\.css"\)/);
+  assert.match(themeCss, /neumorphism: \(\) => import\("\.\.\/\.\.\/css\/themes\/neumorphism\.css"\)/);
+  const ctx = read('resources/js/context/ThemeContext.jsx');
+  assert.match(ctx, /loadThemeCss\(themeKey\)/);
   const bare = appCss.match(
     /html:not\(\[data-theme="neumorphism"\]\):not\(\[data-theme="windows"\]\)(?!:not\(\[data-theme="glass"\]\))/g
   );

@@ -23,7 +23,7 @@ test("no debit/credit row tints or left bars remain", () => {
 
 test("every index/list/report/ledger table carries index-table; forms do not", () => {
   const pages = path.join(root, "resources/js/pages");
-  const extra = new Set(["BatchExpiry/BatchExpiryTracking.jsx","Batches/ProductBatchWorkbench.jsx","Bookers/OrderRequests.jsx","Bookers/OutForDelivery.jsx","Bookers/ShopApprovals.jsx","Categories.jsx","FieldForce/BookerAssignments.jsx","FieldForce/VisitHistory.jsx","HrPayroll/HrPayrollCenter.jsx","Ledger/CustomerLedgerPage.jsx","Ledger/SupplierLedgerPage.jsx","Payments/PartyCredits.jsx","PurchaseOrders.jsx","CustomerApp/OnlineOrders.jsx"]);
+  const extra = new Set(["BatchExpiry/BatchExpiryTracking.jsx","Batches/ProductBatchWorkbench.jsx","Bookers/OrderRequests.jsx","Bookers/OutForDelivery.jsx","Bookers/ShopApprovals.jsx","Categories.jsx","FieldForce/BookerAssignments.jsx","FieldForce/VisitHistory.jsx","HrPayroll/HrPayrollCenter.jsx","HrPayroll/HrEmployeesTab.jsx","HrPayroll/HrAttendanceTab.jsx","HrPayroll/HrSalaryTab.jsx","HrPayroll/HrAdvanceMoneyTab.jsx","HrPayroll/HrCommissionTab.jsx","Ledger/CustomerLedgerPage.jsx","Ledger/SupplierLedgerPage.jsx","Payments/PartyCredits.jsx","PurchaseOrders.jsx","CustomerApp/OnlineOrders.jsx"]);
   let tagged = 0;
   const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) =>
     e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);

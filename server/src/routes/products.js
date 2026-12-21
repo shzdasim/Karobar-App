@@ -7,6 +7,7 @@ const { authMiddleware, requirePerm, isAdmin, can } = require('../auth');
 const { paginate, pageParams, validationError, validateBody, sendCsv, serialize, allocDocumentNumber, peekDocumentNumber } = require('../helpers');
 const { checkStringLengths } = require('../crud');
 const clinical = require('../services/clinicalChecks');
+const productFts = require('../services/productSearchFts');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -131,6 +132,20 @@ router.get('/search', requirePerm('product.view'), async (req, res, next) => {
     }
     sql += ' ORDER BY p.name LIMIT ?';
     params.push(limit);
+    // Perf Batch 5: FTS5 candidate narrowing (exact LIKE predicate,
+    // ordering and limit unchanged; see services/productSearchFts.js).
+    // Any FTS failure retries the plain LIKE query above.
+    if (q !== '' && productFts.ftsEligible(q) && await productFts.ensureProductFts(pool)) {
+      try {
+        const ftsSql = sql.replace('WHERE p.name LIKE ?',
+          `WHERE ${productFts.CANDIDATE_SQL} AND p.name LIKE ?`);
+        const [rows] = await pool.query(ftsSql,
+          [productFts.ftsPhrase(q, 'name'), ...params]);
+        return res.json(serialize(rows.map(nestProduct)));
+      } catch (_) {
+        productFts.noteFtsError();
+      }
+    }
     const [rows] = await pool.query(sql, params);
     res.json(serialize(rows.map(nestProduct)));
   } catch (e) { next(e); }
@@ -484,18 +499,36 @@ router.get('/', requirePerm('product.view'), async (req, res, next) => {
     if (lowStock) {
       where.push(`EXISTS (SELECT 1 FROM purchase_invoice_items pii WHERE pii.product_id = p.id) AND p.quantity IS NOT NULL AND p.quantity < p.pack_size`);
     }
-    const whereSql = where.length ? ' WHERE ' + where.join(' AND ') : '';
-    const [[cnt]] = await pool.query(
-      `SELECT COUNT(*) AS n FROM products p ${PRODUCT_JOINS}${whereSql}`, params);
-    const total = Number(cnt.n);
-    const [rows] = await pool.query(
-      `SELECT p.id, p.product_code, p.barcode, p.name, p.formulation, p.rack, p.storage_location_id, p.image,
-              p.category_id, p.brand_id, p.supplier_id, p.quantity, p.pack_size, p.drug_schedule, p.default_dosage, p.requires_cold_chain${PRODUCT_EXTRA}
-       FROM products p ${PRODUCT_JOINS}${whereSql}
-       ORDER BY p.id DESC LIMIT ? OFFSET ?`,
-      [...params, perPage, offset]
-    );
-    res.json(paginate(req, total, rows.map(nestProduct), perPage, page));
+    const runIndex = async (withFts) => {
+      // Perf Batch 5: FTS5 candidate narrowing for the free-text
+      // search only; every original LIKE leg, filter, ordering and
+      // pagination stay exactly as built above.
+      const clauses = withFts ? [productFts.CANDIDATE_SQL, ...where] : where;
+      const clauseParams = withFts ? [productFts.ftsPhrase(search), ...params] : params;
+      const whereSql = clauses.length ? ' WHERE ' + clauses.join(' AND ') : '';
+      const [[cnt]] = await pool.query(
+        `SELECT COUNT(*) AS n FROM products p ${PRODUCT_JOINS}${whereSql}`, clauseParams);
+      const [rows] = await pool.query(
+        `SELECT p.id, p.product_code, p.barcode, p.name, p.formulation, p.rack, p.storage_location_id, p.image,
+                p.category_id, p.brand_id, p.supplier_id, p.quantity, p.pack_size, p.drug_schedule, p.default_dosage, p.requires_cold_chain${PRODUCT_EXTRA}
+         FROM products p ${PRODUCT_JOINS}${whereSql}
+         ORDER BY p.id DESC LIMIT ? OFFSET ?`,
+        [...clauseParams, perPage, offset]
+      );
+      return { total: Number(cnt.n), rows };
+    };
+    let result = null;
+    if (search !== '' && productFts.ftsEligible(search)
+      && await productFts.ensureProductFts(pool)) {
+      try {
+        result = await runIndex(true);
+      } catch (_) {
+        productFts.noteFtsError();
+        result = null;
+      }
+    }
+    if (!result) result = await runIndex(false);
+    res.json(paginate(req, result.total, result.rows.map(nestProduct), perPage, page));
   } catch (e) { next(e); }
 });
 

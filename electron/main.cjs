@@ -16,21 +16,8 @@ const fs = require('fs');
 const net = require('net');
 const http = require('http');
 const { fork } = require('child_process');
-const { autoUpdater } = require('electron-updater');
 const patchUpdater = require('./patchUpdater.cjs');
 const { nextBackendRestart } = require('./keepAlive.cjs');
-const {
-  createPrinterChoiceStore,
-  resolvePrinterRouting,
-  sanitizePrinterList,
-  validatePrinterChoice,
-} = require('./terminal/printerChoice.cjs');
-const {
-  createPrintWindowPool,
-  waitForPrintReady,
-  sqliteFileFingerprint,
-  createPrinterSettingsCache,
-} = require('./printPool.cjs');
 
 const APP_ROOT = path.resolve(__dirname, '..');
 const SERVER_DIR = path.join(APP_ROOT, 'server');
@@ -44,18 +31,45 @@ function getRuntimePaths() {
 }
 
 const { getMachineId } = require(path.join(SERVER_DIR, 'src', 'services', 'machineId'));
-const { verifySignedKey, resolveTier, payloadExpiryISO, TIERS } = require(path.join(
-  SERVER_DIR,
-  'src',
-  'services',
-  'licenseVerifier'
-));
-const { saveLicenseToSqlite, createAdminUserInSqlite } = require(path.join(
-  SERVER_DIR,
-  'src',
-  'services',
-  'setupService'
-));
+
+// Perf Batch 5 (audit M11): UI-only modules load lazily on first
+// use, never at main-process start. On City this is what keeps the
+// headless watcher service slim: in --city-watcher-service mode
+// none of these getters is ever called, so the service does not
+// load the updater, full-installer updater, license/setup,
+// printer/print or counter-terminal modules at all (proven by the
+// module-load harness in the Batch 5 report). Behaviour in UI mode
+// is identical — same modules, same singletons, just later.
+let _autoUpdater = null;
+function getAutoUpdater() {
+  if (!_autoUpdater) _autoUpdater = require('electron-updater').autoUpdater;
+  return _autoUpdater;
+}
+let _licenseVerifier = null;
+function licenseVerifier() {
+  if (!_licenseVerifier) {
+    _licenseVerifier = require(path.join(SERVER_DIR, 'src', 'services', 'licenseVerifier'));
+  }
+  return _licenseVerifier;
+}
+let _setupService = null;
+function setupService() {
+  if (!_setupService) {
+    _setupService = require(path.join(SERVER_DIR, 'src', 'services', 'setupService'));
+  }
+  return _setupService;
+}
+let _printerChoice = null;
+function printerChoice() {
+  if (!_printerChoice) _printerChoice = require('./terminal/printerChoice.cjs');
+  return _printerChoice;
+}
+let _printPool = null;
+function printPool() {
+  if (!_printPool) _printPool = require('./printPool.cjs');
+  return _printPool;
+}
+const { MAX_TABS, canOpenTab, tabCapMessage } = require('./tabPolicy.cjs');
 
 function reportFatalError(title, err) {
   const msg = err && err.stack ? err.stack : String(err);
@@ -167,6 +181,9 @@ function runServerScript(scriptPath, extraEnv) {
     const safeCwd = app.getPath('userData');
     fs.mkdirSync(safeCwd, { recursive: true });
     const child = fork(scriptPath, [], {
+      // Perf Batch 5: bound a runaway migrate/seed heap (leak cap,
+      // far above normal use) so it can never page the shop PC.
+      execArgv: ['--max-old-space-size=512'],
       cwd: safeCwd,
       env: {
         ...process.env,
@@ -176,10 +193,19 @@ function runServerScript(scriptPath, extraEnv) {
       },
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     });
+    // Perf Batch 5 (M15): keep only the tail — a chatty/failing
+    // script must not grow main-process strings without bound.
+    // The tail is what the error dialog shows, unchanged.
+    const OUTPUT_TAIL_BYTES = 64 * 1024;
     let stderr = '';
     let stdout = '';
-    child.stdout?.on('data', (d) => { stdout += d.toString(); });
-    child.stderr?.on('data', (d) => { stderr += d.toString(); });
+    const appendTail = (current, chunk) => {
+      const next = current + chunk.toString();
+      return next.length > OUTPUT_TAIL_BYTES
+        ? next.slice(next.length - OUTPUT_TAIL_BYTES) : next;
+    };
+    child.stdout?.on('data', (d) => { stdout = appendTail(stdout, d); });
+    child.stderr?.on('data', (d) => { stderr = appendTail(stderr, d); });
     child.on('error', reject);
     child.on('exit', (code) => {
       if (code === 0) resolve({ stdout, stderr });
@@ -277,6 +303,11 @@ async function startBackend(config) {
   fs.mkdirSync(safeCwd, { recursive: true });
 
   serverChild = fork(serverEntry, [], {
+    // Perf Batch 5 (M11): heap cap as a leak bound — ~5x the
+    // measured idle RSS, so normal counter/report work is
+    // untouched, but a leaking backend GCs/restarts instead of
+    // paging the whole shop PC. Same cap in watcher service mode.
+    execArgv: ['--max-old-space-size=768'],
     cwd: safeCwd,
     env,
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
@@ -529,8 +560,28 @@ function attachShortcuts(wc) {
   });
 }
 
+let lastTabCapMessageAt = 0;
 function createTab(urlPathOrFull = '/') {
   if (!mainWindow || !activePort) return null;
+  // Perf Batch 5 (M11/M15): generous tab cap, plain message, and
+  // never close/discard an existing tab to make room — unsaved
+  // work is never lost. Throttled so a window.open loop cannot
+  // stack dialogs on the counter.
+  if (!canOpenTab(tabs.length)) {
+    const now = Date.now();
+    if (now - lastTabCapMessageAt > 10000) {
+      lastTabCapMessageAt = now;
+      const msg = tabCapMessage(MAX_TABS);
+      dialog.showMessageBox(mainWindow, {
+        type: 'info',
+        buttons: ['OK'],
+        title: msg.title,
+        message: msg.message,
+        detail: msg.detail,
+      }).catch(() => {});
+    }
+    return null;
+  }
   const baseUrl = `http://127.0.0.1:${activePort}`;
   const fullUrl = urlPathOrFull.startsWith('http')
     ? urlPathOrFull
@@ -955,7 +1006,7 @@ function startUpdateDownload() {
     total: 0,
   });
   showUpdatePopup(true);
-  autoUpdater.downloadUpdate().catch((err) => {
+  getAutoUpdater().downloadUpdate().catch((err) => {
     const raw = String(err?.message || err || 'Download failed');
     sendUpdateStatus({ status: 'error', message: raw.split('\n')[0].slice(0, 220) });
     showUpdatePopup(true);
@@ -963,18 +1014,18 @@ function startUpdateDownload() {
 }
 
 function setupAutoUpdater() {
-  autoUpdater.logger = console;
-  autoUpdater.autoDownload = false;
-  autoUpdater.autoInstallOnAppQuit = true;
+  getAutoUpdater().logger = console;
+  getAutoUpdater().autoDownload = false;
+  getAutoUpdater().autoInstallOnAppQuit = true;
 
-  autoUpdater.on('update-available', (info) => {
+  getAutoUpdater().on('update-available', (info) => {
     lastUpdateInfo = info;
     manualUpdateCheck = false;
     sendUpdateStatus({ status: 'available', version: info.version });
     showUpdatePopup(true);
   });
 
-  autoUpdater.on('update-not-available', () => {
+  getAutoUpdater().on('update-not-available', () => {
     sendUpdateStatus({ status: 'idle' });
     showUpdatePopup(false);
     if (manualUpdateCheck && mainWindow) {
@@ -987,7 +1038,7 @@ function setupAutoUpdater() {
     }
   });
 
-  autoUpdater.on('download-progress', (progress) => {
+  getAutoUpdater().on('download-progress', (progress) => {
     sendUpdateStatus({
       status: 'downloading',
       version: lastUpdateInfo?.version || '',
@@ -998,13 +1049,13 @@ function setupAutoUpdater() {
     showUpdatePopup(true);
   });
 
-  autoUpdater.on('update-downloaded', (info) => {
+  getAutoUpdater().on('update-downloaded', (info) => {
     lastUpdateInfo = info;
     sendUpdateStatus({ status: 'downloaded', version: info.version });
     showUpdatePopup(true);
   });
 
-  autoUpdater.on('error', (err) => {
+  getAutoUpdater().on('error', (err) => {
     const raw = String(err?.message || err || '');
     console.warn('[updater]', raw);
     const isMissingYml = /404|Cannot find latest/i.test(raw);
@@ -1089,7 +1140,7 @@ async function triggerUpdateCheck(manual = false) {
   }
 
   pendingPatchManifest = null;
-  autoUpdater.checkForUpdates().catch((err) => {
+  getAutoUpdater().checkForUpdates().catch((err) => {
     if (manual) {
       manualUpdateCheck = false;
       const raw = String(err?.message || err || 'Could not check for updates.');
@@ -1159,7 +1210,7 @@ async function openMainWindow(config) {
     })();
   });
   mainWindow.on('closed', () => {
-    printWindowPool.destroyAll(); // parked print window must not block quit
+    _printWindowPool?.destroyAll(); // parked print window must not block quit
     tabs = [];
     activeTabId = null;
     updatePopupView = null;
@@ -1204,7 +1255,7 @@ async function openMainWindow(config) {
 // the system default and log why — never a different named printer,
 // never a failed bill over an unplugged printer.
 function printerChoiceStore() {
-  return createPrinterChoiceStore({
+  return printerChoice().createPrinterChoiceStore({
     filePath: path.join(app.getPath('userData'), 'karobar-terminal-printer.json'),
   });
 }
@@ -1222,7 +1273,7 @@ function isCounterTerminalSender(wc) {
 async function listPrintersFor(wc) {
   try {
     if (!wc || wc.isDestroyed() || typeof wc.getPrintersAsync !== 'function') return null;
-    return sanitizePrinterList(await wc.getPrintersAsync());
+    return printerChoice().sanitizePrinterList(await wc.getPrintersAsync());
   } catch (err) {
     console.warn('[print] printer enumeration failed:', err?.message || err);
     return null;
@@ -1234,7 +1285,7 @@ async function resolvePrintRouting(wc, fromCounterTerminal) {
     const preferred = getPrinterSettingsFromDb().print_printer_device;
     if (preferred) {
       const printers = await listPrintersFor(wc);
-      const routing = resolvePrinterRouting({
+      const routing = printerChoice().resolvePrinterRouting({
         isCounterTerminal: true, choice: { deviceName: preferred }, printers,
       });
       if (routing.deviceName) {
@@ -1243,11 +1294,11 @@ async function resolvePrintRouting(wc, fromCounterTerminal) {
       }
       console.warn('[print] preferred printer unavailable, using system default:', preferred);
     }
-    return resolvePrinterRouting({ isCounterTerminal: false });
+    return printerChoice().resolvePrinterRouting({ isCounterTerminal: false });
   }
   const choice = printerChoiceStore().read();
   const printers = choice ? await listPrintersFor(wc) : [];
-  const routing = resolvePrinterRouting({ isCounterTerminal: true, choice, printers });
+  const routing = printerChoice().resolvePrinterRouting({ isCounterTerminal: true, choice, printers });
   if (routing.fallback || routing.unverified) {
     console.warn('[print]', routing.message);
   } else if (routing.deviceName) {
@@ -1260,14 +1311,20 @@ async function resolvePrintRouting(wc, fromCounterTerminal) {
 // (main + WAL size/mtimeNs). The server writes settings to this DB, so
 // any change moves the fingerprint and the next print re-reads — the
 // 2-3 sync SQLite opens per print become one open per actual change.
-const printerSettingsCache = createPrinterSettingsCache({
-  fingerprint: (sqlitePath) => sqliteFileFingerprint(fs, sqlitePath),
-  load: (sqlitePath) => readPrinterSettingsFromDb(sqlitePath),
-});
+let _printerSettingsCache = null;
+function printerSettingsCache() {
+  if (!_printerSettingsCache) {
+    _printerSettingsCache = printPool().createPrinterSettingsCache({
+      fingerprint: (sqlitePath) => printPool().sqliteFileFingerprint(fs, sqlitePath),
+      load: (sqlitePath) => readPrinterSettingsFromDb(sqlitePath),
+    });
+  }
+  return _printerSettingsCache;
+}
 
 function getPrinterSettingsFromDb() {
   const sqlitePath = setupState.sqlitePath || readConfig()?.sqlitePath || null;
-  return printerSettingsCache.get(sqlitePath);
+  return printerSettingsCache().get(sqlitePath);
 }
 
 function readPrinterSettingsFromDb(sqlitePath) {
@@ -1470,7 +1527,10 @@ function openPrintPopupInActiveTab() {
 // exactly as before. Parked windows are destroyed when the main /
 // counter window closes and on before-quit, so a parked window can
 // never block window-all-closed / app exit.
-const printWindowPool = createPrintWindowPool({
+let _printWindowPool = null;
+function printWindowPool() {
+  if (!_printWindowPool) {
+    _printWindowPool = printPool().createPrintWindowPool({
   maxIdle: 1,
   createWindow: (partitionKey, widthHint) => new BrowserWindow({
     show: false,
@@ -1489,17 +1549,20 @@ const printWindowPool = createPrintWindowPool({
       ...(partitionKey === 'terminal' ? { partition: 'persist:karobar-terminal', sandbox: true } : {}),
     },
   }),
-});
+    });
+  }
+  return _printWindowPool;
+}
 
 async function dialogPrintTarget(loadTarget, widthHint = 900, { fromCounterTerminal = false } = {}) {
   const partitionKey = fromCounterTerminal ? 'terminal' : 'standalone';
-  const win = await printWindowPool.acquire(partitionKey, widthHint);
+  const win = await printWindowPool().acquire(partitionKey, widthHint);
   try {
     await loadTarget(win);
     // Ready signal (fonts/images/layout) instead of the old fixed
     // 300 ms sleep; capped inside waitForPrintReady so a hung asset
     // prints anyway rather than wedging the counter.
-    await waitForPrintReady(win.webContents);
+    await printPool().waitForPrintReady(win.webContents);
     return await dialogPrintWebContents(win.webContents, { fromCounterTerminal });
   } catch (err) {
     // Load failure (bad URL, server down, ...) is an error, never a
@@ -1507,7 +1570,7 @@ async function dialogPrintTarget(loadTarget, widthHint = 900, { fromCounterTermi
     console.warn('[print] offscreen direct print error:', err?.message || err);
     return { status: 'error', error: err?.message || String(err) };
   } finally {
-    printWindowPool.release(partitionKey, win);
+    printWindowPool().release(partitionKey, win);
   }
 }
 
@@ -1600,7 +1663,7 @@ ipcMain.handle('updater:action', (_e, action) => {
     } else {
       // Force-run after install: an update must never leave the
       // shop PC without Karobar running.
-      autoUpdater.quitAndInstall(false, true);
+      getAutoUpdater().quitAndInstall(false, true);
     }
   } else if (action === 'dismiss') {
     showUpdatePopup(false);
@@ -1659,17 +1722,17 @@ ipcMain.handle('setup:initDatabase', async (_e, installDir) => {
 
 ipcMain.handle('setup:verifyLicense', async (_e, licenseKey) => {
   const machineId = getMachineId();
-  const res = verifySignedKey(licenseKey, machineId);
+  const res = licenseVerifier().verifySignedKey(licenseKey, machineId);
   if (!res.ok) {
     return { ok: false, reason: res.reason || 'Invalid license key', machineId };
   }
-  const tier = resolveTier(res.payload);
+  const tier = licenseVerifier().resolveTier(res.payload);
   return {
     ok: true,
     tier,
-    tierLabel: TIERS[tier]?.label || tier,
+    tierLabel: licenseVerifier().TIERS[tier]?.label || tier,
     bindingType: res.binding_type,
-    expiresAt: payloadExpiryISO(res.payload),
+    expiresAt: licenseVerifier().payloadExpiryISO(res.payload),
     customer: res.payload.customer || null,
     machineId,
   };
@@ -1677,7 +1740,7 @@ ipcMain.handle('setup:verifyLicense', async (_e, licenseKey) => {
 
 ipcMain.handle('setup:activateLicense', async (_e, installDir, licenseKey) => {
   const sqlitePath = setupState.sqlitePath || path.join(path.resolve(installDir), 'karobar.sqlite');
-  return saveLicenseToSqlite(sqlitePath, licenseKey);
+  return setupService().saveLicenseToSqlite(sqlitePath, licenseKey);
 });
 
 ipcMain.handle('setup:pickLicenseFile', async () => {
@@ -1697,7 +1760,7 @@ ipcMain.handle('setup:createAdmin', async (_e, installDir, adminData) => {
   const sqlitePath = setupState.sqlitePath || path.join(dir, 'karobar.sqlite');
   const storageDir = setupState.storageDir || path.join(dir, 'storage');
 
-  const user = await createAdminUserInSqlite(sqlitePath, adminData);
+  const user = await setupService().createAdminUserInSqlite(sqlitePath, adminData);
   setupState.installDir = dir;
   setupState.sqlitePath = sqlitePath;
   setupState.storageDir = storageDir;
@@ -1878,10 +1941,21 @@ ipcMain.handle('setup:completeAndLaunch', async () => {
 // Renderer never sees it: header injected via session.webRequest,
 // fingerprint pinned via setCertificateVerifyProc, navigation locked
 // to the paired server origin. No HTTP fallback.
-const { discoverServers } = require('./terminal/discoveryClient.cjs');
-const { createTerminalStore } = require('./terminal/terminalStore.cjs');
-const { createPairingClient, describeRefusal, fingerprintMatches } = require('./terminal/pairingClient.cjs');
-const { createPendingOps } = require('./terminal/pendingOps.cjs');
+// Perf Batch 5: counter-terminal modules are UI-only — lazy, so
+// the watcher service (and a plain standalone launch that never
+// pairs) never loads discovery/pairing/store code.
+let _terminalModules = null;
+function terminalModules() {
+  if (!_terminalModules) {
+    _terminalModules = {
+      discoverServers: require('./terminal/discoveryClient.cjs').discoverServers,
+      createTerminalStore: require('./terminal/terminalStore.cjs').createTerminalStore,
+      ...require('./terminal/pairingClient.cjs'),
+      createPendingOps: require('./terminal/pendingOps.cjs').createPendingOps,
+    };
+  }
+  return _terminalModules;
+}
 const os = require('os');
 
 let terminalWindow = null;
@@ -1889,13 +1963,13 @@ let discoveredServers = [];
 let terminalScreen = null;
 
 function terminalStore() {
-  return createTerminalStore({
+  return terminalModules().createTerminalStore({
     filePath: path.join(app.getPath('userData'), 'karobar-terminal.json'),
     safeStorage,
   });
 }
 function pendingOps() {
-  return createPendingOps({ filePath: path.join(app.getPath('userData'), 'karobar-pending-ops.json') });
+  return terminalModules().createPendingOps({ filePath: path.join(app.getPath('userData'), 'karobar-pending-ops.json') });
 }
 function sendTerminalState(state) {
   if (terminalWindow && !terminalWindow.isDestroyed()) {
@@ -1917,13 +1991,13 @@ function createTerminalSetupWindow() {
 }
 async function resumePairing() {
   const store = terminalStore();
-  const client = createPairingClient({ store });
+  const client = terminalModules().createPairingClient({ store });
   try {
     const r = await client.waitForApproval({ onState: (s) => sendTerminalState(s) });
     if (r.state === 'paired') openTerminalWindow();
     else sendTerminalState({ screen: r });
   } catch (e) {
-    sendTerminalState({ screen: e.screen || describeRefusal(0, null) });
+    sendTerminalState({ screen: e.screen || terminalModules().describeRefusal(0, null) });
   }
 }
 function openTerminalWindow() {
@@ -1935,7 +2009,7 @@ function openTerminalWindow() {
   const origin = `https://${cur.host}:${cur.port}`;
   const ses = session.fromPartition('persist:karobar-terminal');
   ses.setCertificateVerifyProc((request, callback) => {
-    callback(fingerprintMatches(cur.fingerprint, request.certificate && request.certificate.fingerprint) ? 0 : -2);
+    callback(terminalModules().fingerprintMatches(cur.fingerprint, request.certificate && request.certificate.fingerprint) ? 0 : -2);
   });
   ses.webRequest.onBeforeSendHeaders({ urls: [`${origin}/*`] }, (details, callback) => {
     callback({ requestHeaders: { ...details.requestHeaders, 'X-Terminal-Credential': credential } });
@@ -1977,7 +2051,7 @@ function openTerminalWindow() {
     setTimeout(() => sendTerminalState({ screen: terminalScreen }), 600);
   });
   terminalWindow.on('closed', () => {
-    printWindowPool.destroyAll(); // parked print window must not block quit
+    _printWindowPool?.destroyAll(); // parked print window must not block quit
     if (counterTerminalWindow === terminalWindow) counterTerminalWindow = null;
     terminalWindow = null;
   });
@@ -2075,19 +2149,19 @@ ipcMain.handle('terminal:chooseStandalone', () => {
   return { ok: true };
 });
 ipcMain.handle('terminal:discover', async () => {
-  discoveredServers = await discoverServers({ timeoutMs: 3000 });
+  discoveredServers = await terminalModules().discoverServers({ timeoutMs: 3000 });
   return discoveredServers;
 });
 ipcMain.handle('terminal:join', async (_e, serverUuid, code, counterName) => {
   const server = discoveredServers.find((s) => s.serverUuid === serverUuid);
   if (!server) return { state: 'refused', title: 'Shop not found', message: 'Search again and choose your shop.' };
-  const client = createPairingClient({ store: terminalStore() });
+  const client = terminalModules().createPairingClient({ store: terminalStore() });
   try {
     const r = await client.join({ server, code, counterName, hostname: os.hostname(), shellVersion: app.getVersion() });
     if (r.state === 'waiting') resumePairing();
     return r;
   } catch (e) {
-    return { state: 'refused', ...(e.screen || describeRefusal(0, null)) };
+    return { state: 'refused', ...(e.screen || terminalModules().describeRefusal(0, null)) };
   }
 });
 ipcMain.handle('terminal:confirmFingerprint', async () => {
@@ -2095,7 +2169,7 @@ ipcMain.handle('terminal:confirmFingerprint', async () => {
   // then pin the new fingerprint explicitly. Never silent.
   const store = terminalStore();
   const cur = store.read();
-  const found = (await discoverServers({ timeoutMs: 3000 })).find((s) => s.serverUuid === cur.serverUuid);
+  const found = (await terminalModules().discoverServers({ timeoutMs: 3000 })).find((s) => s.serverUuid === cur.serverUuid);
   if (!found) { sendTerminalState({ screen: { screen: 'unreachable', title: 'Shop server not found', message: 'The paired shop server was not found on this network. Check the main PC, then try again.' } }); return { ok: false }; }
   store.confirmNewFingerprint(found.fingerprint);
   store.updateServer({ host: found.host, port: found.port, shopName: found.shopName });
@@ -2152,7 +2226,7 @@ ipcMain.handle('terminal:choosePrinter', async (event, requested) => {
     return { ok: false, error: 'not_counter_terminal', message: 'Printer choice is only available on a counter terminal.' };
   }
   const printers = await listPrintersFor(event.sender);
-  const result = validatePrinterChoice(requested, printers);
+  const result = printerChoice().validatePrinterChoice(requested, printers);
   if (!result.ok) return result;
   const choice = printerChoiceStore().write(result.choice);
   buildCounterTerminalMenu();
@@ -2197,6 +2271,6 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
-  printWindowPool.destroyAll();
+  _printWindowPool?.destroyAll();
   stopBackend();
 });

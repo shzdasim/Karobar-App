@@ -3,7 +3,7 @@ import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 // /src/pages/sales/SaleInvoiceRetailForm.jsx - Retail Sale Invoice Form (hardcoded retail mode)
-import { lazy, Suspense, useEffect, useRef, useState, useMemo } from "react";
+import { lazy, Suspense, memo, useCallback, useEffect, useRef, useState, useMemo } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import axios from "axios";
 import Select from "react-select";
@@ -24,6 +24,7 @@ import { invoiceBaseline, invoiceFormDirty } from "@/utils/dirtyFormGuardCore.js
 import { mergeProducts, productIndex, createProductSearchCache } from "@/utils/productSearchCore.js";
 import { applyOriginalAddBack, refreshRowsCurrentQuantity, isBatchListFresh } from "@/utils/batchStockFresh.js";
 import { focusSoon } from "@/utils/focusSoon.js";
+import { mappedRowBatches, computeUsedBatchesByRow, retailRowPropsEqual } from "@/utils/invoiceRowCore.js";
 
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
@@ -134,6 +135,236 @@ const normalizeFormLoaded = (f) => {
   return safe;
 };
 
+
+
+/* Perf Batch 5 (audit M1): memoised retail invoice row. The row JSX is
+ * the previous inline map body verbatim (same DOM ids/classes/focus/
+ * qty-select behaviour); only the data it closes over became props.
+ * Untouched rows keep item identity (handleItemChange copies the array
+ * and replaces one row; recalcFooter preserves the items array), the
+ * parent passes stable callbacks (latest-ref delegates), precomputed
+ * usedBatches/product lookup, and WeakMap-cached batch lists, so a qty
+ * or disc keystroke re-renders only the edited row instead of all rows.
+ * The comparator additionally treats recreated-but-equal small arrays
+ * (rowMessages, usedBatches) and the {id,name} product fallback as
+ * unchanged. products identity is compared: a changed picker list must
+ * still reach every row's ProductSearchInput. */
+const ROW_INPUT_PROPS = { autoComplete: "off", autoCapitalize: "off", autoCorrect: "off", spellCheck: false };
+const to2 = (n) => Number(parseFloat(n || 0).toFixed(2));
+const zeroToEmpty = (v) => (v === 0 || v === "0" ? "" : (v ?? ""));
+
+export const RetailInvoiceRow = memo(function RetailInvoiceRow({
+  it, i, isDark, rowId, rowMessages, productValue, products, batches, usedBatches,
+  productRefs, batchRefs, qtyRefs, priceRefs, discRefs,
+  onRemoveRow, onProductSelect, onBatchSelect, onItemChange, onAddRow,
+  onRefreshProducts, onKeyNav, onFocusRow, onSubstitute,
+}) {
+  return (
+                  <tr id={rowId} aria-invalid={rowMessages.length > 0 || undefined} className={`invoice-repeater-row ${rowMessages.length ? "invoice-row-invalid" : ""} border-b ${isDark ? "border-slate-700/80" : "border-gray-100"}`}>
+                    <td className="invoice-cell-del text-center">
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        onClick={() => onRemoveRow(i)}
+                        aria-label="Remove item" title="Remove item"
+                        className="sale-item-action sale-item-remove"
+                      >
+                        <TrashIcon aria-hidden="true" />
+                      </button>
+                    </td>
+                    <td data-label="Item #" className={`invoice-cell-index text-center font-semibold text-[11px] ${isDark ? "text-slate-400" : "text-gray-500"}`}>{i + 1}</td>
+
+                    <td data-label="Product *" className="invoice-cell-product">
+                      <InvoiceRowError messages={rowMessages} />
+                      <div
+                        ref={(el) => (productRefs.current[i] = el)}
+                        onFocus={() => onFocusRow(i)}
+                        className="flex items-center gap-1"
+                      >
+                        <div className="flex-1 min-w-0">
+                          <ProductSearchInput
+                            value={productValue}
+                            onChange={(val) => onProductSelect(i, val)}
+                            onKeyDown={(e) => onKeyNav(e, i, "product")}
+                            products={products}
+                            onRefreshProducts={onRefreshProducts}
+                            inputProps={ROW_INPUT_PROPS}
+                          />
+                        </div>
+                        {it.product_id && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSubstitute({
+                                rowIndex: i,
+                                id: it.product_id,
+                                name: it.product_name || it.product?.name,
+                                formulation: it.product?.formulation,
+                                price: it.price,
+                                quantity: it.current_quantity,
+                              })
+                            }
+                            className={`h-7 px-1.5 rounded-md border text-[10px] font-bold flex items-center gap-0.5 shrink-0 transition ${
+                              Number(it.current_quantity) <= 0
+                                ? "bg-amber-400 text-slate-950 border-amber-600 animate-pulse"
+                                : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/20"
+                            }`}
+                            title="Find Generic / Salt Formulation Substitutes"
+                          >
+                            <ArrowsRightLeftIcon className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+
+                    <td data-label="Pack Size" className="text-center">
+                      <input
+                        type="text"
+                        readOnly
+                        tabIndex={-1}
+                        value={it.pack_size ?? ""}
+                        placeholder="—"
+                        autoComplete="off"
+                        className="sale-readonly-field w-full h-7 rounded-md px-1.5 text-center"
+                      />
+                    </td>
+
+                    <td data-label="Batch">
+                      <div ref={(el) => (batchRefs.current[i] = el)} onFocus={() => onFocusRow(i)}>
+                        <BatchSearchInput
+                          value={it.batch_number ? it.batch_number : (it.is_unbatched ? "[Unbatched Stock]" : "")}
+                          onChange={(val, batchObj) => onBatchSelect(i, val, batchObj)}
+                          batches={batches}
+                          usedBatches={usedBatches}
+                          onKeyDown={(e) => onKeyNav(e, i, "batch")}
+                          inputProps={ROW_INPUT_PROPS}
+                        />
+                      </div>
+                    </td>
+
+                    <td data-label="Expiry" className="text-center">
+                      <input
+                        type="text"
+                        value={it.expiry ? String(it.expiry).trim().slice(0, 10).replace(/^(\d{4})-(\d{2})(?:-\d{2})?$/, "$2/$1") : ""}
+                        title={it.expiry ? String(it.expiry).trim().slice(0, 10) : undefined}
+                        readOnly
+                        size={1}
+                        tabIndex={-1}
+                        placeholder="—"
+                        autoComplete="off"
+                        className="sale-readonly-field w-full min-w-0 h-7 rounded-md px-0.5 text-center font-mono text-[10.5px]"
+                      />
+                    </td>
+
+                    <td data-label="Available" className="text-center">
+                      <input
+                        type="text"
+                        readOnly
+                        tabIndex={-1}
+                        value={it.current_quantity ?? ""}
+                        placeholder="—"
+                        autoComplete="off"
+                        className="sale-readonly-field w-full h-7 rounded-md px-1.5 text-center font-mono"
+                      />
+                    </td>
+
+                    <td data-label="Qty *" className="text-center">
+                      <input
+                        ref={(el) => (qtyRefs.current[i] = el)}
+                        type="text"
+                        name="quantity"
+                        inputMode="numeric"
+                        placeholder="0"
+                        value={zeroToEmpty(it.quantity)}
+                        onChange={(e) => onItemChange(i, "quantity", e.target.value)}
+                        autoComplete="off"
+                        className={
+                          `w-full h-7 border rounded-md px-1.5 text-center font-bold ${
+                            isDark 
+                              ? "bg-slate-700 border-slate-500 text-slate-100" 
+                              : "bg-white border-gray-300 text-gray-900"
+                          } ` +
+                          (Number(it.quantity || 0) > Number(it.current_quantity || 0)
+                            ? "!border-red-500 ring-1 ring-red-400"
+                            : "")
+                        }
+                        onKeyDown={(e) => onKeyNav(e, i, "quantity")}
+                        onFocus={(e) => {
+                          onFocusRow(i);
+                          e.target.select();
+                        }}
+                      />
+                    </td>
+
+                    <td data-label="Unit Price" className="text-center">
+                      <input
+                        ref={(el) => (priceRefs.current[i] = el)}
+                        type="text"
+                        value={to2(it.price ?? "")}
+                        readOnly
+                        tabIndex={-1}
+                        placeholder="—"
+                        autoComplete="off"
+                        className="sale-readonly-field w-full h-7 rounded-md px-1.5 text-right font-mono"
+                      />
+                    </td>
+
+                    <td data-label="Disc %" className="text-center">
+                      <input
+                        ref={(el) => (discRefs.current[i] = el)}
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="0"
+                        value={zeroToEmpty(it.item_discount_percentage)}
+                        onChange={(e) => onItemChange(i, "item_discount_percentage", e.target.value)}
+                        onBlur={(e) => {
+                          const v = e.target.value;
+                          if (v !== "" && v !== "-" && v !== "-.") {
+                            const num = Number(v);
+                            if (Number.isFinite(num)) {
+                              onItemChange(i, "item_discount_percentage", num.toFixed(2));
+                            }
+                          }
+                        }}
+                        autoComplete="off"
+                        className={`w-full h-7 border rounded-md px-1.5 text-center ${
+                          isDark 
+                            ? "bg-slate-700 border-slate-500 text-slate-100" 
+                            : "bg-white border-gray-300 text-gray-900"
+                        }`}
+                        onKeyDown={(e) => onKeyNav(e, i, "disc")}
+                        onFocus={(e) => {
+                          onFocusRow(i);
+                          e.target.select();
+                        }}
+                      />
+                    </td>
+
+                    <td data-label="Sub Total" className="invoice-cell-subtotal text-center">
+                      <input
+                        type="text"
+                        readOnly
+                        tabIndex={-1}
+                        value={it.sub_total ?? ""}
+                        placeholder="0.00"
+                        autoComplete="off"
+                        className="sale-readonly-field sale-subtotal-field w-full h-7 rounded-md px-2 text-right font-mono"
+                      />
+                    </td>
+
+                    <td className="invoice-cell-add text-center">
+                      <button
+                        type="button"
+                        onClick={onAddRow}
+                        aria-label="Add item" title="Add item"
+                        className="sale-item-action sale-item-add"
+                      >
+                        <PlusIcon aria-hidden="true" />
+                      </button>
+                    </td>
+                  </tr>
+  );
+}, retailRowPropsEqual);
 
 export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
   const formArrowRef = useFormArrowNavigation(); // header fields only; grid/pickers keep their arrows
@@ -469,7 +700,6 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
   };
 
   /* -------- helpers -------- */
-  const to2 = (n) => Number(parseFloat(n || 0).toFixed(2));
   const asISODate = (s) => {
     if (!s) return "";
     const d = new Date(s);
@@ -488,7 +718,6 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     return value.slice(0, -1);
   };
   const eqId = (a, b) => String(a ?? "") === String(b ?? "");
-  const zeroToEmpty = (v) => (v === 0 || v === "0" ? "" : (v ?? ""));
 
   // Get dark mode state and theme colors
   const { isDark, theme } = useTheme();
@@ -2246,6 +2475,27 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
 };
 
 
+  /* Perf Batch 5 (audit M1): stable row callbacks. The handlers close
+   * over the latest form/products state, so the memoised rows receive
+   * useCallback delegates that always call the current render's handler
+   * via a ref — identical behaviour, stable identity. */
+  const rowHandlersRef = useRef({});
+  rowHandlersRef.current = {
+    removeRow, handleProductSelect, handleBatchSelect, handleItemChange,
+    addRow, fetchProducts, onKeyNav,
+  };
+  const onRemoveRow = useCallback((i) => rowHandlersRef.current.removeRow(i), []);
+  const onProductSelect = useCallback((i, val) => rowHandlersRef.current.handleProductSelect(i, val), []);
+  const onBatchSelect = useCallback((i, val, batchObj) => rowHandlersRef.current.handleBatchSelect(i, val, batchObj), []);
+  const onItemChange = useCallback((i, field, value) => rowHandlersRef.current.handleItemChange(i, field, value), []);
+  const onAddRow = useCallback(() => rowHandlersRef.current.addRow(), []);
+  const onRefreshProducts = useCallback((q, opts) => rowHandlersRef.current.fetchProducts(q, opts), []);
+  const onRowKeyNav = useCallback((e, row, col) => rowHandlersRef.current.onKeyNav(e, row, col), []);
+  const onFocusRow = useCallback((i) => setFocusedRowIndex(i), []);
+  const onSubstitute = useCallback((target) => setSubstituteModalTarget(target), []);
+  const usedBatchesByRow = useMemo(() => computeUsedBatchesByRow(form.items), [form.items]);
+  const productsById = productIndex(products);
+
   /* ===================== R E N D E R ===================== */
   const selectedCustomer = (customers || []).find(
     (c) => String(c.id) === String(form.customer_id)
@@ -2573,217 +2823,32 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
               </thead>
               <tbody className="[&>tr>td]:py-1.5 [&>tr>td]:px-1">
                 {form.items.map((it, i) => (
-                  <tr key={it.id} id={invoiceErrors.rowId(i)} aria-invalid={invoiceErrors.rowMessages(i).length > 0 || undefined} className={`invoice-repeater-row ${invoiceErrors.rowMessages(i).length ? "invoice-row-invalid" : ""} border-b ${isDark ? "border-slate-700/80" : "border-gray-100"}`}>
-                    <td className="invoice-cell-del text-center">
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        onClick={() => removeRow(i)}
-                        aria-label="Remove item" title="Remove item"
-                        className="sale-item-action sale-item-remove"
-                      >
-                        <TrashIcon aria-hidden="true" />
-                      </button>
-                    </td>
-                    <td data-label="Item #" className={`invoice-cell-index text-center font-semibold text-[11px] ${isDark ? "text-slate-400" : "text-gray-500"}`}>{i + 1}</td>
-
-                    <td data-label="Product *" className="invoice-cell-product">
-                      <InvoiceRowError messages={invoiceErrors.rowMessages(i)} />
-                      <div
-                        ref={(el) => (productRefs.current[i] = el)}
-                        onFocus={() => setFocusedRowIndex(i)}
-                        className="flex items-center gap-1"
-                      >
-                        <div className="flex-1 min-w-0">
-                          <ProductSearchInput
-                            value={productIndex(products).get(String(it.product_id)) || it.product || (it.product_name ? { id: it.product_id, name: it.product_name } : it.product_id)}
-                            onChange={(val) => handleProductSelect(i, val)}
-                            onKeyDown={(e) => onKeyNav(e, i, "product")}
-                            products={products}
-                            onRefreshProducts={fetchProducts}
-                            inputProps={{ autoComplete: "off", autoCapitalize: "off", autoCorrect: "off", spellCheck: false }}
-                          />
-                        </div>
-                        {it.product_id && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setSubstituteModalTarget({
-                                rowIndex: i,
-                                id: it.product_id,
-                                name: it.product_name || it.product?.name,
-                                formulation: it.product?.formulation,
-                                price: it.price,
-                                quantity: it.current_quantity,
-                              })
-                            }
-                            className={`h-7 px-1.5 rounded-md border text-[10px] font-bold flex items-center gap-0.5 shrink-0 transition ${
-                              Number(it.current_quantity) <= 0
-                                ? "bg-amber-400 text-slate-950 border-amber-600 animate-pulse"
-                                : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/20"
-                            }`}
-                            title="Find Generic / Salt Formulation Substitutes"
-                          >
-                            <ArrowsRightLeftIcon className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </td>
-
-                    <td data-label="Pack Size" className="text-center">
-                      <input
-                        type="text"
-                        readOnly
-                        tabIndex={-1}
-                        value={it.pack_size ?? ""}
-                        placeholder="—"
-                        autoComplete="off"
-                        className="sale-readonly-field w-full h-7 rounded-md px-1.5 text-center"
-                      />
-                    </td>
-
-                    <td data-label="Batch">
-                      <div ref={(el) => (batchRefs.current[i] = el)} onFocus={() => setFocusedRowIndex(i)}>
-                        <BatchSearchInput
-                          value={it.batch_number ? it.batch_number : (it.is_unbatched ? "[Unbatched Stock]" : "")}
-                          onChange={(val, batchObj) => handleBatchSelect(i, val, batchObj)}
-                          batches={(batchesByProduct[it.product_id] || [])
-                            .filter((b) => (b.available_units ?? 0) > 0)
-                            .map((b) => ({
-                              ...b,
-                              batch_number: b.batch_number || b.batch,
-                            }))}
-                          usedBatches={form.items
-                            .filter((row, idx) => idx !== i && eqId(row.product_id, it.product_id))
-                            .map((row) => (row.batch_number ? String(row.batch_number).trim() : (row.is_unbatched ? "__unbatched__" : "")))
-                            .filter(Boolean)}
-                          onKeyDown={(e) => onKeyNav(e, i, "batch")}
-                          inputProps={{ autoComplete: "off", autoCapitalize: "off", autoCorrect: "off", spellCheck: false }}
-                        />
-                      </div>
-                    </td>
-
-                    <td data-label="Expiry" className="text-center">
-                      <input
-                        type="text"
-                        value={it.expiry ? String(it.expiry).trim().slice(0, 10).replace(/^(\d{4})-(\d{2})(?:-\d{2})?$/, "$2/$1") : ""}
-                        title={it.expiry ? String(it.expiry).trim().slice(0, 10) : undefined}
-                        readOnly
-                        size={1}
-                        tabIndex={-1}
-                        placeholder="—"
-                        autoComplete="off"
-                        className="sale-readonly-field w-full min-w-0 h-7 rounded-md px-0.5 text-center font-mono text-[10.5px]"
-                      />
-                    </td>
-
-                    <td data-label="Available" className="text-center">
-                      <input
-                        type="text"
-                        readOnly
-                        tabIndex={-1}
-                        value={it.current_quantity ?? ""}
-                        placeholder="—"
-                        autoComplete="off"
-                        className="sale-readonly-field w-full h-7 rounded-md px-1.5 text-center font-mono"
-                      />
-                    </td>
-
-                    <td data-label="Qty *" className="text-center">
-                      <input
-                        ref={(el) => (qtyRefs.current[i] = el)}
-                        type="text"
-                        name="quantity"
-                        inputMode="numeric"
-                        placeholder="0"
-                        value={zeroToEmpty(it.quantity)}
-                        onChange={(e) => handleItemChange(i, "quantity", e.target.value)}
-                        autoComplete="off"
-                        className={
-                          `w-full h-7 border rounded-md px-1.5 text-center font-bold ${
-                            isDark 
-                              ? "bg-slate-700 border-slate-500 text-slate-100" 
-                              : "bg-white border-gray-300 text-gray-900"
-                          } ` +
-                          (Number(it.quantity || 0) > Number(it.current_quantity || 0)
-                            ? "!border-red-500 ring-1 ring-red-400"
-                            : "")
-                        }
-                        onKeyDown={(e) => onKeyNav(e, i, "quantity")}
-                        onFocus={(e) => {
-                          setFocusedRowIndex(i);
-                          e.target.select();
-                        }}
-                      />
-                    </td>
-
-                    <td data-label="Unit Price" className="text-center">
-                      <input
-                        ref={(el) => (priceRefs.current[i] = el)}
-                        type="text"
-                        value={to2(it.price ?? "")}
-                        readOnly
-                        tabIndex={-1}
-                        placeholder="—"
-                        autoComplete="off"
-                        className="sale-readonly-field w-full h-7 rounded-md px-1.5 text-right font-mono"
-                      />
-                    </td>
-
-                    <td data-label="Disc %" className="text-center">
-                      <input
-                        ref={(el) => (discRefs.current[i] = el)}
-                        type="text"
-                        inputMode="decimal"
-                        placeholder="0"
-                        value={zeroToEmpty(it.item_discount_percentage)}
-                        onChange={(e) => handleItemChange(i, "item_discount_percentage", e.target.value)}
-                        onBlur={(e) => {
-                          const v = e.target.value;
-                          if (v !== "" && v !== "-" && v !== "-.") {
-                            const num = Number(v);
-                            if (Number.isFinite(num)) {
-                              handleItemChange(i, "item_discount_percentage", num.toFixed(2));
-                            }
-                          }
-                        }}
-                        autoComplete="off"
-                        className={`w-full h-7 border rounded-md px-1.5 text-center ${
-                          isDark 
-                            ? "bg-slate-700 border-slate-500 text-slate-100" 
-                            : "bg-white border-gray-300 text-gray-900"
-                        }`}
-                        onKeyDown={(e) => onKeyNav(e, i, "disc")}
-                        onFocus={(e) => {
-                          setFocusedRowIndex(i);
-                          e.target.select();
-                        }}
-                      />
-                    </td>
-
-                    <td data-label="Sub Total" className="invoice-cell-subtotal text-center">
-                      <input
-                        type="text"
-                        readOnly
-                        tabIndex={-1}
-                        value={it.sub_total ?? ""}
-                        placeholder="0.00"
-                        autoComplete="off"
-                        className="sale-readonly-field sale-subtotal-field w-full h-7 rounded-md px-2 text-right font-mono"
-                      />
-                    </td>
-
-                    <td className="invoice-cell-add text-center">
-                      <button
-                        type="button"
-                        onClick={addRow}
-                        aria-label="Add item" title="Add item"
-                        className="sale-item-action sale-item-add"
-                      >
-                        <PlusIcon aria-hidden="true" />
-                      </button>
-                    </td>
-                  </tr>
+                  <RetailInvoiceRow
+                    key={it.id}
+                    it={it}
+                    i={i}
+                    isDark={isDark}
+                    rowId={invoiceErrors.rowId(i)}
+                    rowMessages={invoiceErrors.rowMessages(i)}
+                    productValue={productsById.get(String(it.product_id)) || it.product || (it.product_name ? { id: it.product_id, name: it.product_name } : it.product_id)}
+                    products={products}
+                    batches={mappedRowBatches(batchesByProduct[it.product_id])}
+                    usedBatches={usedBatchesByRow[i] || []}
+                    productRefs={productRefs}
+                    batchRefs={batchRefs}
+                    qtyRefs={qtyRefs}
+                    priceRefs={priceRefs}
+                    discRefs={discRefs}
+                    onRemoveRow={onRemoveRow}
+                    onProductSelect={onProductSelect}
+                    onBatchSelect={onBatchSelect}
+                    onItemChange={onItemChange}
+                    onAddRow={onAddRow}
+                    onRefreshProducts={onRefreshProducts}
+                    onKeyNav={onRowKeyNav}
+                    onFocusRow={onFocusRow}
+                    onSubstitute={onSubstitute}
+                  />
                 ))}
               </tbody>
             </table>

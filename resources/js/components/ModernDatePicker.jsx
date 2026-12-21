@@ -1,11 +1,18 @@
 // src/components/ModernDatePicker.jsx
-import React, { useMemo } from "react";
-import DatePicker from "react-datepicker";
-import "react-datepicker/dist/react-datepicker.css";
-import {
-  CalendarDaysIcon,
-  XMarkIcon,
-} from "@heroicons/react/24/outline";
+import React, { useCallback, useMemo, useRef, useState } from "react";
+import { XMarkIcon } from "@heroicons/react/24/outline";
+import DatePickerInput from "./ModernDatePickerInput.jsx";
+
+// Perf Batch 5: react-datepicker (+date-fns, ~150 kB) lives in
+// ModernDatePickerCalendar.jsx and is loaded only when a date field is
+// first focused/clicked/keyed — not when a page showing one opens.
+let calendarPromise = null;
+function loadCalendar() {
+  if (!calendarPromise) {
+    calendarPromise = import("./ModernDatePickerCalendar.jsx");
+  }
+  return calendarPromise;
+}
 
 /**
  * parseISODate — parse a "YYYY-MM-DD" string into a local Date
@@ -157,57 +164,6 @@ export function toISODate(date, monthOnly = false) {
   return `${y}-${m}-${d}`;
 }
 
-/**
- * formatDisplay — short human-readable date for the input field.
- */
-function formatDisplay(date) {
-  if (!date) return "";
-  return date.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-}
-
-/**
- * Custom input element used inside the DatePicker.
- * Receives `value`, `onClick`, and `ref` from react-datepicker
- * via React.cloneElement.
- */
-const SIZE_CLASS_MAP = {
-  h6: "modern-datepicker-input-h6",
-  xs: "modern-datepicker-input-xs",
-  h7: "modern-datepicker-input-xs",
-  sm: "modern-datepicker-input-sm",
-  h8: "modern-datepicker-input-h8",
-  md: "modern-datepicker-input-md",
-  h9: "modern-datepicker-input-h9",
-  h38: "modern-datepicker-input-h38",
-  lg: "modern-datepicker-input-lg",
-};
-
-const DatePickerInput = React.forwardRef(
-  ({ value, onClick, placeholder, disabled, size = "md", "aria-label": ariaLabel }, ref) => {
-    const sizeCls = SIZE_CLASS_MAP[size] || "modern-datepicker-input-md";
-    return (
-      <div className="relative flex items-center w-full">
-        <input
-          type="text"
-          readOnly
-          disabled={disabled}
-          aria-label={ariaLabel}
-          ref={ref}
-          value={value || ""}
-          onClick={disabled ? undefined : onClick}
-          placeholder={placeholder}
-          className={`modern-datepicker-input ${sizeCls}`}
-        />
-        <CalendarDaysIcon className="absolute left-2.5 w-4 h-4 text-[var(--color-text-tertiary)] pointer-events-none" />
-      </div>
-    );
-  }
-);
-DatePickerInput.displayName = "DatePickerInput";
 
 /**
  * ModernDatePicker
@@ -215,6 +171,10 @@ DatePickerInput.displayName = "DatePickerInput";
  * A beautiful, responsive, theme-aware date picker built on
  * react-datepicker. Drop-in replacement for native
  * <input type="date"> when the value is a "YYYY-MM-DD" string.
+ *
+ * The calendar chunk loads on first focus/hover/click/keypress; until
+ * then an identical read-only input shows the formatted value, so the
+ * field looks and tabs exactly as before.
  */
 export default function ModernDatePicker({
   value,
@@ -239,6 +199,22 @@ export default function ModernDatePicker({
   const parsedMinDate = useMemo(() => parseISODate(minDate), [minDate]);
   const parsedMaxDate = useMemo(() => parseISODate(maxDate), [maxDate]);
 
+  const [Calendar, setCalendar] = useState(null);
+  const [autoOpen, setAutoOpen] = useState(false);
+  const loadingRef = useRef(false);
+
+  const ensureCalendar = useCallback(() => {
+    if (Calendar || loadingRef.current) return;
+    loadingRef.current = true;
+    loadCalendar()
+      .then((m) => setCalendar(() => m.default))
+      .catch(() => {
+        // Chunk failed (e.g. stale build): allow a retry on next focus.
+        loadingRef.current = false;
+        calendarPromise = null;
+      });
+  }, [Calendar]);
+
   const handleChange = (date) => {
     onChange?.(toISODate(date));
   };
@@ -248,37 +224,64 @@ export default function ModernDatePicker({
     onChange?.("");
   };
 
+  const clearAutoOpen = useCallback(() => setAutoOpen(false), []);
+
   return (
-    <div className={["relative w-full", className].join(" ")}>
-      <DatePicker
-        selected={selected}
-        onChange={handleChange}
-        customInput={
+    <div
+      className={["relative w-full", className].join(" ")}
+      onPointerEnter={disabled ? undefined : ensureCalendar}
+    >
+      {Calendar ? (
+        <Calendar
+          selected={selected}
+          onChange={handleChange}
+          placeholder={placeholder}
+          disabled={disabled}
+          size={size}
+          ariaLabel={ariaLabel}
+          dateFormat={dateFormat}
+          showMonthDropdown={showMonthDropdown}
+          showYearDropdown={showYearDropdown}
+          useShortMonthInDropdown={useShortMonthInDropdown}
+          dropdownMode={dropdownMode}
+          minDate={parsedMinDate}
+          maxDate={parsedMaxDate}
+          autoOpen={autoOpen}
+          onAutoOpened={clearAutoOpen}
+          rest={rest}
+        />
+      ) : (
+        <div className="modern-datepicker-wrapper">
           <DatePickerInput
+            value={selected ? formatDDMMMYYYY(toISODate(selected)) : ""}
             placeholder={placeholder}
             disabled={disabled}
             size={size}
             aria-label={ariaLabel}
+            onFocus={disabled ? undefined : ensureCalendar}
+            onPointerDown={disabled ? undefined : ensureCalendar}
+            onClick={
+              disabled
+                ? undefined
+                : () => {
+                    setAutoOpen(true);
+                    ensureCalendar();
+                  }
+            }
+            onKeyDown={
+              disabled
+                ? undefined
+                : (e) => {
+                    if (e.key === "Enter" || e.key === " " || e.key === "ArrowDown") {
+                      e.preventDefault();
+                      setAutoOpen(true);
+                      ensureCalendar();
+                    }
+                  }
+            }
           />
-        }
-        dateFormat={dateFormat}
-        placeholderText={placeholder}
-        showMonthDropdown={showMonthDropdown}
-        showYearDropdown={showYearDropdown}
-        useShortMonthInDropdown={useShortMonthInDropdown}
-        dropdownMode={dropdownMode}
-        minDate={parsedMinDate || undefined}
-        maxDate={parsedMaxDate || undefined}
-        disabled={disabled}
-        isClearable={false}
-        calendarClassName="modern-datepicker-calendar"
-        wrapperClassName="modern-datepicker-wrapper"
-        popperClassName="modern-datepicker-popper"
-        portalId="datepicker-portal"
-        popperProps={{ strategy: "fixed" }}
-        transitionTime={150}
-        {...rest}
-      />
+        </div>
+      )}
 
       {/* Clear (X) button — only when a date is selected */}
       {isClearable && !disabled && selected && (

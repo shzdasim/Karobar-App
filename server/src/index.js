@@ -337,6 +337,13 @@ const server = app.listen(PORT, '0.0.0.0', () => {
   require('./services/lanTransport').syncLanTransport(app).catch((e) => {
     console.error('[lan-transport] failed to start:', e.message);
   });
+  // Perf Batch 5 (Lane 3): warm the FTS5 product-search index off
+  // the request path (first eligible search would otherwise pay the
+  // one-time build), and schedule periodic PRAGMA optimize. Both
+  // are best-effort and degrade to today's behaviour on failure.
+  const { pool } = require('./db');
+  require('./services/productSearchFts').ensureProductFts(pool).catch(() => {});
+  require('./services/dbMaintenance').startDbMaintenance(pool);
 });
 
 require('./services/fieldForceWs').attachFieldForceWs(server);
@@ -368,6 +375,12 @@ function gracefulShutdown(signal) {
   console.log(`[server] ${signal} received — shutting down`);
   require('./services/liveBilling').stopLiveBillingPublisher();
   require('./services/backupService').stopBackupScheduler();
+  // Perf Batch 5: stop the report worker + maintenance timers, and
+  // run PRAGMA optimize once on the way out (SQLite recommendation;
+  // bounded by analysis_limit, best-effort).
+  require('./services/reportWorker').shutdownReportWorker().catch(() => {});
+  require('./services/dbMaintenance').stopDbMaintenance();
+  require('./services/dbMaintenance').runOptimize(require('./db').pool, 'shutdown').catch(() => {});
   require('./services/discovery').stopDiscovery().catch(() => {});
   require('./services/serverIdentity').stopTlsListener().catch(() => {});
   whatsappAgent.shutdownAgent().catch(() => {}).finally(() => {

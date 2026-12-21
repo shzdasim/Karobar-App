@@ -444,7 +444,9 @@ async function inspectSqlite(filePath) {
     throw new Error('File is not a valid SQLite database (bad header).');
   }
   const rows = await sqliteQuery(filePath,
-    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name");
+    // products_fts% is the internal FTS5 search index (Perf Batch 5),
+    // rebuilt on the target — never imported as data.
+    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'products_fts%' ORDER BY name");
   const tables = [];
   for (const r of rows) {
     const name = r.name;
