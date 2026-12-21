@@ -288,6 +288,7 @@ async function syncAdvanceTaxEntry(conn, {
   direction, partyType, partyId, partyName, partyTaxNumber,
   invoiceType, invoiceId, invoiceNumber, date, rate, baseAmount,
   amount, mode = null, atlStatus = null, cprNo = null, userId = null,
+  section = SECTION,
 }) {
   const [rows] = await conn.query(
     'SELECT * FROM advance_tax_entries WHERE invoice_type = ? AND invoice_id = ? LIMIT 1',
@@ -307,11 +308,11 @@ async function syncAdvanceTaxEntry(conn, {
     await conn.query(
       `UPDATE advance_tax_entries SET direction = ?, party_type = ?, party_id = ?,
          party_name = ?, party_tax_number = ?, invoice_number = ?, entry_date = ?,
-         atl_status = ?, rate = ?, base_amount = ?, amount = ?, mode = ?,
+         section = ?, atl_status = ?, rate = ?, base_amount = ?, amount = ?, mode = ?,
          cpr_no = COALESCE(?, cpr_no), status = ?
        WHERE id = ?`,
       [direction, partyType, partyId, partyName, partyTaxNumber, invoiceNumber,
-        String(date).slice(0, 10), atlStatus, rate, r2(baseAmount), amt, mode,
+        String(date).slice(0, 10), section || SECTION, atlStatus, rate, r2(baseAmount), amt, mode,
         cprNo, status, existing.id]);
     return existing.id;
   }
@@ -323,7 +324,7 @@ async function syncAdvanceTaxEntry(conn, {
         created_by, terminal_id)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
     [direction, partyType, partyId, partyName, partyTaxNumber,
-      invoiceType, invoiceId, invoiceNumber, String(date).slice(0, 10), SECTION,
+      invoiceType, invoiceId, invoiceNumber, String(date).slice(0, 10), section || SECTION,
       atlStatus, rate, r2(baseAmount), amt, mode, cprNo, userId, currentTerminalId()]);
   return ins.insertId;
 }

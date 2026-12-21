@@ -27,6 +27,7 @@ const { currentTerminalId } = require('../services/actorContext');
 const { vfail, calculateAndValidatePurchase } = require('../services/invoiceCalc');
 const { withdraw, resolvePurchasePaymentAccount, piMethodLabel, SETTLED_NONCASH_METHODS, METHOD_TYPE_MAP } = require('../routes/accounts');
 const advanceTax = require('../services/advanceTax');
+const purchaseTax = require('../services/purchaseTax');
 const { applyPurchaseChanges, syncProductSupplierLinks, fulfillUserDemands, bulkInsert, toNum } = require('../services/stock');
 
 const router = express.Router();
@@ -691,6 +692,7 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
       return validationError(res, { account_id: ['The selected account id is invalid.'] });
     }
     await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
+    await purchaseTax.ensurePurchaseTaxSchema().catch(() => {});
     const result = await withTx(async (conn) => {
       const [rows] = await conn.query('SELECT * FROM purchase_orders WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
       if (!rows.length) return null;
@@ -812,13 +814,22 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
           expiry: expiry || null,
           storage_location_id: raw.storage_location_id ?? null,
           rack: raw.rack ?? null,
+          // Per-item tax snapshot inputs (validated/computed in calc).
+          ...Object.fromEntries(purchaseTax.ITEM_TAX_FIELDS
+            .filter((f) => raw[f] !== undefined).map((f) => [f, raw[f]])),
         });
       }
       if (Object.keys(errors).length) vfail(errors);
       if (!invoiceItems.length) vfail({ items: ['At least one item with a quantity to receive is required.'] });
 
       // Server-authoritative purchase totals (same calc as purchase invoices).
-      const calc = await calculateAndValidatePurchase({ items: invoiceItems }, req.user);
+      const calc = await calculateAndValidatePurchase({
+        items: invoiceItems,
+        discount_amount: body.discount_amount,
+        discount_percentage: body.discount_percentage,
+        tax_amount: body.tax_amount,
+        tax_percentage: body.tax_percentage,
+      }, req.user);
       const postedDate = body.posted_date ? String(body.posted_date).slice(0, 10) : todayStr();
       const [[last]] = await conn.query("SELECT posted_number FROM purchase_invoices WHERE posted_number LIKE 'PRINV-%' ORDER BY id DESC LIMIT 1 FOR UPDATE");
       let nextNum = 1;
@@ -862,20 +873,40 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
       const advBase = r2(Math.max(0,
         calc.items.reduce((s, it) => s + Number(it.sub_total || 0), 0)
         - Number(calc.discount_amount || 0)));
-      const adv = advanceTax.computePurchaseAdvanceTax({
-        settings: advSettings, supplier: advSupplier, baseAmount: advBase,
-        clientAmount: body.advance_tax_amount, clientRate: body.advance_tax_rate,
-      });
+      // Per-item Advance sum is already inside calc.total_amount and
+      // becomes advance_tax_amount (never added twice); otherwise the
+      // legacy invoice-level computation applies on top.
+      const perItemAdv = r2(calc.adv_tax_amount || 0);
+      const advSection = body.advance_tax_section !== undefined
+        && String(body.advance_tax_section || '').trim() !== ''
+        ? String(body.advance_tax_section).trim().slice(0, 16)
+        : advanceTax.SECTION;
+      const adv = perItemAdv > 0
+        ? {
+          rate: calc.adv_tax_base_amount > 0
+            ? r2((perItemAdv / calc.adv_tax_base_amount) * 100) : 0,
+          amount: perItemAdv,
+          base_amount: r2(calc.adv_tax_base_amount || 0),
+          atl_status: advSettings.advance_tax_shop_atl ? 'atl' : 'non_atl',
+          section: advSection,
+        }
+        : advanceTax.computePurchaseAdvanceTax({
+          settings: advSettings, supplier: advSupplier, baseAmount: advBase,
+          clientAmount: body.advance_tax_amount, clientRate: body.advance_tax_rate,
+        });
+      if (adv && adv.amount > 0 && !adv.section) adv.section = advSection;
       const advAmount = adv ? adv.amount : 0;
-      const totalAmount = r2(calc.total_amount + advAmount);
+      const totalAmount = perItemAdv > 0
+        ? r2(calc.total_amount) : r2(calc.total_amount + advAmount);
       const advCprNo = body.advance_tax_cpr_no !== undefined
         ? (String(body.advance_tax_cpr_no || '').trim().slice(0, 100) || null) : null;
       const [ins] = await conn.query(
         `INSERT INTO purchase_invoices (supplier_id, user_id, terminal_id, invoice_type, payment_method, posted_number, posted_date, due_date,
            remarks, invoice_number, invoice_amount, tax_percentage, tax_amount, discount_percentage, discount_amount,
            total_amount, total_paid, purchase_order_id, receipt_key, account_id,
-           advance_tax_rate, advance_tax_amount, advance_tax_section, advance_tax_cpr_no)
-         VALUES (?, ?, ?, 'debit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           advance_tax_rate, advance_tax_amount, advance_tax_section, advance_tax_cpr_no,
+           gst_amount, gst_claimable_amount, further_amount, fed_amount, wht_amount)
+         VALUES (?, ?, ?, 'debit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [order.supplier_id, req.user?.id ?? null, currentTerminalId(), paymentMethod, nextCode, postedDate, postedDate,
          order.notes ?? null, body.invoice_number ?? nextCode,
          calc.invoice_amount, calc.tax_percentage ?? 0, calc.tax_amount ?? 0,
@@ -883,13 +914,17 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
          totalAmount, order.id, receiptKey,
          receiveAccount ? receiveAccount.id : null,
          adv && adv.amount > 0 ? adv.rate : null, advAmount,
-         adv && adv.amount > 0 ? adv.section : null, advCprNo]);
+         adv && adv.amount > 0 ? adv.section : null, advCprNo,
+         calc.gst_amount || 0, calc.gst_claimable_amount || 0, calc.further_amount || 0,
+         calc.fed_amount || 0, calc.wht_amount || 0]);
       const invoiceId = ins.insertId;
       const itemFields = ['purchase_invoice_id', 'product_id', 'batch', 'expiry', 'pack_quantity',
         'pack_size', 'unit_quantity', 'pack_purchase_price', 'unit_purchase_price', 'pack_sale_price',
         'unit_sale_price', 'pack_bonus', 'unit_bonus', 'item_discount_percentage', 'margin', 'sub_total',
         'avg_price', 'quantity', 'whole_sale_pack_price', 'whole_sale_unit_price', 'whole_sale_margin',
-        'purchase_order_item_id'];
+        'purchase_order_item_id',
+        'gst_rate', 'gst_amount', 'gst_claimable', 'further_rate', 'further_amount',
+        'adv_tax_rate', 'adv_tax_amount', 'fed_rate', 'fed_amount', 'wht_rate', 'wht_amount'];
       const itemRows = calc.items.map((it) => ({
         purchase_invoice_id: invoiceId,
         product_id: it.product_id,
@@ -913,6 +948,17 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
         whole_sale_unit_price: it.whole_sale_unit_price !== undefined && it.whole_sale_unit_price !== null ? Number(it.whole_sale_unit_price) : null,
         whole_sale_margin: null,
         purchase_order_item_id: it.purchase_order_item_id ? Number(it.purchase_order_item_id) : null,
+        gst_rate: Number(it.gst_rate || 0),
+        gst_amount: Number(it.gst_amount || 0),
+        gst_claimable: Number(it.gst_claimable || 0),
+        further_rate: Number(it.further_rate || 0),
+        further_amount: Number(it.further_amount || 0),
+        adv_tax_rate: Number(it.adv_tax_rate || 0),
+        adv_tax_amount: Number(it.adv_tax_amount || 0),
+        fed_rate: Number(it.fed_rate || 0),
+        fed_amount: Number(it.fed_amount || 0),
+        wht_rate: Number(it.wht_rate || 0),
+        wht_amount: Number(it.wht_amount || 0),
       }));
       await bulkInsert(conn, 'purchase_invoice_items', itemRows, itemFields);
       // Batched stock-in, grouped by stock key (same shape as purchaseInvoices).
@@ -977,7 +1023,7 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
           invoiceType: 'purchase_invoice', invoiceId, invoiceNumber: nextCode,
           date: postedDate, rate: adv.rate, baseAmount: adv.base_amount,
           amount: adv.amount, mode: 'paid', atlStatus: adv.atl_status,
-          cprNo: advCprNo, userId: req.user?.id,
+          cprNo: advCprNo, userId: req.user?.id, section: adv.section,
         });
       }
       const updated = await loadOrderWithItems(conn, id);

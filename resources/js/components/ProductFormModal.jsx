@@ -56,6 +56,12 @@ const ProductFormModal = forwardRef(({ open, onClose, onProductCreated }, ref) =
     max_discount: "",
     rack: "",
     narcotic: "no",
+    tax_gst_rate: "",
+    tax_further_rate: "",
+    tax_adv_rate: "",
+    tax_fed_rate: "",
+    tax_wht_rate: "",
+    tax_gst_claimable: 0,
   });
 
   const [categories, setCategories] = useState([]);
@@ -375,6 +381,10 @@ const handleEnterNav = (e, nextField) => {
         finalFormulation = existing ? existing.value : pending;
       }
       const payloadForm = { ...form, formulation: finalFormulation };
+      payloadForm.tax_gst_claimable = payloadForm.tax_gst_claimable ? 1 : 0;
+      for (const taxField of ["tax_gst_rate", "tax_further_rate", "tax_adv_rate", "tax_fed_rate", "tax_wht_rate"]) {
+        payloadForm[taxField] = payloadForm[taxField] === "" || payloadForm[taxField] == null ? 0 : Number(payloadForm[taxField]) || 0;
+      }
 
       const formData = new FormData();
       Object.keys(payloadForm).forEach((key) => {
@@ -428,6 +438,12 @@ const handleEnterNav = (e, nextField) => {
         max_discount: "",
         rack: "",
         narcotic: "no",
+        tax_gst_rate: "",
+        tax_further_rate: "",
+        tax_adv_rate: "",
+        tax_fed_rate: "",
+        tax_wht_rate: "",
+        tax_gst_claimable: 0,
       }));
       
       // Fetch new code
@@ -909,6 +925,50 @@ onKeyDown={(e) => {
                 className="w-full h-16 px-2 py-1 text-xs border rounded-sm dark:bg-slate-700 dark:text-slate-200 resize-none"
                 placeholder="Optional notes..."
               />
+            </div>
+
+{/* Purchase tax profile — auto-fills the purchase invoice tax zone */}
+            <div className="rounded-lg border border-amber-300/70 dark:border-amber-700/50 bg-amber-50/60 dark:bg-amber-900/10 p-2.5">
+              <p className="text-xs font-bold text-amber-900 dark:text-amber-200 mb-1.5">
+                Purchase Taxes (this product) <span className="font-normal text-gray-500 dark:text-slate-400">— usual tax % on supplier bill, 0 = none</span>
+              </p>
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                {[
+                  { name: "tax_gst_rate", label: "GST %" },
+                  { name: "tax_further_rate", label: "Further %" },
+                  { name: "tax_adv_rate", label: "Advance %" },
+                  { name: "tax_fed_rate", label: "FED %" },
+                  { name: "tax_wht_rate", label: "WHT %" },
+                ].map((cfg) => (
+                  <div key={cfg.name}>
+                    <label htmlFor={`modal-product-${cfg.name}`} className="block text-[11px] font-medium mb-0.5 dark:text-slate-300">{cfg.label}</label>
+                    <input
+                      id={`modal-product-${cfg.name}`}
+                      type="number"
+                      step="any"
+                      min="0"
+                      name={cfg.name}
+                      value={form[cfg.name] ?? ""}
+                      onChange={handleChange}
+                      placeholder="0"
+                      className="w-full h-8 px-2 text-xs border rounded-sm dark:bg-slate-700 dark:text-slate-200 tabular-nums"
+                    />
+                  </div>
+                ))}
+                <div>
+                  <span className="block text-[11px] font-medium mb-0.5 dark:text-slate-300">GST Claimable?</span>
+                  <label className="flex h-8 items-center gap-1.5 text-xs dark:text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      name="tax_gst_claimable"
+                      checked={form.tax_gst_claimable === true || form.tax_gst_claimable === 1 || form.tax_gst_claimable === "1"}
+                      onChange={(e) => setForm(prev => ({ ...prev, tax_gst_claimable: e.target.checked ? 1 : 0 }))}
+                      className="h-4 w-4 accent-emerald-600"
+                    />
+                    Yes
+                  </label>
+                </div>
+              </div>
             </div>
 
 {/* Narcotic checkbox — pharmacy only */}

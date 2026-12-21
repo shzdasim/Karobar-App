@@ -10,6 +10,7 @@ import Select from "react-select";
 import { TrashIcon, PlusIcon, CubeIcon, HashtagIcon, CheckIcon, QrCodeIcon, ArrowsRightLeftIcon } from "@heroicons/react/24/outline";
 import toast from "react-hot-toast";
 import ProductSearchInput from "../../components/ProductSearchInput.jsx";
+import TaxedItemChip from "../../components/TaxedItemChip.jsx";
 import BatchSearchInput from "../../components/BatchSearchInput.jsx";
 import CustomerSearch from "../../components/CustomerSearch.jsx";
 import DoctorSearch from "../../components/DoctorSearch.jsx";
@@ -215,6 +216,7 @@ export const RetailInvoiceRow = memo(function RetailInvoiceRow({
                           </button>
                         )}
                       </div>
+                      <TaxedItemChip product={productValue?.tax_gst_rate !== undefined || productValue?.tax_further_rate !== undefined || productValue?.tax_fed_rate !== undefined ? productValue : it.product} />
                     </td>
 
                     <td data-label="Pack Size" className="text-center">

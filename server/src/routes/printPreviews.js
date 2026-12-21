@@ -618,6 +618,12 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
         `-${money(doc.billDiscount)}`, 'Bill discount']] : []),
     ...(showTax && nz(doc.tax)
       ? [[`Tax${pctSuffix(doc.taxPct)}`, money(doc.tax), 'Tax']] : []),
+    // Per-item purchase taxes: supplier-bill components, always shown
+    // when present so the printed total adds up.
+    ...(nz(doc.gstAmount) ? [['GST', money(doc.gstAmount), 'GST']] : []),
+    ...(nz(doc.furtherAmount) ? [['Further tax', money(doc.furtherAmount), 'Further tax']] : []),
+    ...(nz(doc.fedAmount) ? [['FED', money(doc.fedAmount), 'FED']] : []),
+    ...(nz(doc.whtAmount) ? [['WHT withheld', `-${money(doc.whtAmount)}`, 'WHT withheld']] : []),
     // Advance tax u/s 236H: not GST, so the template Tax toggle never
     // hides it — the customer/supplier must see the amount collected
     // for FBR. Absorbed mode is labelled so the total still adds up.
@@ -635,7 +641,7 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
   if (opts && (!showDiscount || !showTax)) {
     totalsRows = totalsRows.filter(([, , label]) => {
       if (!showDiscount && /discount/i.test(label)) return false;
-      if (!showTax && /\btax\b/i.test(label) && !/236H/i.test(label)) return false;
+      if (!showTax && /\btax\b/i.test(label) && !/236H|GST|Further|FED|WHT/i.test(label)) return false;
       return true;
     });
   }

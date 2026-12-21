@@ -1,0 +1,161 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { recalcItem, recalcFooter } from '../../resources/js/Formula/PurchaseInvoice.js';
+import {
+  taxProfileFromProduct, taxProfileDiff, isCustomTaxRow, taxedChipLabel, blankItemTax,
+} from '../../resources/js/utils/purchaseTax.js';
+
+const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
+
+// The five mock rows (design-4.png): goods, taxes and TOTAL must match.
+const mockRows = [
+  { pack_size: 100, pack_quantity: 20, unit_quantity: 2000, pack_purchase_price: 850, unit_purchase_price: 8.5, item_discount_percentage: 5, pack_bonus: 1, unit_bonus: 100, pack_sale_price: 1000, unit_sale_price: 10, whole_sale_pack_price: 920, whole_sale_unit_price: 9.2, gst_rate: 1, further_rate: 4, adv_tax_rate: 0.5, fed_rate: 0, wht_rate: 0 },
+  { pack_size: 12, pack_quantity: 10, unit_quantity: 120, pack_purchase_price: 540, unit_purchase_price: 45, item_discount_percentage: 8, pack_bonus: 0, unit_bonus: 0, pack_sale_price: 650, unit_sale_price: 54.17, whole_sale_pack_price: 600, whole_sale_unit_price: 50, gst_rate: 1, further_rate: 4, adv_tax_rate: 0.5, fed_rate: 0, wht_rate: 0 },
+  { pack_size: 12, pack_quantity: 5, unit_quantity: 60, pack_purchase_price: 2400, unit_purchase_price: 200, item_discount_percentage: 10, pack_bonus: 0, unit_bonus: 0, pack_sale_price: 3000, unit_sale_price: 250, whole_sale_pack_price: 2750, whole_sale_unit_price: 229.17, gst_rate: 18, further_rate: 0, adv_tax_rate: 0.5, fed_rate: 0, wht_rate: 0 },
+  { pack_size: 12, pack_quantity: 15, unit_quantity: 180, pack_purchase_price: 1080, unit_purchase_price: 90, item_discount_percentage: 3, pack_bonus: 1, unit_bonus: 12, pack_sale_price: 1600, unit_sale_price: 133.33, whole_sale_pack_price: 1450, whole_sale_unit_price: 120.83, gst_rate: 18, further_rate: 0, adv_tax_rate: 0.5, fed_rate: 20, wht_rate: 0 },
+  { pack_size: 1, pack_quantity: 4, unit_quantity: 4, pack_purchase_price: 8500, unit_purchase_price: 8500, item_discount_percentage: 0, pack_bonus: 0, unit_bonus: 0, pack_sale_price: 9500, unit_sale_price: 9500, whole_sale_pack_price: 9200, whole_sale_unit_price: 9200, gst_rate: 0, further_rate: 0, adv_tax_rate: 0, fed_rate: 0, wht_rate: 0 },
+];
+
+test('mock rows: goods/tax split and TOTAL match design 4', () => {
+  const items = mockRows.map((row) => recalcItem({ ...blankItemTax(), ...row }));
+  assert.equal(items[0].goods_net, 16150);
+  assert.equal(items[0].gst_amount, 161.5);
+  assert.equal(items[0].further_amount, 646);
+  assert.equal(items[0].adv_tax_amount, 80.75);
+  assert.equal(items[0].sub_total, 17038.25);
+  assert.equal(items[0].avg_price, 8.07);
+
+  const footer = recalcFooter({ items, discount_percentage: 0 });
+  assert.equal(footer.goods_total, 81632);
+  assert.equal(footer.gst_total, 4983.7);
+  assert.equal(footer.further_total, 844.72);
+  assert.equal(footer.adv_tax_total, 238.16);
+  assert.equal(footer.advance_tax_amount, 238.16);
+  assert.equal(footer.fed_total, 3142.8);
+  assert.equal(footer.wht_total, 0);
+  assert.equal(footer.total_amount, 90841.38);
+});
+
+test('claimable GST, Adv and WHT stay out of avg cost and margin', () => {
+  const base = {
+    pack_size: 10, pack_quantity: 10, unit_quantity: 100,
+    pack_purchase_price: 1000, unit_purchase_price: 100,
+    pack_sale_price: 2000, unit_sale_price: 200,
+    whole_sale_pack_price: 1800, whole_sale_unit_price: 180,
+    gst_rate: 18, further_rate: 4, adv_tax_rate: 0.5, fed_rate: 10, wht_rate: 2,
+  };
+  const notClaimable = recalcItem({ ...base, gst_claimable: 0 });
+  // landed = 10000 + 1800 + 400 + 1000 = 13200 over 100 units
+  assert.equal(notClaimable.avg_price, 132);
+  assert.equal(notClaimable.margin, 34);
+  // payable = 10000 + 1800 + 400 + 50 + 1000 - 200
+  assert.equal(notClaimable.sub_total, 13050);
+  assert.equal(notClaimable.wht_amount, 200);
+
+  const claimable = recalcItem({ ...base, gst_claimable: 1 });
+  // claimable GST leaves cost: landed = 10000 + 400 + 1000
+  assert.equal(claimable.avg_price, 114);
+  assert.equal(claimable.margin, 43);
+  assert.equal(claimable.sub_total, 13050); // payable unchanged
+});
+
+test('legacy invoice tax still totals when no per-item tax, never double-counts', () => {
+  const plain = recalcItem({
+    pack_size: 1, pack_quantity: 1, unit_quantity: 1,
+    pack_purchase_price: 1000, unit_purchase_price: 1000,
+    pack_sale_price: 1200, unit_sale_price: 1200, ...blankItemTax(),
+  });
+  const legacy = recalcFooter({ items: [plain], tax_percentage: 10, advance_tax_amount: 25 });
+  assert.equal(legacy.tax_amount, 100);
+  assert.equal(legacy.total_amount, 1125);
+
+  const taxed = recalcItem({ ...plain, gst_rate: 18 });
+  const footer = recalcFooter({ items: [taxed], tax_percentage: 10, tax_amount: 100 });
+  assert.equal(footer.tax_amount, 0);
+  assert.equal(footer.gst_total, 180);
+  assert.equal(footer.total_amount, 1180);
+});
+
+test('bill discount comes off goods before TOTAL; row Adv sum wins over invoice 236H', () => {
+  const item = recalcItem({
+    pack_size: 1, pack_quantity: 1, unit_quantity: 1,
+    pack_purchase_price: 10000, unit_purchase_price: 10000,
+    pack_sale_price: 12000, unit_sale_price: 12000,
+    ...blankItemTax(), gst_rate: 10, adv_tax_rate: 1, wht_rate: 1,
+  });
+  const footer = recalcFooter({ items: [item], discount_percentage: 10, advance_tax_amount: 999 });
+  assert.equal(footer.discount_amount, 1000);
+  assert.equal(footer.advance_tax_amount, 90); // row sum on discounted base, not 999
+  // Tax base = 10000 - 1000 bill discount = 9000 (server contract):
+  // GST 900 + Adv 90 - WHT 90 on top of 9000 goods-after-discount.
+  assert.equal(footer.gst_total, 900);
+  assert.equal(footer.items[0].tax_base, 9000);
+  assert.equal(footer.items[0].sub_total, 9900);
+  assert.equal(footer.total_amount, 9900);
+});
+
+test('product profile auto-fill, Custom diff and sale chip', () => {
+  const product = {
+    id: 7, name: 'Sunsilk',
+    tax_gst_rate: 18, tax_further_rate: 0, tax_adv_rate: 0.5,
+    tax_fed_rate: 0, tax_wht_rate: 0, tax_gst_claimable: 1,
+  };
+  const profile = taxProfileFromProduct(product);
+  assert.deepEqual(profile, {
+    gst_rate: 18, further_rate: 0, adv_tax_rate: 0.5,
+    fed_rate: 0, wht_rate: 0, gst_claimable: 1,
+  });
+  assert.deepEqual(taxProfileFromProduct(null), {
+    gst_rate: 0, further_rate: 0, adv_tax_rate: 0,
+    fed_rate: 0, wht_rate: 0, gst_claimable: 0,
+  });
+
+  const row = { product_id: 7, ...profile, _tax_profile: profile };
+  assert.equal(isCustomTaxRow(row, product), false);
+  const edited = { ...row, gst_rate: 5, gst_claimable: 0 };
+  assert.equal(isCustomTaxRow(edited, product), true);
+  assert.deepEqual(
+    taxProfileDiff(edited, product).map((d) => [d.label, d.from, d.to]),
+    [['GST %', 18, 5], ['GST claimable', 'Yes', 'No']],
+  );
+
+  assert.equal(taxedChipLabel(product), 'GST 18%');
+  assert.equal(taxedChipLabel({ tax_gst_rate: 1, tax_further_rate: 4, tax_fed_rate: 20 }), 'GST 1% · Further 4% · FED 20%');
+  assert.equal(taxedChipLabel({ tax_gst_rate: 0, tax_adv_rate: 0.5, tax_wht_rate: 2 }), '');
+  assert.equal(taxedChipLabel(null), '');
+});
+
+test('purchase form wires Design 4: Add Row/Insert, tax zone, footer split, remember', () => {
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  assert.match(form, /＋ Add Row/);
+  assert.match(form, /addRowAndFocusProduct/);
+  assert.match(form, /e\.key === "Insert"/);
+  assert.match(form, /e\.key === "F6"/);
+  assert.match(form, /\["1", "2", "3", "4", "5"\]/);
+  assert.match(form, /MAIN_FIELDS = \[/);
+  assert.match(form, /Tax % — this product/);
+  assert.match(form, /purchase-tax-custom-row/);
+  assert.match(form, /karobar_purchase_tax_columns/);
+  assert.match(form, /remember_tax_profile: rememberChoiceRef\.current === true/);
+  assert.match(form, /Save \+ remember/);
+  assert.match(form, /Save only/);
+  assert.match(form, /Goods <b/);
+  assert.match(form, /− WHT <b/);
+  assert.doesNotMatch(form, /invoice-cell-add/);
+  assert.doesNotMatch(form, /name="tax_percentage"/);
+});
+
+test('product form profile fields and sale chip are present', () => {
+  const productForm = read('resources/js/pages/Products/ProductForm.jsx');
+  for (const field of ['tax_gst_rate', 'tax_further_rate', 'tax_adv_rate', 'tax_fed_rate', 'tax_wht_rate', 'tax_gst_claimable']) {
+    assert.match(productForm, new RegExp(field));
+  }
+  assert.match(productForm, /Purchase Taxes \(this product\)/);
+  const modal = read('resources/js/components/ProductFormModal.jsx');
+  assert.match(modal, /tax_gst_rate/);
+  const retail = read('resources/js/pages/SaleInvoice/SaleInvoiceRetailForm.jsx');
+  const wholesale = read('resources/js/pages/SaleInvoice/SaleInvoiceWholesaleForm.jsx');
+  assert.match(retail, /TaxedItemChip/);
+  assert.match(wholesale, /TaxedItemChip/);
+});

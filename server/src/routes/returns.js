@@ -792,8 +792,12 @@ async function computeReturnAdvanceTax(conn, kind, data, calc, excludeReturnId =
     originalBase = r2(Math.max(0, Number(invoice.gross_amount || 0)
       - Number(invoice.item_discount || 0) - Number(invoice.discount_amount || 0)));
   } else {
+    // Goods base only: strip legacy tax, advance tax and the per-item
+    // taxes (GST/Further/FED added, WHT withheld) from the payable.
     originalBase = r2(Math.max(0, Number(invoice.total_amount || 0)
-      - Number(invoice.tax_amount || 0) - Number(invoice.advance_tax_amount || 0)));
+      - Number(invoice.tax_amount || 0) - Number(invoice.advance_tax_amount || 0)
+      - Number(invoice.gst_amount || 0) - Number(invoice.further_amount || 0)
+      - Number(invoice.fed_amount || 0) + Number(invoice.wht_amount || 0)));
   }
   const retTable = kind === 'sale' ? 'sale_returns' : 'purchase_returns';
   const fk = kind === 'sale' ? 'sale_invoice_id' : 'purchase_invoice_id';
@@ -844,6 +848,7 @@ async function syncReturnAdvanceTaxEntry(conn, kind, ret, adv, userId) {
     baseAmount: ret._advance_base_amount || 0,
     amount: -adv.amount, mode: adv.mode, atlStatus,
     cprNo: invoice.advance_tax_cpr_no || null, userId,
+    section: invoice.advance_tax_section || undefined,
   });
 }
 
