@@ -1071,17 +1071,40 @@ router.get('/', requirePerm('purchase-order.view'), async (req, res, next) => {
     if (deliveryDate !== '' && !isCalendarDate(deliveryDate)) {
       return validationError(res, { delivery_date: ['The delivery date is not a valid date.'] });
     }
-    const receivedFor = (poAlias, poiAlias) => `(SELECT COALESCE(SUM(pii.unit_quantity), 0)
-       FROM purchase_invoice_items pii
-       JOIN purchase_invoices pi ON pi.id = pii.purchase_invoice_id
-       WHERE pi.purchase_order_id = ${poAlias}.id AND (pi.status IS NULL OR pi.status != 'reversed')
-         AND (pii.purchase_order_item_id = ${poiAlias}.id
-              OR (pii.purchase_order_item_id IS NULL AND pii.product_id = ${poiAlias}.product_id)))`;
-    const remainingFor = (poAlias, poiAlias) =>
-      `(CASE WHEN ${poiAlias}.ordered_quantity > ${receivedFor(poAlias, poiAlias)} THEN ${poiAlias}.ordered_quantity - ${receivedFor(poAlias, poiAlias)} ELSE 0 END)`;
+    // Received quantity per order item, computed ONCE per query.
+    // The old form inlined a correlated SUM subquery twice inside the
+    // remaining-quantity expression, and the summary below repeated
+    // that expression ~16 times: 32 subquery executions per order
+    // item, each scanning purchase_invoice_items by product. On real
+    // shop data the list took 2-3 minutes and, SQLite being
+    // synchronous, blocked every other page (User Demands included)
+    // behind it (Malik, 2026-12-21). This CTE only touches invoice
+    // items on invoices linked to a purchase order, via indexes, and
+    // every consumer below joins it. Semantics unchanged: linked
+    // items match by purchase_order_item_id, unlinked items match by
+    // product within the same order, reversed invoices excluded.
+    const receivedCte = `WITH po_item_received AS (
+       SELECT poi_id, COALESCE(SUM(qty), 0) AS received_qty FROM (
+         SELECT pii.purchase_order_item_id AS poi_id, pii.unit_quantity AS qty
+         FROM purchase_invoice_items pii
+         JOIN purchase_invoices pi ON pi.id = pii.purchase_invoice_id
+         JOIN purchase_order_items poi ON poi.id = pii.purchase_order_item_id
+         WHERE pi.purchase_order_id = poi.purchase_order_id
+           AND (pi.status IS NULL OR pi.status <> 'reversed')
+         UNION ALL
+         SELECT poi.id AS poi_id, pii.unit_quantity AS qty
+         FROM purchase_invoice_items pii
+         JOIN purchase_invoices pi ON pi.id = pii.purchase_invoice_id
+         JOIN purchase_order_items poi
+           ON poi.purchase_order_id = pi.purchase_order_id AND poi.product_id = pii.product_id
+         WHERE pii.purchase_order_item_id IS NULL
+           AND (pi.status IS NULL OR pi.status <> 'reversed')
+       ) received_rows GROUP BY poi_id
+     )`;
     const stillToReceiveFor = (poAlias, poiAlias) => `EXISTS (SELECT 1 FROM purchase_order_items ${poiAlias}
+       LEFT JOIN po_item_received rec_${poiAlias} ON rec_${poiAlias}.poi_id = ${poiAlias}.id
        WHERE ${poiAlias}.purchase_order_id = ${poAlias}.id
-         AND ${remainingFor(poAlias, poiAlias)} > 0)`;
+         AND ${poiAlias}.ordered_quantity > COALESCE(rec_${poiAlias}.received_qty, 0))`;
     const stillToReceive = stillToReceiveFor('purchase_orders', 'poi_filter');
     const today = todayStr();
     if (deliveryDate !== '') {
@@ -1136,9 +1159,9 @@ router.get('/', requirePerm('purchase-order.view'), async (req, res, next) => {
       default: orderBy = 'purchase_orders.id DESC';
     }
     const [[countRow]] = await pool.query(
-      `SELECT COUNT(*) AS n FROM purchase_orders WHERE ${where.join(' AND ')}`, params);
+      `${receivedCte} SELECT COUNT(*) AS n FROM purchase_orders WHERE ${where.join(' AND ')}`, params);
     const [rows] = await pool.query(
-      `SELECT purchase_orders.*,
+      `${receivedCte} SELECT purchase_orders.*,
               ${totalAmountSub} AS total_amount,
               (SELECT COUNT(*) FROM purchase_order_items WHERE purchase_order_items.purchase_order_id = purchase_orders.id) AS items_count,
               (SELECT COALESCE(SUM(ordered_quantity), 0) FROM purchase_order_items WHERE purchase_order_items.purchase_order_id = purchase_orders.id) AS items_sum_ordered_quantity,
@@ -1179,11 +1202,11 @@ router.get('/', requirePerm('purchase-order.view'), async (req, res, next) => {
       summaryWhere.push(`EXISTS (SELECT 1 FROM suppliers s WHERE s.id = po.supplier_id AND s.name LIKE ?)`);
       summaryParams.push(`%${supplier}%`);
     }
-    const remainingExpr = remainingFor('po', 'poi');
+    const remainingExpr = `(CASE WHEN poi.ordered_quantity > COALESCE(rec.received_qty, 0) THEN poi.ordered_quantity - COALESCE(rec.received_qty, 0) ELSE 0 END)`;
     const valueExpr = `${remainingExpr} * poi.unit_purchase_price * (1 - COALESCE(poi.item_discount_percentage, 0) / 100.0)`;
     const packsExpr = `${remainingExpr} * 1.0 / CASE WHEN poi.pack_size > 0 THEN poi.pack_size ELSE 1 END`;
     const [[sumRow]] = await pool.query(
-      `SELECT
+      `${receivedCte} SELECT
          COUNT(DISTINCT CASE WHEN ${remainingExpr} > 0 THEN po.id END) AS active_orders,
          COUNT(DISTINCT CASE WHEN ${remainingExpr} > 0 AND po.expected_received_date IS NOT NULL AND po.expected_received_date < ? THEN po.id END) AS overdue_orders,
          COUNT(DISTINCT CASE WHEN ${remainingExpr} > 0 AND po.expected_received_date = ? THEN po.id END) AS due_today_orders,
@@ -1201,10 +1224,11 @@ router.get('/', requirePerm('purchase-order.view'), async (req, res, next) => {
          COALESCE(SUM(CASE WHEN po.expected_received_date = ? THEN ${packsExpr} ELSE 0 END), 0) AS selected_date_packs
        FROM purchase_orders po
        LEFT JOIN purchase_order_items poi ON poi.purchase_order_id = po.id
+       LEFT JOIN po_item_received rec ON rec.poi_id = poi.id
        WHERE ${summaryWhere.join(' AND ')}`,
       [today, today, today, today, today, today, today, today, today, deliveryDate || today, deliveryDate || today, deliveryDate || today, ...summaryParams]);
     const [[histRow]] = await pool.query(
-      `SELECT COUNT(*) AS n FROM purchase_orders po
+      `${receivedCte} SELECT COUNT(*) AS n FROM purchase_orders po
        WHERE NOT (po.status = 'ordered' AND ${stillToReceiveFor('po', 'poi_hist')})
        ${supplier !== '' ? 'AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = po.supplier_id AND s.name LIKE ?)' : ''}`,
       supplier !== '' ? [`%${supplier}%`] : []);
