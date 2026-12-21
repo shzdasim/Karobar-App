@@ -45,7 +45,7 @@ const ABSENT_ZERO = [/Gross/, /Item discount/, /Bill discount/, />Tax/, /Charges
   />Received</, /Points earned/, /Points redeemed/, /Points balance/,
   /Patient co-pay/, /Insurer share/, /Previous balance/, /Customer total due/,
   /FBR Invoice Number/, /You Saved/, /\(0%\)/, /Member No/, /Claim No/];
-const PRESENT_LOADED = ['Gross', 'Item discount', 'Bill discount (5%)', 'Tax (10%)',
+const PRESENT_LOADED = ['Gross', 'Item discount', 'Bill discount', 'Tax (10%)',
   'Charges', 'Received', 'Remaining (this bill)', 'Points earned', 'Points balance',
   'Patient co-pay (20%)', 'Insurer share (Sehat Co)', 'Member No', 'Claim No',
   'FBR Invoice Number'];
@@ -65,6 +65,8 @@ function assertLoaded(html, label) {
   assert.ok(html.includes('Customer total due') || html.includes('Previous balance'),
     `${label} due/previous row`);
   assert.doesNotMatch(html, /Pre-auth No/, `${label} empty pre-auth`);
+  assert.doesNotMatch(html, /Bill discount \(5%\)/, `${label} bottom discount %`);
+  assert.match(html, /Disc(?: %| \d)/, `${label} row Disc % stays`);
 }
 
 const THERMAL = ['classic', 'compact', 'advanced', 'pharmacy-pro',
@@ -140,8 +142,10 @@ const loadedTotals = [['Gross', 'Rs. 200.00'], ['Item discount', '-Rs. 10.00'],
 test('share totals filter (HTML+PDF shared): zero dropped, loaded kept', () => {
   assert.deepEqual(filterZeroTotalsRows(zeroTotals).map(([k]) => k),
     ['Total', 'Remaining (this bill)']);
+  // Legacy totals labels carrying a bottom-discount % are normalized
+  // to amount-only; Tax % is untouched.
   assert.deepEqual(filterZeroTotalsRows(loadedTotals).map(([k]) => k),
-    loadedTotals.map(([k]) => k));
+    loadedTotals.map(([k]) => k.replace('Bill discount (5%)', 'Bill discount')));
   // Share HTML route must run totals through the same filter.
   const misc = fs.readFileSync(new URL('../src/routes/misc.js', import.meta.url), 'utf8');
   assert.match(misc, /filterZeroTotalsRows\(pd\.totals \|\| \[\]\)/);
@@ -166,7 +170,7 @@ for (const design of Object.keys(DESIGN_ACCENTS)) {
       assert.ok(!zt.includes(label), `${design} zero PDF leaks ${label}`);
     }
     assert.ok(zt.includes('Total') && zt.includes('Remaining'), `${design} zero PDF valued rows`);
-    for (const label of ['Gross', 'Item discount', 'Bill discount (5%)', 'Tax (10%)',
+    for (const label of ['Gross', 'Item discount', 'Bill discount', 'Tax (10%)',
       'Charges', 'Received', 'Remaining', 'Customer total due']) {
       assert.ok(lt.includes(label), `${design} loaded PDF missing ${label}`);
     }

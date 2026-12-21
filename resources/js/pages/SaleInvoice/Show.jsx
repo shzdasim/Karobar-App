@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import axios from "axios";
-import { AllocateIcon, DeleteIcon, EditIcon, HistoryIcon, PrintIcon, ShareIcon, VoidIcon } from "@/components/ActionIcons.jsx";
+import { AllocateIcon, DeleteIcon, EditIcon, HistoryIcon, HomeIssueIcon, PrintIcon, ShareIcon, VoidIcon } from "@/components/ActionIcons.jsx";
 import {
   MagnifyingGlassIcon,
   PlusIcon,
@@ -20,6 +20,7 @@ import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import SaleInvoiceSearch from "@/components/SaleInvoiceSearch.jsx";
 import DocumentHistoryModal from "@/components/DocumentHistoryModal.jsx";
 import VoidInvoiceModal from "@/components/VoidInvoiceModal.jsx";
+import ConvertSaleToHomeUseModal from "@/components/ConvertSaleToHomeUseModal.jsx";
 import RecordPaymentModal from "@/components/RecordPaymentModal.jsx";
 import MakeRegularCustomerModal from "@/components/MakeRegularCustomerModal.jsx";
 import InvoiceDraftsModal from "@/components/InvoiceDraftsModal.jsx";
@@ -68,6 +69,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
   // History, Void and Payment modal states
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [voidModalOpen, setVoidModalOpen] = useState(false);
+  const [homeUseModalOpen, setHomeUseModalOpen] = useState(false);
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [regularModalOpen, setRegularModalOpen] = useState(false);
   const [shareModalOpen, setShareModalOpen] = useState(false);
@@ -196,7 +198,9 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
     "px-1 py-0.5 border rounded-sm bg-gray-50 dark:bg-slate-700 text-[10px] leading-none text-gray-700 dark:text-gray-300";
 
   // permissions
-  const { loading: permsLoading, canFor } = usePermissions?.() || {};
+  const { loading: permsLoading, canFor, has } = usePermissions?.() || {};
+  const canHomeUseConvert = !permsLoading && typeof has === "function"
+    && (has("home-issue.create") || has("home-issue.manage"));
   const can = useMemo(
     () =>
       (typeof canFor === "function"
@@ -721,6 +725,19 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                 </span>
               )}
             </button>
+            <Guard when={canHomeUseConvert}>
+              {inv?.status !== "reversed" && (
+                <button
+                  type="button"
+                  onClick={() => setHomeUseModalOpen(true)}
+                  className="px-3 py-2 text-[11px] font-bold rounded-xl transition-all duration-200 bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm flex items-center gap-1"
+                  title="This bill was really goods taken home / for staff — record it at cost, not as a sale"
+                >
+                  <HomeIssueIcon className="w-4 h-4" aria-hidden="true" />
+                  <span>Make Personal / Home Use</span>
+                </button>
+              )}
+            </Guard>
             <Guard when={can.delete}>
               {inv?.status !== "reversed" && (
                 <button
@@ -2266,6 +2283,14 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
         onConfirm={handleConfirmVoid}
         invoice={inv}
         isReversing={isReversing}
+      />
+
+      {/* Make Personal / Home Use Modal */}
+      <ConvertSaleToHomeUseModal
+        open={homeUseModalOpen}
+        invoice={inv}
+        onClose={() => setHomeUseModalOpen(false)}
+        onConverted={() => navigate("/home-use")}
       />
 
       {/* Record Payment Modal */}

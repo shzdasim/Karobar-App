@@ -159,6 +159,7 @@ const OPERATIONS = [
   { method: 'DELETE', pattern: new RegExp(`^/api/sale-invoices/${ID}$`), name: 'DELETE /api/sale-invoices/:id' },
   { method: 'POST', pattern: new RegExp(`^/api/sale-invoices/${ID}/reverse$`), name: 'POST /api/sale-invoices/:id/reverse' },
   { method: 'POST', pattern: new RegExp(`^/api/sale-invoices/${ID}/cheque-status$`), name: 'POST /api/sale-invoices/:id/cheque-status' },
+  { method: 'POST', pattern: new RegExp(`^/api/sale-invoices/${ID}/convert-home-use$`), name: 'POST /api/sale-invoices/:id/convert-home-use' },
   // Purchase invoices.
   { method: 'POST', pattern: /^\/api\/purchase-invoices$/, name: 'POST /api/purchase-invoices' },
   { method: 'PUT', pattern: new RegExp(`^/api/purchase-invoices/${ID}$`), name: 'PUT /api/purchase-invoices/:id' },

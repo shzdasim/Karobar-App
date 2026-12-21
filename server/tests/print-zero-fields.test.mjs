@@ -51,7 +51,7 @@ for (const [template, paper] of [['standard', 'thermal'], ['classic', 'thermal']
   });
   test(`nonzero fields all print (${template}/${paper})`, () => {
     const html = renderInvoiceHtml({ doc: loaded, setting, template, paper, isSample: false });
-    for (const label of ['Gross', 'Item discount', 'Bill discount (5%)', 'Tax (10%)',
+    for (const label of ['Gross', 'Item discount', 'Bill discount', 'Tax (10%)',
       'Charges', 'Remaining (this bill)', 'Points earned', 'Points balance',
       'Patient co-pay (20%)', 'Insurer share (Sehat Co)', 'Member No', 'Claim No',
       'Customer total due', 'FBR Invoice Number']) {

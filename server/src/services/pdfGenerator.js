@@ -18,7 +18,7 @@ const fs = require('fs');
 const path = require('path');
 const { todayStr } = require('../helpers');
 const { filterZeroTotalsRows } = require('./printTotals');
-const { SOFTWARE_FOOTER, formatDiscPct, hasArabic } = require('./invoicePrintExtras');
+const { SOFTWARE_FOOTER, formatDiscPct, hasArabic, normalizeArabicText, wrapArabicParagraph, arabicLineRuns } = require('./invoicePrintExtras');
 
 // Accent colours mirror SHARE_ACCENTS in routes/printPreviews.js.
 const DESIGN_ACCENTS = {
@@ -113,8 +113,12 @@ function buildSharePdfBuffer(meta, ctx) {
 
       // Urdu (Arabic-script) text: Helvetica has no Urdu glyphs and
       // rendered the shop note as mojibake (Malik's screenshot,
-      // 2026-12-20). Tahoma ships in public/fonts (packaged) and
-      // fontkit shapes it correctly.
+      // 2026-12-20). Tahoma ships in public/fonts (packaged).
+      // fontkit shapes each Arabic word correctly, but PDFKit's LTR
+      // paragraph wrapper orphans sentence-end words and collapses
+      // spaces around punctuation/numbers on thermal paper
+      // (SI-057034), so Arabic paragraphs are wrapped in logical
+      // order and placed token-by-token right-to-left below.
       let urduFont = null;
       for (const dir of [
         path.join(__dirname, '..', '..', '..', 'public', 'fonts'),
@@ -126,7 +130,6 @@ function buildSharePdfBuffer(meta, ctx) {
           break;
         } catch { /* try next location */ }
       }
-      const fontFor = (text) => (urduFont && hasArabic(text) ? urduFont : 'Helvetica-Bold');
       // Footer note fallback: if Urdu cannot render (font missing),
       // print the English note instead of garbled text.
       const readableNote = (note) => {
@@ -134,11 +137,73 @@ function buildSharePdfBuffer(meta, ctx) {
         return setting.note_en && !hasArabic(setting.note_en) ? setting.note_en : '';
       };
 
+      // Draw an Arabic-script paragraph with explicit RTL token
+      // placement. Returns the height consumed; advances doc.y when
+      // `advance` is set. Each token is shaped by fontkit on its own
+      // (correct joining), spaces are explicit gaps (never collapsed),
+      // and wrapping is logical-order with orphan control, so the
+      // printed line reads exactly as written, right-to-left.
+      const drawArabicText = (text, x, y, width, { align = 'center', fontSize = small + 0.5, advance = true, color = '#000000', lineHeightFactor = 1.65 } = {}) => {
+        const spaceWidth = Math.max(fontSize * 0.32, 2.4);
+        doc.font(urduFont).fontSize(fontSize);
+        const measure = (token) => doc.widthOfString(token);
+        const lines = wrapArabicParagraph(text, width, measure, spaceWidth);
+        const lineHeight = fontSize * lineHeightFactor;
+        let cursorY = y;
+        for (const tokens of lines) {
+          const runs = arabicLineRuns(tokens);
+          const runWidths = runs.map((run) => run.tokens.reduce((sum, t) => sum + measure(t), 0)
+            + spaceWidth * (run.tokens.length - 1));
+          const lineWidth = runWidths.reduce((a, b) => a + b, 0) + spaceWidth * (runs.length - 1);
+          let right = x + width;
+          if (align === 'center') right = x + (width + lineWidth) / 2;
+          else if (align === 'left') right = x + lineWidth;
+          runs.forEach((run, runIndex) => {
+            const runWidth = runWidths[runIndex];
+            const runLeft = right - runWidth;
+            let tokenX = runLeft;
+            for (const token of run.tokens) {
+              doc.font(urduFont).fontSize(fontSize).fillColor(color)
+                .text(token, tokenX, cursorY, { lineBreak: false });
+              tokenX += measure(token) + spaceWidth;
+            }
+            right = runLeft - spaceWidth;
+          });
+          cursorY += lineHeight;
+        }
+        const height = lines.length * lineHeight;
+        if (advance) { doc.y = y + height; doc.x = margin; }
+        return height;
+      };
+      const arabicHeight = (text, width, fontSize = small + 0.5, lineHeightFactor = 1.65) => {
+        if (!urduFont || !hasArabic(text)) return fontSize * 2;
+        const spaceWidth = Math.max(fontSize * 0.32, 2.4);
+        doc.font(urduFont).fontSize(fontSize);
+        return wrapArabicParagraph(text, width, (t) => doc.widthOfString(t), spaceWidth).length * fontSize * lineHeightFactor;
+      };
+      // Any Arabic-bearing field (footer, closing, remarks, party,
+      // item name) goes through the RTL renderer; Latin text keeps
+      // the existing PDFKit path byte-for-byte.
+      const drawText = (text, x, y, width, { align = 'left', fontSize = small + 0.5, color = '#000000', lineHeightFactor } = {}) => {
+        if (urduFont && hasArabic(text)) {
+          return drawArabicText(text, x, y, width, { align, fontSize, color, lineHeightFactor });
+        }
+        doc.font('Helvetica-Bold').fontSize(fontSize).fillColor(color)
+          .text(String(text ?? ''), x, y, { width, align });
+        doc.x = margin;
+        return doc.y - y;
+      };
+
       const pageW = doc.page.width - margin * 2;
       const fontOptScale = opts ? ({ small: 0.92, medium: 1, large: 1.12 }[opts.fontSize] || 1) : 1;
       // Dim fix: sizes up ~1pt, pure #000 text, bold body (below).
       const base = (isThermal ? (isCompact ? 8.5 : 9.5) : (isCompact ? 10 : 11)) * fontOptScale;
       const small = base - 1.5;
+      // Footer block stays compact (Malik, 2026-12-21): the Urdu note
+      // and the software credit were eating thermal paper. Smaller
+      // type + tighter leading, still bold black and readable.
+      const footerSize = (isThermal ? 7 : 8) * fontOptScale;
+      const creditSize = (isThermal ? 6.5 : 7.5) * fontOptScale;
       const titleSize = isThermal ? 13 : (isBold ? 20 : 17);
       const ensureSpace = (h) => {
         if (doc.y + h > doc.page.height - margin - 14) doc.addPage();
@@ -171,10 +236,13 @@ function buildSharePdfBuffer(meta, ctx) {
             doc.y += maxH + 4;
           } catch { /* logo is decorative; never fail the document */ }
         }
-        doc.fillColor(fg).font('Helvetica-Bold').fontSize(titleSize)
-          .text(storeName, margin, doc.y, { width: pageW, align: 'center' });
+        drawText(storeName, margin, doc.y, pageW, { align: 'center', fontSize: titleSize, color: fg });
+        if (opts && opts.urduHeaderLine) {
+          drawText(opts.urduHeaderLine, margin, doc.y, pageW,
+            { align: 'center', fontSize: isThermal ? 10 : 12, color: fg });
+        }
         doc.font('Helvetica-Bold').fontSize(small + 0.5).fillColor(sub);
-        for (const line of headerLines) doc.text(line, { width: pageW, align: 'center' });
+        for (const line of headerLines) drawText(line, margin, doc.y, pageW, { align: 'center', fontSize: small + 0.5, color: sub });
         doc.moveDown(0.35);
         // Title pill
         const pillText = docNo ? `${docTitle}  •  #${docNo}` : docTitle;
@@ -204,7 +272,7 @@ function buildSharePdfBuffer(meta, ctx) {
         const startY = doc.y;
         // Measure by drawing on accent band: draw band first with a
         // generous height, then text over it, then continue below.
-        const bandH = (logo ? (isThermal ? 40 : 58) : 0) + titleSize + headerLines.length * (small + 3) + base + 34;
+        const bandH = (logo ? (isThermal ? 40 : 58) : 0) + titleSize + ((opts && opts.urduHeaderLine) ? (isThermal ? 18 : 22) : 0) + headerLines.length * (small + 3) + base + 34;
         doc.rect(0, 0, doc.page.width, margin + bandH).fill(accent);
         doc.y = margin - 6;
         drawHeaderText('#ffffff', '#ffffff');
@@ -248,17 +316,16 @@ function buildSharePdfBuffer(meta, ctx) {
 
       // ---------- Party + meta ----------
       if (showCustomer && printDoc.partyName) {
-        doc.font('Helvetica-Bold').fontSize(base + 0.5).fillColor('#000000')
-          .text(`${printDoc.partyName}${printDoc.partyLabel ? `  (${printDoc.partyLabel})` : ''}`, margin, doc.y, { width: pageW });
+        drawText(`${printDoc.partyName}${printDoc.partyLabel ? `  (${printDoc.partyLabel})` : ''}`,
+          margin, doc.y, pageW, { fontSize: base + 0.5 });
         doc.font('Helvetica-Bold').fontSize(small).fillColor('#000000');
         if (printDoc.partyPhone) doc.text(`Ph: ${printDoc.partyPhone}`, { width: pageW });
-        if (!isMinimal && printDoc.partyAddress) doc.text(String(printDoc.partyAddress), { width: pageW });
+        if (!isMinimal && printDoc.partyAddress) drawText(String(printDoc.partyAddress), margin, doc.y, pageW, { fontSize: small });
         doc.fillColor('#000000');
       }
       if (printDoc.statusText) {
         doc.moveDown(0.2);
-        doc.font('Helvetica-Bold').fontSize(small).fillColor('#000000')
-          .text(String(printDoc.statusText), margin, doc.y, { width: pageW });
+        drawText(String(printDoc.statusText), margin, doc.y, pageW, { fontSize: small });
         doc.fillColor('#000000');
       }
       const metaRows = (printDoc.meta || []).filter(([, v]) => v !== '' && v !== null && v !== undefined);
@@ -273,7 +340,10 @@ function buildSharePdfBuffer(meta, ctx) {
             doc.font('Helvetica-Bold');
             const labelW = doc.widthOfString(`${k}: `);
             doc.font('Helvetica-Bold');
-            return doc.heightOfString(String(v), { width: Math.max(colW - labelW - 6, 40) });
+            const valueWidth = Math.max(colW - labelW - 6, 40);
+            return (urduFont && hasArabic(v))
+              ? arabicHeight(String(v), valueWidth, small + 0.5)
+              : doc.heightOfString(String(v), { width: valueWidth });
           });
           const rowH = Math.max(...heights, small + 2) + 2;
           ensureSpace(rowH);
@@ -283,8 +353,8 @@ function buildSharePdfBuffer(meta, ctx) {
             doc.font('Helvetica-Bold').fillColor('#000000')
               .text(`${k}:`, x, rowY, { width: colW - 6, lineBreak: false });
             const labelW = doc.widthOfString(`${k}: `);
-            doc.font('Helvetica-Bold').fillColor('#000000')
-              .text(String(v), x + labelW, rowY, { width: Math.max(colW - labelW - 6, 40) });
+            drawText(String(v), x + labelW, rowY, Math.max(colW - labelW - 6, 40), { fontSize: small + 0.5 });
+            doc.y = rowY; doc.x = margin;
           });
           doc.y = rowY + rowH;
           doc.x = margin;
@@ -294,8 +364,7 @@ function buildSharePdfBuffer(meta, ctx) {
 
       if (printDoc.message) {
         doc.moveDown(0.3);
-        doc.font('Helvetica-Bold').fontSize(base).fillColor('#000000')
-          .text(String(printDoc.message), margin, doc.y, { width: pageW });
+        drawText(String(printDoc.message), margin, doc.y, pageW, { fontSize: base });
       }
 
       // ---------- Tables ----------
@@ -305,19 +374,41 @@ function buildSharePdfBuffer(meta, ctx) {
         const cellPad = isThermal ? 2 : (isCompact ? 2.5 : 4);
         const drawRow = (cells, { bold = false, header = false } = {}) => {
           doc.font('Helvetica-Bold').fontSize(isThermal ? base - 1 : base - 0.5);
-          const heights = cells.map((c, i) => doc.heightOfString(String(c ?? ''), { width: cols[i] - cellPad * 2 }));
+          const cellFontSize = isThermal ? base - 1 : base - 0.5;
+          const heights = cells.map((c, i) => {
+            const cellWidth = cols[i] - cellPad * 2;
+            if (urduFont && hasArabic(c)) {
+              return String(c).split('\n').reduce((sum, part) => sum + arabicHeight(part, cellWidth, cellFontSize), 0);
+            }
+            doc.font('Helvetica-Bold').fontSize(cellFontSize);
+            return doc.heightOfString(String(c ?? ''), { width: cellWidth });
+          });
           const h = Math.max(...heights, base) + cellPad * 2;
           ensureSpace(h + 2);
           const y = doc.y;
           if (header) doc.rect(margin, y, pageW, h).fill(accent);
           let x = margin;
           cells.forEach((c, i) => {
-            doc.font(fontFor(c)).fontSize(isThermal ? base - 1 : base - 0.5);
-            doc.fillColor(header ? '#ffffff' : '#000000')
-              .text(String(c ?? ''), x + cellPad, y + cellPad, {
-                width: cols[i] - cellPad * 2,
-                align: aligns?.[i] || 'left',
-              });
+            const cellWidth = cols[i] - cellPad * 2;
+            const cellAlign = aligns?.[i] || 'left';
+            if (urduFont && hasArabic(c)) {
+              let cellY = y + cellPad;
+              for (const part of String(c).split('\n')) {
+                cellY += drawArabicText(part, x + cellPad, cellY, cellWidth, {
+                  align: cellAlign === 'right' ? 'right' : cellAlign,
+                  fontSize: cellFontSize, advance: false,
+                  color: header ? '#ffffff' : '#000000',
+                });
+              }
+              doc.y = y; doc.x = margin;
+            } else {
+              doc.font('Helvetica-Bold').fontSize(cellFontSize);
+              doc.fillColor(header ? '#ffffff' : '#000000')
+                .text(String(c ?? ''), x + cellPad, y + cellPad, {
+                  width: cellWidth,
+                  align: cellAlign,
+                });
+            }
             x += cols[i];
           });
           doc.y = y + h;
@@ -415,8 +506,7 @@ function buildSharePdfBuffer(meta, ctx) {
       for (const section of printDoc.sections || []) {
         ensureSpace(30);
         if (section.title) {
-          doc.font('Helvetica-Bold').fontSize(base + 0.5).fillColor('#000000')
-            .text(String(section.title), margin, doc.y, { width: pageW });
+          drawText(String(section.title), margin, doc.y, pageW, { fontSize: base + 0.5 });
           doc.moveDown(0.2);
         }
         drawTable(section);
@@ -450,34 +540,53 @@ function buildSharePdfBuffer(meta, ctx) {
       // ---------- Footer ----------
       doc.x = margin;
       if (printDoc.remarks && showRemarks) {
-        doc.font(fontFor(printDoc.remarks)).fontSize(small + 0.5).fillColor('#000000')
-          .text(`Remarks: ${printDoc.remarks}`, margin, doc.y, { width: pageW });
+        ensureSpace(arabicHeight(String(printDoc.remarks), pageW, footerSize, 1.45) + 4);
+        drawText(`Remarks: ${printDoc.remarks}`, margin, doc.y, pageW,
+          { fontSize: footerSize, lineHeightFactor: 1.45 });
       }
       if (printDoc.closing) {
-        doc.moveDown(0.2);
-        doc.font(fontFor(printDoc.closing)).fontSize(small + 0.5).fillColor('#000000')
-          .text(String(printDoc.closing), margin, doc.y, { width: pageW, align: 'center' });
+        doc.moveDown(0.15);
+        ensureSpace(arabicHeight(String(printDoc.closing), pageW, footerSize, 1.45) + 4);
+        drawText(String(printDoc.closing), margin, doc.y, pageW,
+          { align: 'center', fontSize: footerSize, lineHeightFactor: 1.45 });
       }
       const footerNote = readableNote((opts && opts.footerNote) || setting.note);
       if (footerNote) {
-        doc.moveDown(0.2);
-        doc.font(fontFor(footerNote)).fontSize(small + 0.5).fillColor('#000000')
-          .text(String(footerNote), margin, doc.y, { width: pageW, align: 'center' });
+        doc.moveDown(0.15);
+        ensureSpace(arabicHeight(String(footerNote), pageW, footerSize, 1.45) + 4);
+        drawText(String(footerNote), margin, doc.y, pageW,
+          { align: 'center', fontSize: footerSize, lineHeightFactor: 1.45 });
+      }
+      if (opts && opts.showThankYou) {
+        const thankYou = readableNote(opts.thankYouText || 'Thank you!');
+        if (thankYou) {
+          doc.moveDown(0.15);
+          drawText(String(thankYou), margin, doc.y, pageW,
+            { align: opts.alignment || 'center', fontSize: footerSize + 0.5, lineHeightFactor: 1.45 });
+        }
+      }
+      if (opts && opts.returnPolicy) {
+        const returnPolicy = readableNote(opts.returnPolicy);
+        if (returnPolicy) {
+          doc.moveDown(0.15);
+          ensureSpace(arabicHeight(String(returnPolicy), pageW, footerSize, 1.45) + 4);
+          drawText(String(returnPolicy), margin, doc.y, pageW,
+            { align: opts.alignment || 'center', fontSize: footerSize, lineHeightFactor: 1.45 });
+        }
       }
       if (printDoc.staffName) {
         doc.moveDown(0.2);
-        doc.font('Helvetica-Bold').fontSize(small + 0.5).fillColor('#000000')
-          .text(`${printDoc.staffLabel || 'Cashier'}: ${printDoc.staffName}`, margin, doc.y, { width: pageW });
+        drawText(`${printDoc.staffLabel || 'Cashier'}: ${printDoc.staffName}`, margin, doc.y, pageW, {});
       }
 
       // Permanent software credit (Malik, 2026-12-20): bottom of
       // every invoice, not a template option.
-      ensureSpace(base + 16);
-      doc.moveDown(0.4);
+      ensureSpace(creditSize + 12);
+      doc.moveDown(0.25);
       doc.strokeColor('#000000').lineWidth(0.8)
         .moveTo(margin, doc.y).lineTo(margin + pageW, doc.y).stroke();
-      doc.moveDown(0.25);
-      doc.font('Helvetica-Bold').fontSize(small + 0.5).fillColor('#000000')
+      doc.moveDown(0.15);
+      doc.font('Helvetica-Bold').fontSize(creditSize).fillColor('#000000')
         .text(SOFTWARE_FOOTER, margin, doc.y, { width: pageW, align: 'center' });
 
       // FBR fiscal block (mirrors printPreviews.js): only when FBR has
