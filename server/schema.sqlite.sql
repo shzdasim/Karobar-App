@@ -754,6 +754,7 @@ CREATE INDEX IF NOT EXISTS idx_sale_inv_due_date ON sale_invoices ("due_date");
 CREATE INDEX IF NOT EXISTS idx_sale_inv_created_at ON sale_invoices ("created_at");
 CREATE INDEX IF NOT EXISTS idx_sale_inv_cust_type_date ON sale_invoices ("customer_id", "invoice_type", "date");
 CREATE INDEX IF NOT EXISTS idx_sale_invoices_customer_date ON sale_invoices ("customer_id", "date");
+CREATE INDEX IF NOT EXISTS idx_sale_invoices_salesman_date ON sale_invoices ("salesman_id", "date");
 CREATE INDEX IF NOT EXISTS idx_sale_invoices_status_date ON sale_invoices ("status", "date");
 CREATE INDEX IF NOT EXISTS idx_sale_inv_doctor_id ON sale_invoices ("doctor_id");
 CREATE TRIGGER IF NOT EXISTS trg_sale_invoices_updated_at AFTER UPDATE ON sale_invoices FOR EACH ROW BEGIN
@@ -1615,6 +1616,8 @@ CREATE INDEX IF NOT EXISTS employee_advances_type_index ON employee_advances ("t
 CREATE INDEX IF NOT EXISTS employee_advances_date_index ON employee_advances ("date");
 CREATE INDEX IF NOT EXISTS employee_advances_account_id_index ON employee_advances ("account_id");
 CREATE INDEX IF NOT EXISTS employee_advances_payroll_item_id_index ON employee_advances ("payroll_item_id");
+CREATE INDEX IF NOT EXISTS idx_employee_advances_employee_date ON employee_advances ("employee_id", "date");
+CREATE INDEX IF NOT EXISTS idx_employee_advances_reference_number ON employee_advances ("reference_number");
 CREATE TRIGGER IF NOT EXISTS trg_employee_advances_updated_at AFTER UPDATE ON employee_advances FOR EACH ROW BEGIN
   UPDATE employee_advances SET updated_at = datetime('now') WHERE rowid = NEW.rowid;
 END;
@@ -1690,6 +1693,7 @@ CREATE TABLE IF NOT EXISTS payroll_items (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS payroll_items_payroll_run_id_employee_id_unique ON payroll_items ("payroll_run_id", "employee_id");
 CREATE INDEX IF NOT EXISTS payroll_items_payment_status_index ON payroll_items ("payment_status");
+CREATE INDEX IF NOT EXISTS idx_payroll_items_employee_id ON payroll_items ("employee_id");
 CREATE TRIGGER IF NOT EXISTS trg_payroll_items_updated_at AFTER UPDATE ON payroll_items FOR EACH ROW BEGIN
   UPDATE payroll_items SET updated_at = datetime('now') WHERE rowid = NEW.rowid;
 END;

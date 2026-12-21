@@ -57,7 +57,7 @@ import {
 import { StarIcon as StarSolidIcon } from "@heroicons/react/24/solid";
 import { usePermissions } from "@/api/usePermissions";
 import { useTheme } from "@/context/ThemeContext";
-import { preloadRoute } from "@/routes/index.jsx";
+import { preloadRoute } from "@/utils/routePreload.js";
 import {
   NAV_SECTIONS,
   NAV_DEFAULT_EXPANDED,

@@ -112,7 +112,8 @@ router.get('/search', requirePerm('product.view'), async (req, res, next) => {
   try {
     const q = String(req.query.q || '').trim();
     const idsRaw = req.query.ids;
-    const limit = Math.max(1, Math.min(parseInt(req.query.limit, 10) || 30, 1000));
+    // Perf Batch 3 (audit Q10): picker search cap 250 (was 1,000).
+    const limit = Math.max(1, Math.min(parseInt(req.query.limit, 10) || 30, 250));
     let sql = `SELECT ${SEARCH_COLS}${PRODUCT_EXTRA} FROM products p ${PRODUCT_JOINS}`;
     const params = [];
     if (idsRaw) {

@@ -4,6 +4,7 @@ const { pool } = require('../db');
 const { authMiddleware, requirePerm } = require('../auth');
 const { todayStr } = require('../helpers');
 const advanceTax = require('../services/advanceTax');
+const { getOrBuildDashboard } = require('../services/dashboardCache');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -142,6 +143,24 @@ async function buildInvoiceCounts() {
   return { sale_invoices: sale, purchase_invoices: purchase, total: sale + purchase };
 }
 
+
+async function buildSalesByCategory(from, to) {
+  const [rows] = await pool.query(
+    `SELECT COALESCE(c.name, 'Uncategorized') AS category,
+            COALESCE(c.name, 'Uncategorized') AS name,
+            COALESCE(SUM(COALESCE(sii.sub_total, sii.quantity * sii.price, 0)), 0) AS value,
+            COALESCE(SUM(COALESCE(sii.sub_total, sii.quantity * sii.price, 0)), 0) AS revenue
+     FROM sale_invoice_items sii
+     JOIN sale_invoices si ON si.id = sii.sale_invoice_id
+     JOIN products p ON p.id = sii.product_id
+     LEFT JOIN categories c ON c.id = p.category_id
+     WHERE si.date BETWEEN ? AND ? AND (si.status IS NULL OR si.status != 'reversed')
+     GROUP BY c.name ORDER BY value DESC LIMIT 10`,
+    [from, to]
+  );
+  return { data: rows.map((r) => ({ ...r, value: Number(r.value), revenue: Number(r.revenue) })) };
+}
+
 async function buildSalesByBrands(from, to) {
   const [rows] = await pool.query(
     `SELECT COALESCE(br.name, 'No Brand') AS brand, SUM(sii.sub_total) AS revenue
@@ -232,6 +251,9 @@ router.get('/overview', requirePerm(...dashPerms), async (req, res, next) => {
     const topLimit = Math.max(1, Math.min(parseInt(req.query.top_limit, 10) || 6, 100));
     const includeCounts = req.query.include_invoice_counts !== '0' && req.query.include_invoice_counts !== 'false';
 
+    const payload = await getOrBuildDashboard(
+      `overview|${from}|${to}|${prevFrom || ''}|${prevTo || ''}|${topLimit}|${includeCounts ? 1 : 0}`,
+      async () => {
     const [summary, prevSummary, kpi_metrics, top_products, sales_by_brands, invoice_counts] = await Promise.all([
       buildSummaryPayload(from, to, false),
       (prevFrom && prevTo) ? buildSummaryPayload(prevFrom, prevTo, true) : Promise.resolve(null),
@@ -241,14 +263,17 @@ router.get('/overview', requirePerm(...dashPerms), async (req, res, next) => {
       includeCounts ? buildInvoiceCounts() : Promise.resolve(null),
     ]);
 
-    return res.json({
+    return {
       summary,
       prev_totals: prevSummary ? prevSummary.totals : null,
       kpi_metrics,
       top_products,
       sales_by_brands,
       invoice_counts,
-    });
+    };
+      }
+    );
+    return res.json(payload);
   } catch (e) { next(e); }
 });
 
@@ -257,7 +282,10 @@ router.get('/summary', requirePerm(...dashPerms), async (req, res, next) => {
   try {
     const { from, to } = parseRange(req);
     const totalsOnly = req.query.totals_only === 'true' || req.query.totals_only === '1';
-    return res.json(await buildSummaryPayload(from, to, totalsOnly));
+    return res.json(await getOrBuildDashboard(
+      `summary|${from}|${to}|${totalsOnly ? 1 : 0}`,
+      () => buildSummaryPayload(from, to, totalsOnly)
+    ));
   } catch (e) { next(e); }
 });
 
@@ -301,13 +329,7 @@ router.get('/near-expiry/filters', requirePerm('product.view', 'report.near-expi
 // GET /api/dashboard/invoice-counts
 router.get('/invoice-counts', requirePerm('sale-invoice.view', 'purchase-invoice.view', 'report.sale-detail.view', 'report.purchase-detail.view'), async (req, res, next) => {
   try {
-    const [[c]] = await pool.query(
-      `SELECT
-         (SELECT COUNT(*) FROM sale_invoices WHERE status IS NULL OR status != 'reversed') AS sale_invoices,
-         (SELECT COUNT(*) FROM purchase_invoices WHERE status IS NULL OR status != 'reversed') AS purchase_invoices`
-    );
-    const sale = Number(c.sale_invoices), purchase = Number(c.purchase_invoices);
-    res.json({ sale_invoices: sale, purchase_invoices: purchase, total: sale + purchase });
+    res.json(await getOrBuildDashboard('invoice-counts', buildInvoiceCounts));
   } catch (e) { next(e); }
 });
 
@@ -317,20 +339,8 @@ router.get('/sales-by-category', requirePerm('sale-invoice.view', 'report.sale-d
     const today = todayStr();
     const from = req.query.date_from || new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().slice(0, 10);
     const to = req.query.date_to || today;
-    const [rows] = await pool.query(
-      `SELECT COALESCE(c.name, 'Uncategorized') AS category,
-              COALESCE(c.name, 'Uncategorized') AS name,
-              COALESCE(SUM(COALESCE(sii.sub_total, sii.quantity * sii.price, 0)), 0) AS value,
-              COALESCE(SUM(COALESCE(sii.sub_total, sii.quantity * sii.price, 0)), 0) AS revenue
-       FROM sale_invoice_items sii
-       JOIN sale_invoices si ON si.id = sii.sale_invoice_id
-       JOIN products p ON p.id = sii.product_id
-       LEFT JOIN categories c ON c.id = p.category_id
-       WHERE si.date BETWEEN ? AND ? AND (si.status IS NULL OR si.status != 'reversed')
-       GROUP BY c.name ORDER BY value DESC LIMIT 10`,
-      [from, to]
-    );
-    res.json({ data: rows.map((r) => ({ ...r, value: Number(r.value), revenue: Number(r.revenue) })) });
+    res.json(await getOrBuildDashboard(
+      `sales-by-category|${from}|${to}`, () => buildSalesByCategory(from, to)));
   } catch (e) { next(e); }
 });
 
@@ -340,17 +350,9 @@ router.get('/sales-by-brands', requirePerm('sale-invoice.view', 'report.sale-det
     const today = todayStr();
     const from = req.query.date_from || new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().slice(0, 10);
     const to = req.query.date_to || today;
-    const [rows] = await pool.query(
-      `SELECT COALESCE(br.name, 'No Brand') AS brand, SUM(sii.sub_total) AS revenue
-       FROM sale_invoice_items sii
-       JOIN sale_invoices si ON si.id = sii.sale_invoice_id
-       JOIN products p ON p.id = sii.product_id
-       LEFT JOIN brands br ON br.id = p.brand_id
-       WHERE si.date BETWEEN ? AND ? AND (si.status IS NULL OR si.status != 'reversed')
-       GROUP BY br.name ORDER BY revenue DESC LIMIT 5`,
-      [from, to]
-    );
-    res.json({ data: rows.map((r) => ({ brand: r.brand, revenue: Number(r.revenue) })) });
+    const data = await getOrBuildDashboard(
+      `sales-by-brands|${from}|${to}`, () => buildSalesByBrands(from, to));
+    res.json({ data });
   } catch (e) { next(e); }
 });
 
@@ -361,16 +363,9 @@ router.get('/top-products', requirePerm('sale-invoice.view', 'report.sale-detail
     const from = req.query.date_from || new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().slice(0, 10);
     const to = req.query.date_to || today;
     const limit = Math.max(1, Math.min(parseInt(req.query.limit, 10) || 10, 100));
-    const [rows] = await pool.query(
-      `SELECT p.id, p.name AS product_name, SUM(sii.quantity) AS total_sold, SUM(sii.sub_total) AS revenue
-       FROM sale_invoice_items sii
-       JOIN sale_invoices si ON si.id = sii.sale_invoice_id
-       JOIN products p ON p.id = sii.product_id
-       WHERE si.date BETWEEN ? AND ? AND (si.status IS NULL OR si.status != 'reversed')
-       GROUP BY p.id, p.name ORDER BY total_sold DESC LIMIT ?`,
-      [from, to, limit]
-    );
-    res.json({ data: rows.map((r) => ({ ...r, total_sold: Number(r.total_sold), revenue: Number(r.revenue) })) });
+    const data = await getOrBuildDashboard(
+      `top-products|${from}|${to}|${limit}`, () => buildTopProducts(from, to, limit));
+    res.json({ data });
   } catch (e) { next(e); }
 });
 
@@ -380,57 +375,8 @@ router.get('/kpi-metrics', requirePerm('product.view', 'sale-invoice.view', 'pur
     const today = todayStr();
     const from = req.query.date_from || today;
     const to = req.query.date_to || today;
-    const [[ps]] = await pool.query(
-      `SELECT COUNT(*) AS active_products, COALESCE(SUM(quantity),0) AS stock_units,
-        COALESCE(SUM(COALESCE(quantity,0) * CASE WHEN COALESCE(avg_price,0) > 0 THEN avg_price WHEN COALESCE(unit_purchase_price,0) > 0 THEN unit_purchase_price WHEN COALESCE(pack_purchase_price,0) > 0 AND COALESCE(pack_size,0) > 0 THEN (pack_purchase_price * 1.0 / pack_size) ELSE 0 END),0) AS stock_value
-       FROM products`
-    );
-    const threeMonths = new Date(); threeMonths.setMonth(threeMonths.getMonth() + 3);
-    const pad = (n) => String(n).padStart(2, '0');
-    const threeMonthsOut = `${threeMonths.getFullYear()}-${pad(threeMonths.getMonth() + 1)}-${pad(threeMonths.getDate())}`;
-    const [[counts]] = await pool.query(
-      `SELECT
-         (SELECT COUNT(*) FROM suppliers) AS suppliers,
-         (SELECT COUNT(*) FROM customers) AS customers,
-         (SELECT COUNT(*) FROM brands) AS brands,
-         (SELECT COUNT(*) FROM categories) AS categories,
-         (SELECT COUNT(*) FROM users) AS users,
-         (SELECT COUNT(*) FROM stock_adjustments) AS stock_adjustments,
-         (SELECT COUNT(*) FROM user_demands WHERE status = 'pending') AS pending_demands,
-         (SELECT COUNT(*) FROM batches b WHERE b.expiry_date IS NOT NULL AND b.quantity > 0 AND b.expiry_date > ? AND b.expiry_date <= ?) AS near_expiry`,
-      [today, threeMonthsOut]
-    );
-    const [[ls]] = await pool.query(
-      `SELECT COUNT(*) AS n FROM products p
-       WHERE EXISTS (SELECT 1 FROM purchase_invoice_items pii WHERE pii.product_id = p.id)
-         AND p.quantity IS NOT NULL AND p.quantity < p.pack_size`
-    );
-    // Expected orders amount (purchase orders in range) — only if the user may view them.
-    let expected = null;
-    try {
-      const [[eo]] = await pool.query(
-        `SELECT COALESCE(SUM(poi.ordered_quantity * poi.unit_purchase_price), 0) AS v
-         FROM purchase_orders po JOIN purchase_order_items poi ON poi.purchase_order_id = po.id
-         WHERE po.date BETWEEN ? AND ?`,
-        [from, to]
-      );
-      expected = Number(eo.v);
-    } catch { expected = null; }
-    res.json({
-      active_products: Number(ps.active_products),
-      customers: Number(counts.customers),
-      suppliers: Number(counts.suppliers),
-      brands: Number(counts.brands),
-      categories: Number(counts.categories),
-      users: Number(counts.users),
-      near_expiry: Number(counts.near_expiry),
-      low_stock: Number(ls.n),
-      stock_adjustments: Number(counts.stock_adjustments),
-      pending_demands: Number(counts.pending_demands),
-      stock_units: Number(ps.stock_units),
-      stock_value: Number(ps.stock_value),
-      expected_orders_amount: expected,
-    });
+    res.json(await getOrBuildDashboard(
+      `kpi-metrics|${from}|${to}`, () => buildKpiMetrics(from, to)));
   } catch (e) { next(e); }
 });
 

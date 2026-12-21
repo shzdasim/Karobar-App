@@ -360,6 +360,54 @@ async function loadRunWithItems(conn, runId) {
   return run;
 }
 
+
+// Perf Batch 3 (audit Q11): batch version of loadRunWithItems for the
+// payroll-runs list. Was ~5 queries per run; now 4 queries total
+// (items, employees, accounts, generators), identical output shape.
+async function loadRunsWithItems(conn, runs) {
+  if (!runs.length) return [];
+  const inList = (ids) => ids.map(() => '?').join(',');
+  const runIds = runs.map((r) => Number(r.id));
+  const [items] = await conn.query(
+    `SELECT * FROM payroll_items WHERE payroll_run_id IN (${inList(runIds)}) ORDER BY id`, runIds);
+  const empIds = [...new Set(items.map((i) => Number(i.employee_id)))];
+  const empById = new Map();
+  if (empIds.length) {
+    const [emps] = await conn.query(
+      `SELECT * FROM employees WHERE id IN (${inList(empIds)})`, empIds);
+    for (const e of emps) empById.set(Number(e.id), { ...e, account: null });
+  }
+  const accIds = [...new Set(items.map((i) => i.account_id).filter(Boolean).map(Number))];
+  const accById = new Map();
+  if (accIds.length) {
+    const [accs] = await conn.query(
+      `SELECT id, name, type, current_balance FROM accounts WHERE id IN (${inList(accIds)})`, accIds);
+    for (const a of accs) accById.set(Number(a.id), a);
+  }
+  const itemsByRun = new Map();
+  for (const it of items) {
+    const key = Number(it.payroll_run_id);
+    if (!itemsByRun.has(key)) itemsByRun.set(key, []);
+    itemsByRun.get(key).push({
+      ...it,
+      employee: empById.get(Number(it.employee_id)) || null,
+      account: it.account_id ? (accById.get(Number(it.account_id)) || null) : null,
+    });
+  }
+  const genIds = [...new Set(runs.map((r) => r.generated_by).filter(Boolean).map(Number))];
+  const genById = new Map();
+  if (genIds.length) {
+    const [users] = await conn.query(
+      `SELECT id, name FROM users WHERE id IN (${inList(genIds)})`, genIds);
+    for (const u of users) genById.set(Number(u.id), u);
+  }
+  return runs.map((run) => ({
+    ...run,
+    items: itemsByRun.get(Number(run.id)) || [],
+    generated_by_user: run.generated_by ? (genById.get(Number(run.generated_by)) || null) : null,
+  }));
+}
+
 async function recalculateRunTotals(conn, runId) {
   const [items] = await conn.query('SELECT * FROM payroll_items WHERE payroll_run_id = ?', [runId]);
   const sum = (f) => r2(items.reduce((s, i) => s + toNum(i[f]), 0));
@@ -552,6 +600,70 @@ async function decorateAdvance(conn, row) {
     is_reversed: !!reversal,
     is_deleted: !!row.deleted_at,
   };
+}
+
+
+// Perf Batch 3 (audit Q11): batch version of decorateAdvance for lists.
+// Was 2-4 queries PER ROW (200-row advances list = ~400 queries;
+// 400-row history = ~1,600). Now 4 queries total, identical output:
+// same employee/account shapes, same cheque_status / is_reversed rules.
+async function decorateAdvances(conn, rows, { accountColumns = 'id, name, type, current_balance' } = {}) {
+  if (!rows.length) return [];
+  const inList = (ids) => ids.map(() => '?').join(',');
+  const empIds = [...new Set(rows.map((r) => Number(r.employee_id)))];
+  const empById = new Map();
+  if (empIds.length) {
+    const [emps] = await conn.query(
+      `SELECT id, employee_code, name, department, designation, advance_balance FROM employees WHERE id IN (${inList(empIds)})`, empIds);
+    for (const e of emps) empById.set(Number(e.id), e);
+  }
+  const accIds = [...new Set(rows.map((r) => r.account_id).filter(Boolean).map(Number))];
+  const accById = new Map();
+  if (accIds.length) {
+    const [accs] = await conn.query(
+      `SELECT ${accountColumns} FROM accounts WHERE id IN (${inList(accIds)})`, accIds);
+    for (const a of accs) accById.set(Number(a.id), a);
+  }
+  const advIds = [...new Set(rows.map((r) => Number(r.id)))];
+  const postedByAdvance = new Map();
+  if (advIds.length) {
+    const [moves] = await conn.query(
+      `SELECT reference_id, account_id,
+         COALESCE(SUM(CASE WHEN type = 'withdrawal' THEN amount ELSE 0 END), 0) AS withdrawn,
+         COALESCE(SUM(CASE WHEN type = 'deposit' THEN amount ELSE 0 END), 0) AS deposited
+       FROM account_transactions
+       WHERE reference_type = 'employee_advance' AND reference_id IN (${inList(advIds)})
+       GROUP BY reference_id, account_id`, advIds);
+    for (const m of moves) {
+      const entry = {
+        account_id: m.account_id,
+        withdrawn: r2(Number(m.withdrawn)),
+        deposited: r2(Number(m.deposited)),
+        netOut: r2(Number(m.withdrawn) - Number(m.deposited)),
+      };
+      if (Math.abs(entry.netOut) < 0.005) continue;
+      const key = Number(m.reference_id);
+      if (!postedByAdvance.has(key)) postedByAdvance.set(key, []);
+      postedByAdvance.get(key).push(entry);
+    }
+  }
+  const reversalRefs = [...new Set(rows.map((r) => `REVERSAL:${r.advance_number}`))];
+  const reversedRefs = new Set();
+  if (reversalRefs.length) {
+    const [reversals] = await conn.query(
+      `SELECT reference_number FROM employee_advances WHERE reference_number IN (${inList(reversalRefs)})`,
+      reversalRefs);
+    for (const r of reversals) reversedRefs.add(String(r.reference_number));
+  }
+  return rows.map((r) => ({
+    ...r,
+    payment_source: r.payment_source || normalizeHrSource(r, r.payment_method),
+    employee: empById.get(Number(r.employee_id)) || null,
+    account: r.account_id ? (accById.get(Number(r.account_id)) || null) : null,
+    cheque_status: advanceChequeStatus(r, postedByAdvance.get(Number(r.id)) || []),
+    is_reversed: reversedRefs.has(`REVERSAL:${r.advance_number}`),
+    is_deleted: !!r.deleted_at,
+  }));
 }
 
 // Plain monthly advance totals. Fresh month data: old advance is shown
@@ -881,8 +993,9 @@ router.get('/hr/employees/:id/history', requireViewHr, async (req, res, next) =>
     for (const a of attendance) attCounts[a.status] = (attCounts[a.status] || 0) + 1;
     const [advanceRows] = await pool.query(
       'SELECT * FROM employee_advances WHERE employee_id = ? ORDER BY date DESC, id DESC LIMIT 400', [id]);
-    const allAdvances = [];
-    for (const r of advanceRows) allAdvances.push(await decorateAdvance(pool, r));
+    const allAdvances = await decorateAdvances(pool, advanceRows, {
+      accountColumns: 'id, name, type, current_balance, is_active, is_default',
+    });
     const advances = allAdvances.filter((a) => inHistoryMonth(a.date));
     const [allPayroll] = await pool.query(
       `SELECT pi.*, pr.run_number, pr.period_month, pr.status AS run_status,
@@ -891,8 +1004,16 @@ router.get('/hr/employees/:id/history', requireViewHr, async (req, res, next) =>
        JOIN payroll_runs pr ON pr.id = pi.payroll_run_id
        LEFT JOIN expenses e ON e.id = pi.expense_id
        WHERE pi.employee_id = ? ORDER BY pr.period_month DESC, pi.id DESC LIMIT 120`, [id]);
+    const payrollAccIds = [...new Set(allPayroll.map((i) => i.account_id).filter(Boolean).map(Number))];
+    const payrollAccById = new Map();
+    if (payrollAccIds.length) {
+      const [accs] = await pool.query(
+        `SELECT id, name, type, current_balance, is_active, is_default FROM accounts WHERE id IN (${payrollAccIds.map(() => '?').join(',')})`,
+        payrollAccIds);
+      for (const a of accs) payrollAccById.set(Number(a.id), a);
+    }
     for (const item of allPayroll) {
-      item.account = await loadAdvanceAccount(pool, item.account_id);
+      item.account = item.account_id ? (payrollAccById.get(Number(item.account_id)) || null) : null;
       item.calculation = {
         earnings: r2(toNum(item.basic_salary) + toNum(item.allowances) + toNum(item.overtime_pay)
           + toNum(item.sales_commission) + toNum(item.target_bonus) + toNum(item.other_bonus)),
@@ -1155,36 +1276,7 @@ router.get('/hr/advances', requireViewHr, async (req, res, next) => {
     if (where.length) sql += ' WHERE ' + where.join(' AND ');
     sql += ' ORDER BY date DESC, id DESC LIMIT 200';
     const [rows] = await pool.query(sql, params);
-    const empIds = [...new Set(rows.map((r) => Number(r.employee_id)))];
-    const empById = new Map();
-    if (empIds.length) {
-      const [emps] = await pool.query(
-        `SELECT id, employee_code, name, department, designation, advance_balance FROM employees WHERE id IN (${empIds.map(() => '?').join(',')})`, empIds);
-      for (const e of emps) empById.set(Number(e.id), e);
-    }
-    const accIds = [...new Set(rows.map((r) => r.account_id).filter(Boolean).map(Number))];
-    const accById = new Map();
-    if (accIds.length) {
-      const [accs] = await pool.query(
-        `SELECT id, name, type, current_balance FROM accounts WHERE id IN (${accIds.map(() => '?').join(',')})`, accIds);
-      for (const a of accs) accById.set(Number(a.id), a);
-    }
-    const out = [];
-    for (const r of rows) {
-      const posted = await advancePostedMovementTx(pool, r.id);
-      const [[reversal]] = await pool.query(
-        'SELECT id FROM employee_advances WHERE reference_number = ? LIMIT 1',
-        [`REVERSAL:${r.advance_number}`]);
-      out.push({
-        ...r,
-        employee: empById.get(Number(r.employee_id)) || null,
-        account: r.account_id ? (accById.get(Number(r.account_id)) || null) : null,
-        cheque_status: advanceChequeStatus(r, posted),
-        is_reversed: !!reversal,
-        payment_source: r.payment_source || normalizeHrSource(r, r.payment_method),
-        is_deleted: !!r.deleted_at,
-      });
-    }
+    const out = await decorateAdvances(pool, rows);
     res.json(serialize(out));
   } catch (e) { next(e); }
 });
@@ -1630,8 +1722,7 @@ router.get('/hr/commissions', requireViewHr, async (req, res, next) => {
 router.get('/hr/payroll-runs', requireViewHr, async (req, res, next) => {
   try {
     const [runs] = await pool.query('SELECT * FROM payroll_runs ORDER BY period_month DESC');
-    const out = [];
-    for (const run of runs) out.push(await loadRunWithItems(pool, run.id));
+    const out = await loadRunsWithItems(pool, runs);
     res.json(serialize(out));
   } catch (e) { next(e); }
 });

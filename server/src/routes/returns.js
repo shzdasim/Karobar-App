@@ -29,6 +29,7 @@
 //   equivalent here because there are no account transactions to reconcile.
 const express = require('express');
 const { pool } = require('../db');
+const { invalidateDashboardOnMutation } = require('../services/dashboardCache');
 const { paginate, pageParams, validationError, serialize, todayStr, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
 const { vfail } = require('../services/invoiceCalc');
@@ -40,6 +41,9 @@ const advanceTax = require('../services/advanceTax');
 
 const router = express.Router();
 router.use(authMiddleware);
+// Perf Batch 3: successful sale/purchase/return writes drop cached
+// dashboard aggregates so the next dashboard load is exact.
+router.use(invalidateDashboardOnMutation);
 router.param('id', (req, res, next, val) => {
   if (!/^\d+$/.test(String(val))) {
     return res.status(404).json({ message: 'Not found' });

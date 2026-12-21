@@ -48,7 +48,7 @@ import { usePermissions } from "@/api/usePermissions";
 import { NAV_SECTIONS, isNavItemActive, resolveNavPath } from "@/utils/navigation.js";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { useAuth } from "@/context/AuthContext.jsx";
-import { preloadRoute } from "@/routes/index.jsx";
+import { preloadRoute } from "@/utils/routePreload.js";
 import {
   MAX_DOCK_ITEMS,
   addToDock,

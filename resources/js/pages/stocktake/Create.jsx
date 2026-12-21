@@ -102,21 +102,21 @@ export default function CreateStocktake() {
       setReferenceNo(data.reference_no);
     }).catch(() => {});
 
-    axios.get("/api/categories/search", { params: { limit: 2000 } })
+    axios.get("/api/categories/search", { params: { limit: 100 } })
       .catch(() => axios.get("/api/categories"))
       .then(({ data }) => {
         const list = Array.isArray(data?.data) ? data.data : (Array.isArray(data) ? data : []);
         setCategories(list.map((c) => ({ value: c.id, label: c.name })));
       }).catch(() => {});
 
-    axios.get("/api/brands/search", { params: { limit: 2000 } })
-      .catch(() => axios.get("/api/brands", { params: { per_page: 2000 } }))
+    axios.get("/api/brands/search", { params: { limit: 100 } })
+      .catch(() => axios.get("/api/brands", { params: { per_page: 100 } }))
       .then(({ data }) => {
         const list = Array.isArray(data?.data) ? data.data : (Array.isArray(data) ? data : []);
         setBrands(list.map((b) => ({ value: b.id, label: b.name })));
       }).catch(() => {});
 
-    axios.get("/api/suppliers/search", { params: { limit: 2000 } })
+    axios.get("/api/suppliers/search", { params: { limit: 100 } })
       .catch(() => axios.get("/api/suppliers"))
       .then(({ data }) => {
         const list = Array.isArray(data?.data) ? data.data : (Array.isArray(data) ? data : []);

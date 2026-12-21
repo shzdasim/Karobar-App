@@ -7,6 +7,7 @@
 // effects are deferred to Phase 3 (no accounts table yet).
 const express = require('express');
 const { pool } = require('../db');
+const { invalidateDashboardOnMutation } = require('../services/dashboardCache');
 const { paginate, pageParams, validationError, serialize, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
 const { signedUrl, requireSignedOrBearer } = require('../services/signedUrls');
@@ -106,6 +107,9 @@ router.get('/:id/print', requireSignedOrBearer((req) => purchasePrintScope(req.p
 });
 
 router.use(authMiddleware);
+// Perf Batch 3: successful sale/purchase/return writes drop cached
+// dashboard aggregates so the next dashboard load is exact.
+router.use(invalidateDashboardOnMutation);
 
 // Advance tax u/s 236H on purchases (2026-12-14): the distributor
 // charges it on the goods amount (after discounts, excluding GST); it

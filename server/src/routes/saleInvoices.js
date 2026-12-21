@@ -11,6 +11,7 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const { pool } = require('../db');
+const { invalidateDashboardOnMutation } = require('../services/dashboardCache');
 const { paginate, pageParams, validationError, serialize, todayStr, isCalendarDate, allocDocumentNumber, peekDocumentNumber } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
 const { signedUrl, requireSignedOrBearer } = require('../services/signedUrls');
@@ -317,6 +318,9 @@ router.get('/:id/print', requireSignedOrBearer((req) => salePrintScope(req.param
 });
 
 router.use(authMiddleware);
+// Perf Batch 3: successful sale/purchase/return writes drop cached
+// dashboard aggregates so the next dashboard load is exact.
+router.use(invalidateDashboardOnMutation);
 
 // Run a handler inside one MySQL transaction. On failure the transaction
 // rolls back and the error is rethrown for the route's catch block (which

@@ -6,6 +6,9 @@ import ProtectedRoute from "../components/ProtectedRoute.jsx";
 import AuthGuard from "../components/AuthGuard.jsx";
 import SaleSystemGuard from "../components/SaleSystemGuard.jsx";
 import PageSkeleton from "../components/PageSkeleton.jsx";
+import { registerRoutePreloader, preloadRoute } from "../utils/routePreload.js";
+
+export { preloadRoute };
 
 
 // SWEEP-A5-BUG-02 (SQ7-BUG-04 regression): legacy routes must carry the
@@ -25,48 +28,34 @@ function LegacyRedirect({ to }) {
   return <Navigate to={target} replace />;
 }
 
-const ROUTE_PRELOADERS = new Map();
-const preloadedPaths = new Set();
-
+// Perf Batch 3 (audit Q14): preload registry lives in
+// utils/routePreload.js — several factories per path (hub + default
+// tab together, no Map overwrite), ":param" edit/show patterns, and
+// idle preload of the counter's top routes after login.
 function registerLazy(factory, paths = []) {
   const Comp = lazy(factory);
-  for (const p of paths) {
-    ROUTE_PRELOADERS.set(p, factory);
-  }
+  registerRoutePreloader(factory, paths);
   return Comp;
-}
-
-export function preloadRoute(path) {
-  if (!path || typeof path !== "string") return;
-  const clean = path.split("?")[0].split("#")[0].replace(/\/+$/, "") || "/";
-  if (preloadedPaths.has(clean)) return;
-  const loader = ROUTE_PRELOADERS.get(clean);
-  if (loader) {
-    preloadedPaths.add(clean);
-    Promise.resolve(loader()).catch(() => {
-      preloadedPaths.delete(clean);
-    });
-  }
 }
 
 const Login = registerLazy(() => import("../pages/Login.jsx"), ["/"]);
 const ForgotPassword = registerLazy(() => import("../pages/ForgotPassword.jsx"), ["/forgot-password"]);
-const ResetPassword = registerLazy(() => import("../pages/ResetPassword.jsx"));
+const ResetPassword = registerLazy(() => import("../pages/ResetPassword.jsx"), ["/reset-password/:token"]);
 const Profile = registerLazy(() => import("../pages/Profile.jsx"), ["/profile"]);
 const Suppliers = registerLazy(() => import("../pages/Suppliers/index.jsx"), ["/suppliers"]);
 const CreateSupplier = registerLazy(() => import("../pages/Suppliers/Create.jsx"), ["/suppliers/create"]);
-const EditSupplier = registerLazy(() => import("../pages/Suppliers/Edit.jsx"));
+const EditSupplier = registerLazy(() => import("../pages/Suppliers/Edit.jsx"), ["/suppliers/:id/edit"]);
 const Customers = registerLazy(() => import("../pages/Customers/index.jsx"), ["/customers"]);
 const CreateCustomer = registerLazy(() => import("../pages/Customers/Create.jsx"), ["/customers/create"]);
-const EditCustomer = registerLazy(() => import("../pages/Customers/Edit.jsx"));
-const ShowCustomer = registerLazy(() => import("../pages/Customers/Show.jsx"));
+const EditCustomer = registerLazy(() => import("../pages/Customers/Edit.jsx"), ["/customers/:id/edit"]);
+const ShowCustomer = registerLazy(() => import("../pages/Customers/Show.jsx"), ["/customers/:id"]);
 const Categories = registerLazy(() => import("../pages/Categories.jsx"), ["/categories"]);
 const Brands = registerLazy(() => import("../pages/Brands/index.jsx"), ["/brands"]);
 const CreateBrand = registerLazy(() => import("../pages/Brands/Create.jsx"), ["/brands/create"]);
-const EditBrand = registerLazy(() => import("../pages/Brands/Edit.jsx"));
+const EditBrand = registerLazy(() => import("../pages/Brands/Edit.jsx"), ["/brands/:id/edit"]);
 const Doctors = registerLazy(() => import("../pages/Doctors/index.jsx"), ["/doctors"]);
 const CreateDoctor = registerLazy(() => import("../pages/Doctors/Create.jsx"), ["/doctors/create"]);
-const EditDoctor = registerLazy(() => import("../pages/Doctors/Edit.jsx"));
+const EditDoctor = registerLazy(() => import("../pages/Doctors/Edit.jsx"), ["/doctors/:id/edit"]);
 const TradeSchemesIndex = registerLazy(() => import("../pages/TradeSchemes/index.jsx"), ["/trade-schemes"]);
 const InsurancePage = registerLazy(() => import("../pages/Insurance/index.jsx"), ["/insurance"]);
 const RefillsPage = registerLazy(() => import("../pages/Refills/index.jsx"), ["/refills"]);
@@ -76,33 +65,56 @@ const WhatsApp = registerLazy(() => import("../pages/WhatsApp.jsx"), ["/whatsapp
 const BookerOrderRequests = registerLazy(() => import("../pages/Bookers/OrderRequests.jsx"), ["/bookers/order-requests"]);
 const BookerShopApprovals = registerLazy(() => import("../pages/Bookers/ShopApprovals.jsx"), ["/bookers/shop-approvals"]);
 const CreateTradeScheme = registerLazy(() => import("../pages/TradeSchemes/Create.jsx"), ["/trade-schemes/create"]);
-const EditTradeScheme = registerLazy(() => import("../pages/TradeSchemes/Edit.jsx"));
+const EditTradeScheme = registerLazy(() => import("../pages/TradeSchemes/Edit.jsx"), ["/trade-schemes/:id/edit"]);
 const PartyCreditsPage = registerLazy(() => import("../pages/Payments/PartyCredits.jsx"), ["/party-credits"]);
 const ProductsIndex = registerLazy(() => import("../pages/Products/index.jsx"), ["/products"]);
 const CreateProduct = registerLazy(() => import("../pages/Products/Create.jsx"), ["/products/create"]);
-const EditProduct = registerLazy(() => import("../pages/Products/Edit.jsx"));
+const EditProduct = registerLazy(() => import("../pages/Products/Edit.jsx"), ["/products/:id/edit"]);
 const PurchaseInvoicesIndex = registerLazy(() => import("../pages/PurchaseInvoice/index.jsx"), ["/purchase-invoices"]);
 const CreatePurchaseInvoice = registerLazy(() => import("../pages/PurchaseInvoice/Create.jsx"), ["/purchase-invoices/create"]);
-const EditPurchaseInvoice = registerLazy(() => import("../pages/PurchaseInvoice/Edit.jsx"));
-const ShowPurchaseInvoice = registerLazy(() => import("../pages/PurchaseInvoice/Show.jsx"));
+const EditPurchaseInvoice = registerLazy(() => import("../pages/PurchaseInvoice/Edit.jsx"), ["/purchase-invoices/:id/edit"]);
+const ShowPurchaseInvoice = registerLazy(() => import("../pages/PurchaseInvoice/Show.jsx"), ["/purchase-invoices/:id"]);
 const PurchaseReturnsIndex = registerLazy(() => import("../pages/PurchaseReturn/index.jsx"), ["/purchase-returns"]);
 const CreatePurchaseReturn = registerLazy(() => import("../pages/PurchaseReturn/Create.jsx"), ["/purchase-returns/create"]);
-const EditPurchaseReturn = registerLazy(() => import("../pages/PurchaseReturn/Edit.jsx"));
+const EditPurchaseReturn = registerLazy(() => import("../pages/PurchaseReturn/Edit.jsx"), ["/purchase-returns/:id/edit"]);
 const IndexSaleInvoice = registerLazy(() => import("../pages/SaleInvoice/Index.jsx"), ["/sale-invoices", "/wholesale-invoices"]);
 const CreateSaleInvoiceRetail = registerLazy(() => import("../pages/SaleInvoice/CreateRetail.jsx"), ["/sale-invoices/create/retail", "/sale-invoices/create-retail"]);
 const CreateSaleInvoiceWholesale = registerLazy(() => import("../pages/SaleInvoice/CreateWholesale.jsx"), ["/wholesale-invoices/create", "/sale-invoices/create/wholesale", "/sale-invoices/create-wholesale"]);
 const BarcodePos = registerLazy(() => import("../pages/SaleInvoice/BarcodePos.jsx"), ["/sale-invoices/pos", "/sale-invoices/barcode-pos"]);
-const EditSaleInvoice = registerLazy(() => import("../pages/SaleInvoice/Edit.jsx"));
-const ShowSaleInvoice = registerLazy(() => import("../pages/SaleInvoice/Show.jsx"));
+const EditSaleInvoice = registerLazy(() => import("../pages/SaleInvoice/Edit.jsx"), ["/sale-invoices/:id/edit"]);
+const ShowSaleInvoice = registerLazy(() => import("../pages/SaleInvoice/Show.jsx"), ["/sale-invoices/:id", "/wholesale-invoices/:id"]);
 const IndexSaleReturn = registerLazy(() => import("../pages/SaleReturn/Index.jsx"), ["/sale-returns"]);
 const CreateSaleReturn = registerLazy(() => import("../pages/SaleReturn/Create.jsx"), ["/sale-returns/create"]);
-const EditSaleReturn = registerLazy(() => import("../pages/SaleReturn/Edit.jsx"));
+const EditSaleReturn = registerLazy(() => import("../pages/SaleReturn/Edit.jsx"), ["/sale-returns/:id/edit"]);
 const PurchaseOrders = registerLazy(() => import("../pages/PurchaseOrders.jsx"), ["/purchase-orders", "/purchase-orders/create"]);
 const PurchaseOrder = registerLazy(() => import("../pages/PurchaseOrder.jsx"), ["/purchase-orders/forecast"]);
 const UserDemandsIndex = registerLazy(() => import("../pages/UserDemand/index.jsx"), ["/user-demands"]);
 const CreateUserDemand = registerLazy(() => import("../pages/UserDemand/Create.jsx"), ["/user-demands/create"]);
 const Dashboard = registerLazy(() => import("../pages/Dashboard.jsx"), ["/dashboard"]);
-const ReportsCenter = registerLazy(() => import("../pages/Reports/index.jsx"), ["/reports"]);
+const ReportsCenter = registerLazy(() => import("../pages/Reports/index.jsx"), [
+  "/reports",
+  "/reports/financial",
+  "/reports/sales-purchases",
+  "/reports/inventory",
+  // Legacy report paths redirect into the center's tabs; preload the
+  // center alongside the tab component registered below.
+  "/reports/cost-of-sale",
+  "/reports/cost-of-sale-detail",
+  "/reports/purchase-detail",
+  "/reports/sale-detail",
+  "/reports/current-stock",
+  "/reports/stock-adjustment",
+  "/reports/product-comprehensive",
+  "/reports/near-expiry-product",
+  "/reports/narcotics",
+  "/reports/net-profit",
+  "/reports/tax-return",
+  "/reports/purchase-returns",
+  "/reports/sale-returns",
+  "/reports/purchase-summary",
+  "/reports/outstanding-aging",
+  "/reports/reorder",
+]);
 const CostOfSaleReport = registerLazy(() => import("../pages/Reports/CostOfSaleReport.jsx"), ["/reports/cost-of-sale"]);
 const CostOfSaleDetailReport = registerLazy(() => import("../pages/Reports/CostOfSaleDetailReport.jsx"), ["/reports/cost-of-sale-detail"]);
 const PurchaseDetailReport = registerLazy(() => import("../pages/Reports/PurchaseDetailReport.jsx"), ["/reports/purchase-detail"]);
@@ -127,12 +139,12 @@ const BackupsIndex = registerLazy(() => import("../pages/Backups/Index.jsx"), ["
 const BarcodeIndex = registerLazy(() => import("../pages/Barcodes/Index.jsx"), ["/barcode-labels"]);
 const StockAdjustmentsIndex = registerLazy(() => import("../pages/stock-adjustments/index.jsx"), ["/stock-adjustments"]);
 const CreateStockAdjustment = registerLazy(() => import("../pages/stock-adjustments/Create.jsx"), ["/stock-adjustments/create"]);
-const ShowStockAdjustment = registerLazy(() => import("../pages/stock-adjustments/Show.jsx"));
+const ShowStockAdjustment = registerLazy(() => import("../pages/stock-adjustments/Show.jsx"), ["/stock-adjustments/:id"]);
 // Stocktake Sessions
 const StocktakeIndex = registerLazy(() => import("../pages/stocktake/index.jsx"), ["/stocktake-sessions"]);
 const CreateStocktake = registerLazy(() => import("../pages/stocktake/Create.jsx"), ["/stocktake-sessions/create"]);
-const StocktakeSession = registerLazy(() => import("../pages/stocktake/Session.jsx"));
-const StocktakeReview = registerLazy(() => import("../pages/stocktake/Review.jsx"));
+const StocktakeSession = registerLazy(() => import("../pages/stocktake/Session.jsx"), ["/stocktake-sessions/:id"]);
+const StocktakeReview = registerLazy(() => import("../pages/stocktake/Review.jsx"), ["/stocktake-sessions/:id/review"]);
 // Stock Disposals & Quarantine
 const StockDisposalsIndex = registerLazy(() => import("../pages/StockDisposals/index.jsx"), ["/stock-disposals"]);
 const CreateStockDisposal = registerLazy(() => import("../pages/StockDisposals/Create.jsx"), ["/stock-disposals/create"]);
@@ -158,10 +170,10 @@ const SupplierLedgerPage = registerLazy(() => import("../pages/Ledger/SupplierLe
 const CustomerLedgerPage = registerLazy(() => import("../pages/Ledger/CustomerLedgerPage.jsx"), ["/customer-ledger"]);
 const UsersIndex = registerLazy(() => import("../pages/users/index.jsx"), ["/users"]);
 const CreateUser = registerLazy(() => import("../pages/users/Create.jsx"), ["/users/create"]);
-const EditUser = registerLazy(() => import("../pages/users/Edit.jsx"));
+const EditUser = registerLazy(() => import("../pages/users/Edit.jsx"), ["/users/:id/edit"]);
 const RolesIndex = registerLazy(() => import("../pages/roles/index.jsx"), ["/roles"]);
 const CreateRole = registerLazy(() => import("../pages/roles/Create.jsx"), ["/roles/create"]);
-const EditRole = registerLazy(() => import("../pages/roles/Edit.jsx"));
+const EditRole = registerLazy(() => import("../pages/roles/Edit.jsx"), ["/roles/:id/edit"]);
 const ActivateLicense = registerLazy(() => import("../pages/ActivateLicenseReal.jsx"), ["/activate"]);
 const UserManual = registerLazy(() => import("../pages/UserManual.jsx"), ["/user-manual"]);
 const PrintPreviews = registerLazy(() => import("../pages/PrintPreviews.jsx"), ["/print-previews"]);

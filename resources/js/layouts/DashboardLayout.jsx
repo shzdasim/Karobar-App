@@ -11,11 +11,18 @@ import PageSkeleton from "../components/PageSkeleton.jsx";
 import SessionExpiryModal from "../components/SessionExpiryModal.jsx";
 import AppUpdateNotification from "../components/AppUpdateNotification.jsx";
 import { Toaster } from "react-hot-toast";
+import { preloadTopRoutesIdle } from "../utils/routePreload.js";
 
 const SIDEBAR_PIN_STORAGE_KEY = "karobar_sidebar_pinned";
 const GLASS_NAV_STORAGE_KEY = "karobar_glass_nav";
 
 export default function DashboardLayout({ children }) {
+  // Perf Batch 3 (audit Q14): warm the counter's top route chunks
+  // during idle time after login (keyboard/topbar navigation never
+  // hover-preloads).
+  useEffect(() => {
+    preloadTopRoutesIdle();
+  }, []);
   const location = useLocation();
   const navigate = useNavigate();
   const { theme } = useTheme();

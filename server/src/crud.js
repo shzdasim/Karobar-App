@@ -62,7 +62,10 @@ function makeCrud(cfg) {
   router.get('/search', requirePerm(permName('view')), async (req, res, next) => {
     try {
       const q = String(req.query.q || '').trim();
-      const limit = Math.max(1, Math.min(parseInt(req.query.limit, 10) || 50, 10000));
+      // Perf Batch 3 (audit Q10): search is a picker lookup — cap at
+      // 250 (was 10,000 = multi-MB payloads). Typing searches server-
+      // side, so anyone past the cap is still findable.
+      const limit = Math.max(1, Math.min(parseInt(req.query.limit, 10) || 50, 250));
       let sql = `SELECT ${searchSelect} FROM ${table}`;
       const params = [];
       if (q !== '') {
