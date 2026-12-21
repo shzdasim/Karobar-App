@@ -19,54 +19,19 @@ import { SignedPrintPreviewFrame } from "@/components/SignedPrintPreview.jsx";
 import { useTheme } from "@/context/ThemeContext";
 import SmtpSetting from "./SmtpSetting.jsx";
 import WhatsAppSetting from "./WhatsAppSetting.jsx";
+import {
+  DEFAULT_CLOSING_NOTE_EN,
+  DEFAULT_CLOSING_NOTE_UR,
+  DEFAULT_WHATSAPP_MESSAGE_EN,
+  DEFAULT_WHATSAPP_MESSAGE_UR,
+} from "@/utils/settingsDefaults.js";
 
-export const DEFAULT_CLOSING_NOTE_EN =
-  "Refrigerated, loose, used, or cut-strip medicines are non-returnable.\nReturn or exchange is accepted within 7 days along with the original bill.\nThank you for your cooperation.";
-
-export const DEFAULT_CLOSING_NOTE_UR =
-  "فریج میڈیسن، کھلی میڈیسن، استعمال شدہ میڈیسن اور کٹی ہوئی میڈیسن ناقابلِ واپسی ہے۔\nواپسی یا تبدیلی 7 دن کے اندر اصل بل کے ہمراہ ہوگی۔\nآپ کے تعاون کا شکریہ۔";
-
-export const DEFAULT_WHATSAPP_MESSAGE_EN = `*{store_name}*
-{store_address}
-Tel: {store_phone}
-────────────────────
-*SALE INVOICE*
-Invoice No: *{invoice_no}*
-Date: {date}
-Customer: {customer_name}
-Items: {items}
-
-*Billing Summary*
-Invoice Total: *{total}*
-Amount Received: {received}
-Balance Due (This Invoice): {balance_due}
-Total Account Balance Due: *{total_balance}*
-
-*Terms & Return Policy:*
-{note}
-
-Please find the official invoice PDF attached for your records.`;
-
-export const DEFAULT_WHATSAPP_MESSAGE_UR = `*{store_name}*
-{store_address}
-فون نمبر: {store_phone}
-────────────────────
-*سیل انوائس / بل کی تفصیل*
-بل نمبر: *{invoice_no}*
-تاریخ: {date}
-محترم کسٹمر: {customer_name}
-آئٹمز کی تعداد: {items}
-
-*بل کا خلاصہ:*
-کل بل: *{total}*
-وصول شدہ رقم: {received}
-بقایا رقم (موجودہ بل): {balance_due}
-کل کھاتہ بقایا: *{total_balance}*
-
-*ضروری ہدایات و شرائط:*
-{note}
-
-مکمل بل پی ڈی ایف (PDF) فائل کی صورت میں منسلک ہے۔`;
+export {
+  DEFAULT_CLOSING_NOTE_EN,
+  DEFAULT_CLOSING_NOTE_UR,
+  DEFAULT_WHATSAPP_MESSAGE_EN,
+  DEFAULT_WHATSAPP_MESSAGE_UR,
+};
 
 const DYNAMIC_MESSAGE_TAGS = [
   { label: "Store Name", tag: "{store_name}" },

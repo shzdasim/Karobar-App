@@ -287,7 +287,11 @@ async function doStartAgent() {
   for (let attempt = 0; attempt < 2; attempt++) {
     lastSpawnExit = null;
     const logFdOut = getLogFd();
-    const child = spawn(process.execPath, [AGENT_SCRIPT], {
+    // Perf Batch 5 (M11): heap cap as a leak bound (~4x measured
+    // idle RSS) — history-sync maps can no longer grow until the
+    // shop PC pages; the supervisor restarts a capped-out sidecar
+    // exactly as it restarts any crashed one.
+    const child = spawn(process.execPath, ['--max-old-space-size=512', AGENT_SCRIPT], {
       // cwd must be a REAL directory: in the packaged app ROOT_DIR is inside
       // the asar (chdir into it fails), so use the storage dir instead. The
       // sidecar resolves all of its own paths from env vars, not from cwd.

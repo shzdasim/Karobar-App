@@ -2,6 +2,7 @@ import { createContext, useContext, useState, useEffect, useCallback, useRef, us
 import { flushSync } from 'react-dom';
 import axios from 'axios';
 import { getButtonTextColor, deriveBrandVariants } from '@/utils/buttonStyles';
+import { loadThemeCss } from '@/utils/themeCss.js';
 import {
   GLASS_WORKSPACES,
   GLASS_WORKSPACE_STORAGE_KEY,
@@ -375,6 +376,7 @@ function applyThemeCssVariables(targetTheme, darkFlag) {
   }
   const themeKey = targetTheme.theme_key || 'apothecary-slate';
   targetTheme = withThemePalette({ ...targetTheme, theme_key: themeKey }, isDark);
+  loadThemeCss(themeKey);
   root.setAttribute('data-theme', themeKey);
   // Windows lite mode: Acrylic blur is expensive on low-memory devices
   // and pointless where backdrop-filter is unsupported — flag it on <html>
@@ -513,6 +515,14 @@ function applyThemeCssVariables(targetTheme, darkFlag) {
 }
 
 const THEME_CACHE_KEY = 'karobar_active_theme_v1';
+
+// Perf Batch 5: start fetching the cached theme's stylesheet chunk as
+// soon as this module loads (parallel with first render) so a
+// glass/windows/neumorphism shop doesn't flash the base theme.
+try {
+  const cachedTheme = JSON.parse(localStorage.getItem(THEME_CACHE_KEY) || 'null');
+  if (cachedTheme?.theme_key) loadThemeCss(cachedTheme.theme_key);
+} catch { /* no cache yet — applyThemeCssVariables loads it */ }
 
 // Every cache write carries the gem workspace (and glass_nav) alongside
 // the theme fields, so a reload restores the exact selection. Both are
@@ -981,6 +991,7 @@ function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
   // the style picked in Settings → Theme.
   useEffect(() => {
     const root = document.documentElement;
+    loadThemeCss(theme.theme_key || 'apothecary-slate');
     root.setAttribute('data-theme', theme.theme_key || 'apothecary-slate');
     root.setAttribute('data-btn-style', theme.button_style || 'modern');
     root.style.setProperty(

@@ -1,7 +1,8 @@
 @import 'tailwindcss' source('../');
-@import './themes/neumorphism.css';
-@import './themes/windows.css';
-@import './themes/glass.css';
+/* Perf Batch 5: themes/neumorphism.css, themes/windows.css and
+   themes/glass.css are no longer bundled here — utils/themeCss.js
+   lazy-loads only the active theme's sheet (all their rules are
+   gated on html[data-theme="..."]). */
 
 /* ============================================================================
    THEME 1: APOTHECARY SLATE — CANONICAL DESIGN TOKENS (docs/design.md v1.1.2)

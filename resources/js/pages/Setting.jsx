@@ -1,16 +1,12 @@
 import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
 import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
-import { useEffect, useRef, useState, useMemo } from "react";
+import { useEffect, useRef, useState, useMemo, lazy, Suspense } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 
-// FilePond
-import { registerPlugin } from "react-filepond";
-import FilePondPluginImagePreview from "filepond-plugin-image-preview";
-import FilePondPluginFileValidateType from "filepond-plugin-file-validate-type";
-import "filepond/dist/filepond.min.css";
-import "filepond-plugin-image-preview/dist/filepond-plugin-image-preview.css";
+// Perf Batch 5: no FilePond import in the shell — GeneralSetting (the
+// only tab rendering it) registers the same plugins itself.
 
 import { usePermissions } from "@/api/usePermissions.js";
 import { useTheme } from "@/context/ThemeContext.jsx";
@@ -35,38 +31,40 @@ import {
   DevicePhoneMobileIcon,
 } from "@heroicons/react/24/solid";
 
-// Setting Components
-import GeneralSetting from "@/components/settings/GeneralSetting.jsx";
-import SaleSystemSetting from "@/components/settings/SaleSystemSetting.jsx";
-import ThemeSetting from "@/components/settings/ThemeSetting.jsx";
-import PrinterSetting from "@/components/settings/PrinterSetting.jsx";
-import ServerDashboard from "@/pages/ServerDashboard.jsx";
-import UserManual from "@/pages/UserManual.jsx";
-import DocumentSharingSetting, {
+// Setting tab components — lazy (Perf Batch 5): opening Settings parses
+// only the shell + the active tab, not all eleven tabs. Tab ids, hash
+// routing, search and roving-tab keyboard behaviour are unchanged.
+const GeneralSetting = lazy(() => import("@/components/settings/GeneralSetting.jsx"));
+const SaleSystemSetting = lazy(() => import("@/components/settings/SaleSystemSetting.jsx"));
+const ThemeSetting = lazy(() => import("@/components/settings/ThemeSetting.jsx"));
+const PrinterSetting = lazy(() => import("@/components/settings/PrinterSetting.jsx"));
+const ServerDashboard = lazy(() => import("@/pages/ServerDashboard.jsx"));
+const UserManual = lazy(() => import("@/pages/UserManual.jsx"));
+const DocumentSharingSetting = lazy(() => import("@/components/settings/DocumentSharingSetting.jsx"));
+const CubeAiSetting = lazy(() => import("@/components/settings/CubeAiSetting.jsx"));
+const ImageFinderSetting = lazy(() => import("@/components/settings/ImageFinderSetting.jsx"));
+const LicenseSetting = lazy(() => import("@/components/settings/LicenseSetting.jsx"));
+const OperatorPinSetting = lazy(() => import("@/components/settings/OperatorPinSetting.jsx"));
+const PharmacyClinicalSetting = lazy(() => import("@/components/settings/PharmacyClinicalSetting.jsx"));
+const FbrSetting = lazy(() => import("@/components/settings/FbrSetting.jsx"));
+const LoyaltySetting = lazy(() => import("@/components/settings/LoyaltySetting.jsx"));
+const InsuranceSetting = lazy(() => import("@/components/settings/InsuranceSetting.jsx"));
+const HomeUseSetting = lazy(() => import("@/components/settings/HomeUseSetting.jsx"));
+const AdvanceTaxSetting = lazy(() => import("@/components/settings/AdvanceTaxSetting.jsx"));
+const ZakatSetting = lazy(() => import("@/components/settings/ZakatSetting.jsx"));
+const RefillSetting = lazy(() => import("@/components/settings/RefillSetting.jsx"));
+const CustomerAppSetting = lazy(() => import("@/components/settings/CustomerAppSetting.jsx"));
+import {
   DEFAULT_CLOSING_NOTE_EN,
   DEFAULT_CLOSING_NOTE_UR,
   DEFAULT_WHATSAPP_MESSAGE_EN,
   DEFAULT_WHATSAPP_MESSAGE_UR,
-} from "@/components/settings/DocumentSharingSetting.jsx";
-import CubeAiSetting from "@/components/settings/CubeAiSetting.jsx";
-import ImageFinderSetting from "@/components/settings/ImageFinderSetting.jsx";
-import LicenseSetting from "@/components/settings/LicenseSetting.jsx";
-import OperatorPinSetting from "@/components/settings/OperatorPinSetting.jsx";
-import PharmacyClinicalSetting, { DEFAULT_STICKER_CONFIG } from "@/components/settings/PharmacyClinicalSetting.jsx";
-import FbrSetting from "@/components/settings/FbrSetting.jsx";
-import LoyaltySetting from "@/components/settings/LoyaltySetting.jsx";
-import InsuranceSetting from "@/components/settings/InsuranceSetting.jsx";
-import HomeUseSetting from "@/components/settings/HomeUseSetting.jsx";
-import AdvanceTaxSetting from "@/components/settings/AdvanceTaxSetting.jsx";
-import ZakatSetting from "@/components/settings/ZakatSetting.jsx";
+  DEFAULT_STICKER_CONFIG,
+} from "@/utils/settingsDefaults.js";
 import { parseZakatSettings } from "@/utils/zakat.js";
 import { parseAdvanceTaxSettings } from "@/utils/advanceTax.js";
-import RefillSetting from "@/components/settings/RefillSetting.jsx";
-import CustomerAppSetting from "@/components/settings/CustomerAppSetting.jsx";
 import { DEFAULT_REFILL_TEMPLATE, parseRefillSettings } from "@/utils/refill.js";
 import { DEFAULT_LOYALTY_WHATSAPP_TEMPLATE, parseExcludedCategoryIds, parseLoyaltySettings } from "@/utils/loyalty.js";
-
-registerPlugin(FilePondPluginImagePreview, FilePondPluginFileValidateType);
 
 // Helper to determine text color based on background brightness
 const getContrastText = (hexColor) => {
@@ -450,8 +448,11 @@ export default function Setting() {
 
   useEffect(() => {
     if (!loading && can.view && activeTab === "general") {
-      const t = setTimeout(() => storeNameRef.current?.focus(), 120);
-      return () => clearTimeout(t);
+      // General tab is a lazy chunk now — retry briefly until it mounts.
+      const timers = [120, 400, 1000].map((ms) =>
+        setTimeout(() => { if (!document.activeElement || document.activeElement === document.body) storeNameRef.current?.focus(); }, ms)
+      );
+      return () => timers.forEach(clearTimeout);
     }
   }, [loading, can.view, activeTab]);
 
@@ -1149,6 +1150,7 @@ export default function Setting() {
             </div>
           </div>
 
+          <Suspense fallback={<div className="p-6 text-sm text-slate-500">Loading…</div>}>
           {activeTab === "general" && (
             <GeneralSetting
               form={form}
@@ -1277,6 +1279,7 @@ export default function Setting() {
           {activeTab === "server-dashboard" && <ServerDashboard />}
 
           {activeTab === "user-manual" && <UserManual />}
+          </Suspense>
 
           {/* Bottom Save Bar */}
           {!["license", "server-dashboard", "user-manual", "customer-app"].includes(activeTab) && (

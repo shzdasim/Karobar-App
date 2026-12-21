@@ -29,7 +29,7 @@ import { usePermissions } from "@/api/usePermissions.js";
 import {
   currentWhatsAppSoundEnabled, playWhatsAppNotificationSound,
 } from "@/utils/whatsappNotificationSound.js";
-import { startVisibilityPoll } from "@/utils/visibilityPoll.js";
+import { startLeaderPoll } from "@/utils/pollerLeader.js";
 
 export const CUSTOMER_APP_POLL_MS = 30000;
 // Perf Batch 2: hidden tabs/windows heartbeat at 60s (new-order
@@ -55,15 +55,18 @@ export function useCustomerAppOrders() {
   pathnameRef.current = pathname;
   const settingsCacheRef = useRef({ at: 0, value: null });
   const inFlightRef = useRef(false);
+  const pollerRef = useRef(null);
 
-  const poll = useCallback(async ({ forceSettings = false } = {}) => {
-    // Perf Batch 2 dedupe: while the Online Orders desk itself is
-    // open it polls the queue every 30s — the badge hook fetching
-    // the same orders + settings beside it was 2 duplicate requests
-    // per cycle. Badge refreshes the moment staff leave the desk
-    // (pathname effect below); alerts were already suppressed there.
-    if (pathnameRef.current.startsWith("/online-orders")) return;
-    if (inFlightRef.current) return;
+  // Perf Batch 5: only the leader tab runs poll(); the result is
+  // broadcast and applied by every tab (applyResult below), so the
+  // badge + new-order alert per tab is unchanged while N tabs make
+  // one request per cycle instead of N. The Batch 2 desk dedupe
+  // (skip while on /online-orders) moves to applyResult's alert
+  // suppression: the leader may be the desk tab, and skipping the
+  // fetch there would starve every other tab's badge/alert.
+  const poll = useCallback(async (request) => {
+    const forceSettings = Boolean(request?.forceSettings);
+    if (inFlightRef.current) return null;
     inFlightRef.current = true;
     try {
     let orderingEnabled = settingsCacheRef.current.value;
@@ -75,105 +78,136 @@ export function useCustomerAppOrders() {
         const { data } = await axios.get("/api/customer-app/settings");
         orderingEnabled = Boolean(Number(data?.ordering_enabled));
         settingsCacheRef.current = { at: Date.now(), value: orderingEnabled };
-        setEnabled(orderingEnabled);
       } catch {
         /* keep last known value; badge poll below still runs */
       }
     }
     if (orderingEnabled === false) {
-      setOpenCount(0);
       receivedRef.current = null; // re-baseline when switched back on
-      return;
+      return { enabled: false, openCount: 0, received: null, alert: null };
     }
     try {
       const { data } = await axios.get("/api/customer-app/orders", {
         params: { channel: "customer_app", per_page: 5, status: "received" },
       });
       const counts = data?.counts?.customer_app || {};
-      setOpenCount(Number(counts.open || 0));
       const received = Number(counts.by_status?.received || 0);
+      let alert = null;
       if (receivedRef.current !== null && received > receivedRef.current) {
-        const fresh = received - receivedRef.current;
-        if (!pathnameRef.current.startsWith("/online-orders")) {
-          // Clickable notification (Malik 2026-12-19): in-app card +
-          // OS notification both open THIS order directly.
-          const newest = (data?.data || [])[0] || null;
-          const target = newest?.id
-            ? `/online-orders/${newest.id}` : "/online-orders";
-          const title = fresh === 1
-            ? `New customer order${newest?.reference ? ` ${newest.reference}` : ""} received`
-            : `${fresh} new customer orders received`;
-          const openOrder = () => {
-            try { window.focus(); } catch { /* ignore */ }
-            navigate(target);
-          };
-          window.dispatchEvent(new CustomEvent("live-notification", {
-            detail: {
-              id: `live-online-order-${newest?.id || Date.now()}`,
-              category: "whatsapp",
-              badge: "Online Order",
-              title,
-              subtitle: "Click to open the order and confirm it.",
-              meta: newest?.customer?.name || newest?.customer_name || "",
-              primaryLabel: "Open order",
-              onPrimary: openOrder,
-            },
-          }));
-          try {
-            if (typeof Notification !== "undefined") {
-              const fire = () => {
-                const n = new Notification(title, {
-                  body: "Click to open the order in Karobar.",
-                  silent: true,
-                });
-                n.onclick = () => { n.close(); openOrder(); };
-              };
-              if (Notification.permission === "granted") fire();
-              else if (Notification.permission === "default") {
-                Notification.requestPermission()
-                  .then((perm) => { if (perm === "granted") fire(); })
-                  .catch(() => {});
-              }
-            }
-          } catch { /* desktop notifications unavailable; card shows */ }
-          if (currentWhatsAppSoundEnabled()) playWhatsAppNotificationSound();
-        }
+        const newest = (data?.data || [])[0] || null;
+        alert = {
+          fresh: received - receivedRef.current,
+          orderId: newest?.id || null,
+          reference: newest?.reference || "",
+          customerName: newest?.customer?.name || newest?.customer_name || "",
+        };
       }
       receivedRef.current = received;
+      return {
+        enabled: orderingEnabled,
+        openCount: Number(counts.open || 0),
+        received,
+        alert,
+      };
     } catch {
       /* badge is best-effort; a failed poll keeps the last value */
+      return null;
     }
     } finally {
       inFlightRef.current = false;
     }
-  }, [canSettings, navigate]);
+  }, [canSettings]);
+
+  // Applied in EVERY tab (leader included): badge, alert (suppressed
+  // on the desk itself, as before), and the baseline a takeover
+  // leader needs so it never re-alerts pre-existing orders.
+  const applyResult = useCallback((result) => {
+    if (!result) return;
+    if (result.enabled !== null && result.enabled !== undefined) {
+      setEnabled(result.enabled);
+    }
+    setOpenCount(result.openCount || 0);
+    receivedRef.current = result.received;
+    const alert = result.alert;
+    if (!alert || pathnameRef.current.startsWith("/online-orders")) return;
+    // Clickable notification (Malik 2026-12-19): in-app card +
+    // OS notification both open THIS order directly.
+    const target = alert.orderId
+      ? `/online-orders/${alert.orderId}` : "/online-orders";
+    const title = alert.fresh === 1
+      ? `New customer order${alert.reference ? ` ${alert.reference}` : ""} received`
+      : `${alert.fresh} new customer orders received`;
+    const openOrder = () => {
+      try { window.focus(); } catch { /* ignore */ }
+      navigate(target);
+    };
+    window.dispatchEvent(new CustomEvent("live-notification", {
+      detail: {
+        id: `live-online-order-${alert.orderId || Date.now()}`,
+        category: "whatsapp",
+        badge: "Online Order",
+        title,
+        subtitle: "Click to open the order and confirm it.",
+        meta: alert.customerName || "",
+        primaryLabel: "Open order",
+        onPrimary: openOrder,
+      },
+    }));
+    try {
+      if (typeof Notification !== "undefined") {
+        const fire = () => {
+          const n = new Notification(title, {
+            body: "Click to open the order in Karobar.",
+            silent: true,
+          });
+          n.onclick = () => { n.close(); openOrder(); };
+        };
+        if (Notification.permission === "granted") fire();
+        else if (Notification.permission === "default") {
+          Notification.requestPermission()
+            .then((perm) => { if (perm === "granted") fire(); })
+            .catch(() => {});
+        }
+      }
+    } catch { /* desktop notifications unavailable; card shows */ }
+    if (currentWhatsAppSoundEnabled()) playWhatsAppNotificationSound();
+  }, [navigate]);
 
   useEffect(() => {
     if (permsLoading || !canView) {
       setOpenCount(0);
       return undefined;
     }
-    poll();
-    const stopPoll = startVisibilityPoll(() => poll(), CUSTOMER_APP_POLL_MS, {
+    // Perf Batch 5: single poller leader across tabs (per-tab
+    // fallback where Web Locks/BroadcastChannel are absent).
+    // Cadence unchanged: 30s while any tab is visible, 60s
+    // heartbeat when every tab is hidden.
+    const poller = startLeaderPoll(poll, CUSTOMER_APP_POLL_MS, {
       hiddenIntervalMs: CUSTOMER_APP_POLL_HIDDEN_MS,
+      key: "customer-app-orders",
+      apply: applyResult,
     });
+    pollerRef.current = poller;
     const onChanged = () => {
-      settingsCacheRef.current.at = 0; // stale even if desk dedupe skips this poll
-      poll({ forceSettings: true });
+      settingsCacheRef.current.at = 0;
+      poller.requestPoll({ forceSettings: true });
     };
     window.addEventListener("customer-app-settings-changed", onChanged);
     return () => {
-      stopPoll();
+      poller.stop();
+      if (pollerRef.current === poller) pollerRef.current = null;
       window.removeEventListener("customer-app-settings-changed", onChanged);
     };
-  }, [permsLoading, canView, poll]);
+  }, [permsLoading, canView, poll, applyResult]);
 
   // Leaving the desk: refresh the badge at once (it was deduped
   // while the desk page owned polling).
   const wasOnDeskRef = useRef(false);
   useEffect(() => {
     const onDesk = pathname.startsWith("/online-orders");
-    if (wasOnDeskRef.current && !onDesk && canView && !permsLoading) poll();
+    if (wasOnDeskRef.current && !onDesk && canView && !permsLoading) {
+      pollerRef.current?.requestPoll();
+    }
     wasOnDeskRef.current = onDesk;
   }, [pathname, canView, permsLoading, poll]);
 

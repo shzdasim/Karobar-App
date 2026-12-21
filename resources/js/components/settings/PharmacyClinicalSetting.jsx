@@ -21,6 +21,9 @@ import { printHtmlViaIframe } from "@/utils/printHelper.js";
 import { resolvePrintGeometry, printMetaTag } from "@/utils/printGeometry.js";
 import ClinicalInteractionRules from "./ClinicalInteractionRules.jsx";
 import { normalizeClinicalCheckMode } from "@/utils/clinicalChecks.js";
+import { DEFAULT_STICKER_CONFIG } from "@/utils/settingsDefaults.js";
+
+export { DEFAULT_STICKER_CONFIG };
 
 const STICKER_SIZE_PRESETS = [
   { value: "72x35", label: "72 × 35 mm (72mm Thermal Roll)", width_mm: 72, height_mm: 35 },
@@ -60,41 +63,6 @@ const STICKER_WEIGHT_OPTIONS = [
   { value: 800, label: "Extra Bold (800)" },
   { value: 900, label: "Black (900)" },
 ];
-
-// Same defaults as .NET (SettingController.ResolveDosageStickerConfig).
-export const DEFAULT_STICKER_CONFIG = {
-  preset_key: "72x35",
-  width_mm: 72,
-  height_mm: 35,
-  printer_mode: "receipt_roll",
-  template: "classic",
-  font_scale: "normal",
-  font_size_header: 9.0,
-  font_size_patient: 8.5,
-  font_size_product: 11.0,
-  font_size_dosage: 10.5,
-  font_size_footer: 8.0,
-  font_weight_header: 800,
-  font_weight_patient: 700,
-  font_weight_product: 900,
-  font_weight_dosage: 800,
-  font_weight_footer: 700,
-  show_shop_name: true,
-  show_invoice_meta: true,
-  show_patient: true,
-  show_quantity: true,
-  show_batch: true,
-  show_expiry: true,
-  show_doctor: false,
-  footer_note: "Keep out of reach of children",
-  margin_top_mm: 0,
-  margin_bottom_mm: 4,
-  margin_left_mm: 0,
-  margin_right_mm: 0,
-  contrast_mode: "high_contrast",
-  scale_mode: "auto",
-  preferred_printer: "",
-};
 
 // Small on/off switch (Node has no shared SettingSwitch component).
 export function ClinicalToggle({ checked, onChange, disabled = false, label = "" }) {

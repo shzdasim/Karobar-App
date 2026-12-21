@@ -50,7 +50,7 @@ import {
   selectFreshMessages,
   unreadTotalFromResponse,
 } from "@/utils/whatsappFresh.js";
-import { startVisibilityPoll } from "@/utils/visibilityPoll.js";
+import { startLeaderPoll } from "@/utils/pollerLeader.js";
 
 export const WHATSAPP_SEEN_TOTAL_KEY = "karobar_whatsapp_inbox_seen_total";
 // 10s: matches the inbox page's own poll, so a new inbound message
@@ -91,18 +91,18 @@ export function useWhatsAppUnread({ onNewInbound } = {}) {
   const knownIdsRef = useRef(new Set());
   const onNewInboundRef = useRef(onNewInbound);
   onNewInboundRef.current = onNewInbound;
-  // The 10s interval and the read-watermark event can fire together; a
-  // second fetch while one is in flight is queued once instead of running
-  // concurrently (two overlapping runs could notify the same batch twice).
-  const inFlightRef = useRef(false);
-  const pendingRef = useRef(false);
+  // Overlapping runs are queued by pollerLeader (a second fetch
+  // while one is in flight runs once after, never concurrently —
+  // two overlapping runs could notify the same batch twice).
 
+  // Perf Batch 5: only the leader tab runs fetchUnread; its result
+  // is broadcast and applied by every tab (applyResult below), so
+  // badge + toast behaviour per tab is unchanged while N tabs make
+  // one request per cycle instead of N. The result carries the
+  // watermark/total so a follower that takes over leadership
+  // continues detection without re-baselining (no missed toast).
   const fetchUnread = useCallback(async () => {
-    if (inFlightRef.current) {
-      pendingRef.current = true;
-      return;
-    }
-    inFlightRef.current = true;
+    let unreadCount = null;
     try {
       // The first poll fetches the inbound total (toast growth
       // detection) plus, on baseline only, the newest LIVE rows to seed
@@ -122,7 +122,7 @@ export function useWhatsAppUnread({ onNewInbound } = {}) {
       // not send inbound_total — fall back to the old probe then.
       const unreadRes = await axios.get("/api/whatsapp/unread").catch(() => null);
       if (unreadRes) {
-        setUnreadCount(unreadTotalFromResponse(unreadRes.data));
+        unreadCount = unreadTotalFromResponse(unreadRes.data);
       }
       let total = unreadRes?.data?.inbound_total;
       if (total === undefined || total === null) {
@@ -131,7 +131,12 @@ export function useWhatsAppUnread({ onNewInbound } = {}) {
             params: { direction: "inbound", per_page: 1 },
           })
           .catch(() => null);
-        if (!totalRes) return;
+        if (!totalRes) {
+          return {
+            unreadCount, fresh: [],
+            watermark: watermarkRef.current, total: prevTotalRef.current,
+          };
+        }
         total = totalRes.data?.total;
       }
       total = Number(total || 0);
@@ -161,7 +166,10 @@ export function useWhatsAppUnread({ onNewInbound } = {}) {
         } catch {
           watermarkRef.current = 0;
         }
-        return;
+        return {
+          unreadCount, fresh: [],
+          watermark: watermarkRef.current, total: prevTotalRef.current,
+        };
       }
 
       if (total > prevTotalRef.current) {
@@ -169,7 +177,10 @@ export function useWhatsAppUnread({ onNewInbound } = {}) {
         // 10s while open) — in that case there is nothing to notify.
         if (total <= seen) {
           prevTotalRef.current = total;
-          return;
+          return {
+            unreadCount, fresh: [],
+            watermark: watermarkRef.current, total: prevTotalRef.current,
+          };
         }
         const growth = total - prevTotalRef.current;
         try {
@@ -198,21 +209,17 @@ export function useWhatsAppUnread({ onNewInbound } = {}) {
           // Advance the watermarks ONLY after a successful read.
           if (maxId > watermarkRef.current) watermarkRef.current = maxId;
           prevTotalRef.current = total;
-          if (fresh.length && onNewInboundRef.current) {
-            try {
-              onNewInboundRef.current(
-                fresh.map((m) => ({
-                  id: m.id,
-                  phone: m.phone,
-                  display_name: names.get(String(m.phone)) || "",
-                  body: m.body,
-                  message_type: m.message_type,
-                }))
-              );
-            } catch {
-              /* a failing toast must not lose the watermark */
-            }
-          }
+          return {
+            unreadCount,
+            fresh: fresh.map((m) => ({
+              id: m.id,
+              phone: m.phone,
+              display_name: names.get(String(m.phone)) || "",
+              body: m.body,
+              message_type: m.message_type,
+            })),
+            watermark: watermarkRef.current, total: prevTotalRef.current,
+          };
         } catch {
           /* badge already updated; the toast is best-effort — the
              watermarks did NOT advance, so the next poll retries. */
@@ -221,13 +228,37 @@ export function useWhatsAppUnread({ onNewInbound } = {}) {
         // Total only drops if rows were deleted / retention-swept.
         prevTotalRef.current = total;
       }
+      return {
+        unreadCount, fresh: [],
+        watermark: watermarkRef.current, total: prevTotalRef.current,
+      };
     } catch {
       /* unread badge is best-effort; a failed poll keeps the last value */
-    } finally {
-      inFlightRef.current = false;
-      if (pendingRef.current) {
-        pendingRef.current = false;
-        fetchUnread();
+      return null;
+    }
+  }, []);
+
+  // Applied in EVERY tab (leader included): badge, toast, and the
+  // detection state a takeover leader needs.
+  const applyResult = useCallback((result) => {
+    if (!result) return;
+    if (result.unreadCount !== null && result.unreadCount !== undefined) {
+      setUnreadCount(result.unreadCount);
+    }
+    if (result.watermark !== null && result.watermark !== undefined) {
+      watermarkRef.current = result.watermark;
+    }
+    if (result.total !== null && result.total !== undefined) {
+      prevTotalRef.current = result.total;
+    }
+    for (const m of result.fresh || []) {
+      if (m?.id) knownIdsRef.current.add(m.id);
+    }
+    if (result.fresh?.length && onNewInboundRef.current) {
+      try {
+        onNewInboundRef.current(result.fresh);
+      } catch {
+        /* a failing toast must not lose the watermark */
       }
     }
   }, []);
@@ -237,22 +268,22 @@ export function useWhatsAppUnread({ onNewInbound } = {}) {
       setUnreadCount(0);
       return;
     }
-    let cancelled = false;
-    const run = () => {
-      if (!cancelled) fetchUnread();
-    };
-    run();
-    const stopPoll = startVisibilityPoll(run, POLL_MS, {
+    // Perf Batch 5: single poller leader across tabs (fallback to
+    // per-tab polling where Web Locks/BroadcastChannel are absent).
+    // Cadence is unchanged: 10s while any tab is visible, 30s
+    // heartbeat when every tab is hidden.
+    const poller = startLeaderPoll(fetchUnread, POLL_MS, {
       hiddenIntervalMs: WHATSAPP_POLL_HIDDEN_MS,
+      key: "whatsapp-unread",
+      apply: applyResult,
     });
-    const onChanged = () => run();
+    const onChanged = () => poller.requestPoll();
     window.addEventListener("whatsapp-unread-changed", onChanged);
     return () => {
-      cancelled = true;
-      stopPoll();
+      poller.stop();
       window.removeEventListener("whatsapp-unread-changed", onChanged);
     };
-  }, [permsLoading, canView, fetchUnread]);
+  }, [permsLoading, canView, fetchUnread, applyResult]);
 
   return { unreadCount };
 }
