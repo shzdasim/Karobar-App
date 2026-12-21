@@ -160,7 +160,9 @@ const headerSorts = {
   'Total Amount': ['total_desc', 'total_asc'],
   'Status': ['status_asc', 'status_desc'],
 };
-const errorMessage = (e) => Object.values(e.response?.data?.errors || {}).flat().join(' ') || e.response?.data?.message || 'Unable to complete this action. Please try again.';
+const errorMessage = (e) => e?.code === 'ECONNABORTED'
+  ? 'This is taking too long. The shop computer may be busy — please tap Retry.'
+  : Object.values(e.response?.data?.errors || {}).flat().join(' ') || e.response?.data?.message || 'Unable to complete this action. Please try again.';
 
 export default function PurchaseOrders() {
   const { id } = useParams();
@@ -175,6 +177,7 @@ export default function PurchaseOrders() {
   const [order, setOrder] = useState(null);
   const [listing, setListing] = useState(null);
   const [page, setPage] = useState(1);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [supplierQuery, setSupplierQuery] = useState('');
   const [supplierFilter, setSupplierFilter] = useState('');
   const [sort, setSort] = useState('newest');
@@ -457,14 +460,14 @@ export default function PurchaseOrders() {
           setOrder(data); const loadedForm = { ...data, items: data.items.map(orderRow) }; setForm(loadedForm); setGuardBaseline(invoiceBaseline(loadedForm)); setSupplier(data.supplier);
           setProducts(data.items.map(i => i.product));
         } else {
-          const { data } = await axios.get('/api/purchase-orders', { params: listingParams(page) });
+          const { data } = await axios.get('/api/purchase-orders', { params: listingParams(page), timeout: 20000 });
           if (alive) setListing(data);
         }
       } catch (e) { if (alive) setError(errorMessage(e)); }
       finally { if (alive) setLoading(false); }
     })();
     return () => { alive = false; };
-  }, [id, creating, editing, page, supplierFilter, sort, selectedDeliveryDate, urgencyFilter, permissionsLoading, has]);
+  }, [id, creating, editing, page, supplierFilter, sort, selectedDeliveryDate, urgencyFilter, permissionsLoading, has, reloadNonce]);
 
   useEffect(() => {
     if (permissionsLoading || !has('purchase-order.generate')) return;
@@ -488,7 +491,7 @@ export default function PurchaseOrders() {
       const nextPage = listing.data.length === 1 && page > 1 ? page - 1 : page;
       if (nextPage !== page) setPage(nextPage);
       else {
-        const { data } = await axios.get('/api/purchase-orders', { params: listingParams(page) });
+        const { data } = await axios.get('/api/purchase-orders', { params: listingParams(page), timeout: 20000 });
         setListing(data);
       }
     } catch (e) { setError(errorMessage(e)); }
@@ -569,7 +572,7 @@ export default function PurchaseOrders() {
     setIsRefreshing(true);
     setError('');
     try {
-      const { data } = await axios.get('/api/purchase-orders', { params: listingParams(page) });
+      const { data } = await axios.get('/api/purchase-orders', { params: listingParams(page), timeout: 20000 });
       setListing(data);
       toast.success('Purchase orders refreshed');
     } catch (e) {
@@ -766,9 +769,12 @@ export default function PurchaseOrders() {
         {error && (
           <div role="alert" className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-xs flex items-center justify-between">
             <span>{error}</span>
-            <button type="button" onClick={() => setError('')} className="p-1 hover:opacity-75">
-              <XMarkIcon className="w-4 h-4" />
-            </button>
+            <span className="flex items-center gap-2 shrink-0">
+              <button type="button" onClick={() => setReloadNonce((n) => n + 1)} className="px-3 py-1.5 rounded-lg bg-red-600 text-white font-bold hover:bg-red-700">Retry</button>
+              <button type="button" onClick={() => setError('')} className="p-1 hover:opacity-75">
+                <XMarkIcon className="w-4 h-4" />
+              </button>
+            </span>
           </div>
         )}
 

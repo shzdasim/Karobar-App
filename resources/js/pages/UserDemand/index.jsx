@@ -43,6 +43,7 @@ export default function UserDemandsIndex() {
 
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const [statusFilter, setStatusFilter] = useState("pending");
   const [stats, setStats] = useState({
     count: 0,
@@ -80,9 +81,11 @@ export default function UserDemandsIndex() {
 
   const fetchDemands = async () => {
     setLoading(true);
+    setLoadError("");
     try {
       const { data } = await axios.get("/api/user-demands", {
         params: { status: statusFilter || undefined, limit: 200 },
+        timeout: 20000,
       });
       setRows(Array.isArray(data?.rows) ? data.rows : []);
       setStats({
@@ -94,7 +97,9 @@ export default function UserDemandsIndex() {
       });
     } catch (err) {
       console.error(err);
-      toast.error("Failed to load user demands.");
+      setLoadError(err?.code === "ECONNABORTED"
+        ? "This is taking too long. The shop computer may be busy — please tap Retry."
+        : "Could not load user demands. Please tap Retry.");
     } finally {
       setLoading(false);
     }
@@ -211,6 +216,13 @@ export default function UserDemandsIndex() {
           </div>
         </div>
       </div>
+
+      {loadError && (
+        <div role="alert" className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-xs flex items-center justify-between gap-3">
+          <span>{loadError}</span>
+          <button type="button" onClick={fetchDemands} disabled={loading} className="px-3 py-1.5 rounded-lg bg-red-600 text-white font-bold hover:bg-red-700 shrink-0">Retry</button>
+        </div>
+      )}
 
       {/* Table */}
       <div className="user-demands-table products-panel overflow-hidden">
