@@ -474,7 +474,7 @@ export const NAV_SECTIONS = [
         name: "Settings",
         path: "/settings",
         icon: "cog",
-        permAny: ["settings.view", "setting.view"],
+        permAny: ["setting.view"],
         aliases: ["settings", "configuration"],
       },
       {

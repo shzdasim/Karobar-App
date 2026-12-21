@@ -139,8 +139,9 @@ test("products: Edit primary, Print barcode/Home issue/Delete in More", () => {
 });
 
 test("ledgers: Dr/Cr hooks kept, rows plain under unified index table", () => {
-  // Customer: invoice/manual debit the customer, payments credit them.
-  assert.match(PAGES.customerLedger, /!isPayment \? "row-debit" : "row-credit"/);
+  // Customer: invoice/manual debit the customer, payments credit them —
+  // except a paid-to-customer row (money_direction "paid"), which debits.
+  assert.match(PAGES.customerLedger, /!isPayment \|\| r\.money_direction === "paid" \? "row-debit" : "row-credit"/);
   // Supplier: invoice/manual credit the supplier, payments debit them.
   assert.match(PAGES.supplierLedger, /isPayment \? "row-debit" : "row-credit"/);
   // Unsaved rows are plain too (no amber pending tint).

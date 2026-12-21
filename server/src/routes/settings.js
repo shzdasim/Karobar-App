@@ -795,6 +795,23 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       && !(typeof updates.logo_path === 'string' && updates.logo_path.startsWith('uploads/'))) {
       delete updates.logo_path;
     }
+    if (updates.home_issue_pin_threshold !== undefined
+      && updates.home_issue_pin_threshold !== null && updates.home_issue_pin_threshold !== '') {
+      const v = Number(updates.home_issue_pin_threshold);
+      if (!Number.isFinite(v) || v < 0 || v > 100000000) {
+        return res.status(422).json({ message: 'The home_issue_pin_threshold must be a number between 0 and 100000000.', errors: { home_issue_pin_threshold: ['Invalid amount.'] } });
+      }
+      updates.home_issue_pin_threshold = Math.round(v * 100) / 100;
+    }
+    // POST must not 500 on a DB whose settings row is missing (GET
+    // creates it, seed normally does): create defaults first.
+    {
+      const existing = (await pool.query('SELECT id FROM settings WHERE id = 1 LIMIT 1'))[0][0];
+      if (!existing) {
+        const cols = Object.keys(SETTING_DEFAULTS).filter((c) => existingCols.has(c));
+        await pool.query(`INSERT INTO settings (id, ${cols.join(', ')}) VALUES (1, ${cols.map(() => '?').join(', ')})`, cols.map((c) => SETTING_DEFAULTS[c]));
+      }
+    }
     const filteredEntries = Object.entries(updates).filter(([k]) => existingCols.has(k));
     if (filteredEntries.length) {
       const sets = filteredEntries.map(([k]) => `\`${k}\` = ?`).join(', ');

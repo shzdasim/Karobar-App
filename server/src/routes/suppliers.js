@@ -23,6 +23,29 @@ function validateAtl(data) {
   return {};
 }
 
+// Supplier name guard (full-page test): "  Acme  " was stored
+// untrimmed, a spaces-only name passed as a real name, and "ACME"
+// duplicated "Acme" (the generic unique check is exact-match, which
+// is case-sensitive on SQLite). Trim, reject blank, and reject a
+// case-insensitive duplicate (trimming stored names too, so a legacy
+// padded row still collides) on create and update alike.
+async function validateSupplierName(data, existing = null) {
+  if (data.name === undefined) return {};
+  if (data.name === null || typeof data.name === 'object') {
+    return { name: ['The name field is required.'] };
+  }
+  data.name = String(data.name).trim();
+  if (data.name === '') return { name: ['The name field is required.'] };
+  // Unchanged name on update (case/padding aside) never blocks the
+  // edit — a legacy duplicate pair stays editable until renamed.
+  if (existing && String(existing.name || '').trim().toLowerCase() === data.name.toLowerCase()) return {};
+  const [dup] = existing
+    ? await pool.query('SELECT id FROM suppliers WHERE LOWER(TRIM(name)) = LOWER(?) AND id != ? LIMIT 1', [data.name, existing.id])
+    : await pool.query('SELECT id FROM suppliers WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1', [data.name]);
+  if (dup.length) return { name: ['The name has already been taken.'] };
+  return {};
+}
+
 const SUPPLIER_FIELDS = ['name', 'address', 'phone', 'credit_limit', 'credit_days', 'email',
   'tax_number', 'tax_status', 'expiry_return_policy', 'expiry_return_months',
   'expiry_return_days', 'expiry_return_notes', 'atl_status', 'atl_verified_at'];
@@ -41,14 +64,14 @@ const crud = makeCrud({
   exportHeaders: ['name', 'address', 'phone', 'email', 'credit_limit', 'credit_days', 'tax_number', 'tax_status'],
   exportRow: (s) => [s.name, s.address, s.phone, s.email, s.credit_limit, s.credit_days, s.tax_number, s.tax_status],
   beforeStore: async (b, data) => {
-    if (!data.name) return false;
+    if (data.name === undefined) return { __validationErrors: { name: ['The name field is required.'] } };
     // SWEEP2-A1-BUG-10: same email / credit_limit validation as customers.
-    const errors = { ...validatePartyContact(data), ...validateAtl(data) };
+    const errors = { ...(await validateSupplierName(data)), ...validatePartyContact(data), ...validateAtl(data) };
     if (Object.keys(errors).length) return { __validationErrors: errors };
     return data;
   },
-  beforeUpdate: async (b, data) => {
-    const errors = { ...validatePartyContact(data), ...validateAtl(data) };
+  beforeUpdate: async (b, data, existing) => {
+    const errors = { ...(await validateSupplierName(data, existing)), ...validatePartyContact(data), ...validateAtl(data) };
     if (Object.keys(errors).length) return { __validationErrors: errors };
     return data;
   },

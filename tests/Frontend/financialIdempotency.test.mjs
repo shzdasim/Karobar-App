@@ -34,6 +34,11 @@ test('covered financial mutations are recognised, others are not', () => {
     ['post', '/api/stock-adjustments'],
     ['post', '/api/supplier-ledger/settle-invoice'],
     ['post', '/api/hr/payroll-runs/1/pay-all'],
+    // Full-page test: HR advance edit/delete move treasury money and
+    // are covered server-side; the frontend mirror must send keys.
+    ['put', '/api/hr/advances/7'],
+    ['delete', '/api/hr/advances/7'],
+    ['post', '/api/sale-invoices/9/convert-home-use'],
     ['post', '/api/invoice-drafts/9/post'],
     // Phase 1A: PO receive carries a header key too (server-mode
     // mandatory idempotency); receipt_key mechanism unchanged.

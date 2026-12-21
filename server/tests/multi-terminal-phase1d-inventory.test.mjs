@@ -46,6 +46,10 @@ test('1D gap writers are covered', () => {
     // key records; insurance payments keep their own key column).
     ['POST', '/api/hr/advances/123/reverse'],
     ['POST', '/api/hr/advances/123/cheque-status'],
+    // Full-page test: advance edit/delete reverse + repost treasury
+    // money and were the only unclassified mutating routes.
+    ['PUT', '/api/hr/advances/123'],
+    ['DELETE', '/api/hr/advances/123'],
     ['POST', '/api/expenses/123/cheque-status'],
     ['POST', '/api/insurance/claims/123/transition'],
     ['POST', '/api/insurance/claims/123/payments/456/cheque-status'],
@@ -69,6 +73,9 @@ test('post-1D feature writers are classified with their own guards', () => {
     ['POST', '/api/refills/plans/123/reorder', 'draft'],
     ['POST', '/api/zakat/snapshots/123/payments', 'admin'],
     ['DELETE', '/api/clinical/interaction-rules/123', 'master-data'],
+    // Template-literal loop routes, now enumerated (reject/skip).
+    ['POST', '/api/image-finder/candidates/123/reject', 'metadata'],
+    ['POST', '/api/image-finder/candidates/123/skip', 'metadata'],
   ]) {
     const c = w.classifyRoute(method, path);
     assert.equal(c.kind, 'excluded', `${method} ${path}`);

@@ -177,7 +177,7 @@ export default function TopNavigation() {
       key: "system",
       icon: <Cog6ToothIcon className="w-5 h-5" />,
       items: [
-        { name: "Settings", path: "/settings", icon: <Cog6ToothIcon className="w-5 h-5" />, perm: "settings.view" },
+        { name: "Settings", path: "/settings", icon: <Cog6ToothIcon className="w-5 h-5" />, perm: "setting.view" },
         { name: "Users", path: "/users", icon: <UserGroupIcon className="w-5 h-5" />, permAny: ["user.view", "user.manage"] },
         { name: "Roles", path: "/roles", icon: <KeyIcon className="w-5 h-5" />, perm: "role.view" },
         { name: "Backups & Storage", path: "/backups", icon: <ServerIcon className="w-5 h-5" />, perm: "backup.view" },

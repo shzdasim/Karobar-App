@@ -495,6 +495,11 @@ export default function AppRoutes() {
             </AuthGuard>
           }
         />
+
+        {/* Catch-all (full-page test): an unknown/typo path rendered a
+            blank page. Send it to the dashboard instead — the protected
+            shell there still bounces a signed-out visitor to login. */}
+        <Route path="*" element={<Navigate to="/dashboard" replace />} />
       </Routes>
     </Suspense>
   );

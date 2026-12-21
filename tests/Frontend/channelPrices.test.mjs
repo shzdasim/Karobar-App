@@ -122,7 +122,9 @@ test('wholesale form: no walk-in auto-default, named customer required + focus',
   assert.match(src, /WHOLESALE_CUSTOMER_REQUIRED/);
   assert.match(src, /cannot be saved for Walk-In, the default customer, or with no customer/);
   assert.match(src, /isWalkInOrDefaultCustomer/);
-  assert.match(src, /customerSelectRef\.current\?\.focus/);
+  // Focus goes through focusSoon (perf batch: no 40ms setTimeout tax),
+  // targeting the customer selector wrapper.
+  assert.match(src, /focusSoon\(\(\) => customerSelectRef\.current\)/);
   assert.match(src, /data-testid="wholesale-customer-select"/);
   assert.match(src, /Select named wholesale customer/);
   // Submit validates before saving, cash and credit alike.

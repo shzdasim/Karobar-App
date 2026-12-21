@@ -85,7 +85,7 @@ export default function UserForm({ onSubmit, initial, submitting }) {
         roles: asArray(initial.roles)
           .map((r) => (typeof r === "string" ? r : r?.name))
           .filter(Boolean),
-        permissions: asArray(initial.permissions)
+        permissions: asArray(initial.direct_permissions ?? initial.permissions)
           .map((p) => (typeof p === "string" ? p : p?.name))
           .filter(Boolean),
       });

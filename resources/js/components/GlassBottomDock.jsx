@@ -143,7 +143,7 @@ export const DOCK_MAIN_ITEMS = [
     permAny: ["report.view", "reports.view", "sale-invoice.view"],
     match: ["/reports"],
   },
-  { name: "Settings", path: "/settings", icon: icon(Cog6ToothIcon), permAny: ["settings.view", "setting.view"] },
+  { name: "Settings", path: "/settings", icon: icon(Cog6ToothIcon), permAny: ["setting.view"] },
 ];
 
 // Everything else, grouped EXACTLY like the sidebar sections

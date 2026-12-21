@@ -371,7 +371,7 @@ function buildSharePdfBuffer(meta, ctx) {
       const drawTable = ({ headers, rows, aligns, widths, footer }) => {
         const totalW = widths.reduce((a, b) => a + b, 0);
         const cols = widths.map((w) => (w / totalW) * pageW);
-        const cellPad = isThermal ? 2 : (isCompact ? 2.5 : 4);
+        const cellPad = isThermal ? 1 : (isCompact ? 2.5 : 4);
         const drawRow = (cells, { bold = false, header = false } = {}) => {
           doc.font('Helvetica-Bold').fontSize(isThermal ? base - 1 : base - 0.5);
           const cellFontSize = isThermal ? base - 1 : base - 0.5;
@@ -438,9 +438,9 @@ function buildSharePdfBuffer(meta, ctx) {
           // 2026-12-20): product name, quantity (pack), pack price,
           // discount %, subtotal.
           headers = ['#', 'Item', 'Pack Qty', 'Pack Price', 'Disc %', 'Subtotal'];
-          // Item column widened for the dim-fix font (9.5pt bold):
-          // product names wrapped word-per-line at the old width.
-          widths = [0.3, 2.05, 0.95, 1.3, 1.2, 1.55];
+          // Item widest: Disc % column (2026-12-20) must not squeeze
+          // product names into word-per-line wrapping on thermal.
+          widths = [0.25, 2.55, 0.95, 1.2, 1.3, 1.45];
           aligns = ['left', 'left', 'right', 'right', 'right', 'right'];
           rows = items.map((it, i) => [
             String(i + 1),
@@ -478,11 +478,11 @@ function buildSharePdfBuffer(meta, ctx) {
           });
         } else {
           headers = ['#', 'Item'];
-          widths = isThermal ? [0.3, 2.05] : [0.5, 4.3];
+          widths = isThermal ? [0.25, 2.55] : [0.5, 4.3];
           aligns = ['left', 'left'];
           if (showCode && !isBarcode && !isThermal) { headers.push('Code'); widths.push(1.2); aligns.push('left'); }
           headers.push('Qty', 'Price', 'Disc %', 'Amount');
-          widths.push(...(isThermal ? [0.75, 1.3, 1.2, 1.55] : [0.8, 1.25, 0.9, 1.35]));
+          widths.push(...(isThermal ? [0.75, 1.2, 1.3, 1.45] : [0.8, 1.25, 0.9, 1.35]));
           aligns.push('right', 'right', 'right', 'right');
           if (showBarcodeValue && !isThermal) { headers.push('Barcode'); widths.push(1.6); aligns.push('right'); }
           rows = items.map((it, i) => {

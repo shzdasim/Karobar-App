@@ -207,12 +207,12 @@ async function historyChat(phone, unreadCount, conversationTimestamp, messages =
   return r.json;
 }
 
-async function event(phone, id, ts, source) {
+async function event(phone, id, ts, source, remoteJid) {
   const r = await api('/api/whatsapp/agent/events', {
     method: 'POST', key: AGENT_KEY,
     body: {
       event_type: 'message', provider_message_id: id,
-      remote_jid: phone ? `${phone}@s.whatsapp.net` : '923099999999@s.whatsapp.net',
+      remote_jid: remoteJid || (phone ? `${phone}@s.whatsapp.net` : '923099999999@s.whatsapp.net'),
       phone, message_timestamp: ts, message_type: 'text', body: `msg ${id}`,
       ...(source ? { source } : {}),
     },
@@ -237,13 +237,13 @@ test('GET /unread sums per-chat unread; /read zeroes, stamps watermark, sends re
     { provider_message_id: 'UB-P1-2', remote_jid: `${P1}@s.whatsapp.net`, phone: P1, direction: 'inbound', message_type: 'text', body: 'two', message_timestamp: OLD + 200 },
   ]);
   assert.equal(await convUnread(P1), 3);
-  assert.deepEqual(await unread(), { ok: true, unread_total: 3, unread_chats: 1 });
+  { const b = await unread(); assert.equal(b.unread_total, 3); assert.equal(b.unread_chats, 1); assert.equal(b.inbound_total, 2); }
 
   const beforeSec = Math.floor(Date.now() / 1000);
   const r = await readChat(P1);
   assert.equal(r.ok, true); assert.equal(r.phone, P1); assert.equal(r.unread_count, 0); assert.equal(r.receipt_sent, true); assert.ok(Number(r.last_read_at) >= beforeSec);
   assert.equal(await convUnread(P1), 0);
-  assert.deepEqual(await unread(), { ok: true, unread_total: 0, unread_chats: 0 });
+  { const b = await unread(); assert.equal(b.unread_total, 0); assert.equal(b.unread_chats, 0); }
 
   // Watermark stamped: now-ish, pointing at the newest inbound row.
   const row = contactRow(P1);
@@ -356,7 +356,7 @@ test('live/offline increments only for messages newer than the watermark; histor
 test('orphan inbound rows (no contact) do not inflate GET /unread', async () => {
   const beforeBadge = await unread();
   // Inbound with no phone at all: stored, but no contact row exists.
-  await event('', 'UB-ORPHAN-1', OLD + 400, 'live');
+  await event('', 'UB-ORPHAN-1', OLD + 400, 'live', '28110661619766@lid');
   // A real chat with unread, then its contact row is deleted under its
   // messages (the >500/orphan shape): messages remain, badge must not.
   await historyChat(P3, 5, OLD + 500, [
@@ -501,4 +501,12 @@ test('LID merge carries the read watermark to the unified phone row', async () =
   assert.equal(Number(row.unread_count), 0, 'unified row stays read');
   await chatState(REAL, -1);
   assert.equal(Number(contactRow(REAL).unread_count), 0, 'stale -1 cannot resurrect after merge');
+});
+
+test('phone derived from PN remote_jid when phone empty; read clears it', async () => {
+  const DERIVED = '923077777777';
+  await event('', 'UB-DERIVED-1', future(3800), 'live', `${DERIVED}@s.whatsapp.net`);
+  assert.equal(await convUnread(DERIVED), 1, 'derived PN contact badges +1');
+  await readChat(DERIVED);
+  assert.equal(await convUnread(DERIVED), 0);
 });

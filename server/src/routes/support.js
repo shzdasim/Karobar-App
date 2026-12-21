@@ -824,7 +824,11 @@ router.post('/user-demands', requirePerm('user-demands.create'), async (req, res
       return validationError(res, { items: ['Please select at least one product.'] });
     }
 
-    const created = [];
+    // Atomic multi-item create (full-page test): validate EVERY item
+    // first, then insert all in one transaction. The old loop inserted
+    // as it went, so item 2 failing (bad product/customer) left item 1
+    // already saved — a partial demand the operator never confirmed.
+    const prepared = [];
     for (let idx = 0; idx < itemsInput.length; idx++) {
       const item = itemsInput[idx] || {};
       const productId = item.product_id ? Number(item.product_id) : null;
@@ -861,12 +865,28 @@ router.post('/user-demands', requirePerm('user-demands.create'), async (req, res
       const finalName = requestedName || `Product #${productId}`;
       if (await checkStringLengths(res, 'user_demands', { requested_name: finalName, notes: item.notes })) return;
       const qty = Math.max(1, Number(item.requested_quantity || 1) || 1);
-      const [ins] = await pool.query(
-        'INSERT INTO user_demands (product_id, requested_by, requested_name, requested_quantity, notes, status, customer_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        [productId, req.user.id, finalName, qty, item.notes || null, 'pending', custId || null]
-      );
-      const [rows] = await pool.query('SELECT * FROM user_demands WHERE id = ? LIMIT 1', [ins.insertId]);
-      if (rows.length) created.push(serialize(rows[0]));
+      prepared.push([productId, req.user.id, finalName, qty, item.notes || null, 'pending', custId || null]);
+    }
+
+    const conn = await pool.getConnection();
+    let created;
+    try {
+      await conn.beginTransaction();
+      created = [];
+      for (const params of prepared) {
+        const [ins] = await conn.query(
+          'INSERT INTO user_demands (product_id, requested_by, requested_name, requested_quantity, notes, status, customer_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          params
+        );
+        const [rows] = await conn.query('SELECT * FROM user_demands WHERE id = ? LIMIT 1', [ins.insertId]);
+        if (rows.length) created.push(serialize(rows[0]));
+      }
+      await conn.commit();
+    } catch (e) {
+      await conn.rollback().catch(() => {});
+      throw e;
+    } finally {
+      conn.release();
     }
 
     res.status(201).json(Array.isArray(b.items) ? { created, count: created.length } : (created[0] || {}));
