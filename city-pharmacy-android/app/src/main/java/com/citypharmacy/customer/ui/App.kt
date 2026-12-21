@@ -1,5 +1,6 @@
 package com.citypharmacy.customer.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -86,6 +87,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -185,6 +187,30 @@ private fun CityPharmacyContent(
     // wall in front of the catalogue.
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    // System Back mirrors the on-screen back arrows (ShellLogic
+    // .backTarget): drawer closes first, sub-screens go to their
+    // parent, main tabs go HOME, and on HOME the handler is disabled
+    // so Back keeps its system default (exit). Dialogs / bottom
+    // sheets dismiss themselves on Back before this runs.
+    val backTarget = ShellLogic.backTarget(
+        screenName = state.screen.name,
+        drawerOpen = drawerState.isOpen,
+        detailReturnName = state.detailReturn.name,
+        authReturnName = state.authReturn.name,
+    )
+    BackHandler(enabled = backTarget != null) {
+        when (backTarget) {
+            ShellLogic.BACK_CLOSE_DRAWER ->
+                scope.launch { drawerState.close() }
+            // Same exit-from-auth path as the auth screen's own arrow
+            // (also clears any auth error), wherever it lands.
+            else -> if (state.screen == Screen.AUTH) {
+                viewModel.browseAsGuest()
+            } else {
+                backTarget?.let { viewModel.go(Screen.valueOf(it)) }
+            }
+        }
+    }
     val mainScreens = setOf(
         Screen.HOME, Screen.DEALS, Screen.PRESCRIPTION, Screen.ACCOUNT,
     )
@@ -1293,20 +1319,41 @@ private fun BundleDiscountCard(discount: BundleDiscount) {
 private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
     val profile = state.catalogue.profile
     val defaultAddress = state.defaultAddress
-    var name by remember { mutableStateOf(state.account?.name ?: "") }
-    var phone by remember { mutableStateOf(state.account?.phoneE164 ?: "") }
-    var address by remember { mutableStateOf(defaultAddress?.address ?: "") }
-    var area by remember { mutableStateOf(defaultAddress?.area ?: "") }
-    var addressLabel by remember { mutableStateOf(defaultAddress?.label ?: "Home") }
-    var latitude by remember { mutableStateOf(defaultAddress?.latitude) }
-    var longitude by remember { mutableStateOf(defaultAddress?.longitude) }
-    var selectedAddressId by remember { mutableStateOf(defaultAddress?.id) }
-    var doctorName by remember { mutableStateOf(state.savedDoctorName) }
-    var patientName by remember {
+    // rememberSaveable (explicit keys): typed checkout details survive
+    // rotation and process death instead of resetting to the account /
+    // default-address prefill. Nothing secret is typed here.
+    var name by rememberSaveable(key = "checkout_name") {
+        mutableStateOf(state.account?.name ?: "")
+    }
+    var phone by rememberSaveable(key = "checkout_phone") {
+        mutableStateOf(state.account?.phoneE164 ?: "")
+    }
+    var address by rememberSaveable(key = "checkout_address") {
+        mutableStateOf(defaultAddress?.address ?: "")
+    }
+    var area by rememberSaveable(key = "checkout_area") {
+        mutableStateOf(defaultAddress?.area ?: "")
+    }
+    var addressLabel by rememberSaveable(key = "checkout_address_label") {
+        mutableStateOf(defaultAddress?.label ?: "Home")
+    }
+    var latitude by rememberSaveable(key = "checkout_latitude") {
+        mutableStateOf(defaultAddress?.latitude)
+    }
+    var longitude by rememberSaveable(key = "checkout_longitude") {
+        mutableStateOf(defaultAddress?.longitude)
+    }
+    var selectedAddressId by rememberSaveable(key = "checkout_address_id") {
+        mutableStateOf(defaultAddress?.id)
+    }
+    var doctorName by rememberSaveable(key = "checkout_doctor") {
+        mutableStateOf(state.savedDoctorName)
+    }
+    var patientName by rememberSaveable(key = "checkout_patient") {
         mutableStateOf(state.savedPatientName.ifBlank { state.account?.name ?: "" })
     }
-    var orderNote by remember { mutableStateOf("") }
-    var couponCode by remember { mutableStateOf("") }
+    var orderNote by rememberSaveable(key = "checkout_note") { mutableStateOf("") }
+    var couponCode by rememberSaveable(key = "checkout_coupon") { mutableStateOf("") }
     var showMap by remember { mutableStateOf(false) }
     var addingAddress by remember { mutableStateOf(false) }
     var formError by remember { mutableStateOf<String?>(null) }

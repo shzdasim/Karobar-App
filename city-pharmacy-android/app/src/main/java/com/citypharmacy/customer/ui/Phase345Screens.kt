@@ -71,6 +71,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -861,12 +862,27 @@ fun AddressEditorDialog(
     onDismiss: () -> Unit,
     onSave: (SavedAddress) -> Unit,
 ) {
-    var label by remember { mutableStateOf(initial.label) }
-    var address by remember { mutableStateOf(initial.address) }
-    var area by remember { mutableStateOf(initial.area) }
-    var latitude by remember { mutableStateOf(initial.latitude) }
-    var longitude by remember { mutableStateOf(initial.longitude) }
-    var isDefault by remember { mutableStateOf(initial.isDefault) }
+    // Saveable so a half-typed address survives rotation/process
+    // death; keyed by the edited address id so reopening the editor
+    // for a different address never restores the previous one's text.
+    var label by rememberSaveable(initial.id, key = "address_label") {
+        mutableStateOf(initial.label)
+    }
+    var address by rememberSaveable(initial.id, key = "address_address") {
+        mutableStateOf(initial.address)
+    }
+    var area by rememberSaveable(initial.id, key = "address_area") {
+        mutableStateOf(initial.area)
+    }
+    var latitude by rememberSaveable(initial.id, key = "address_latitude") {
+        mutableStateOf(initial.latitude)
+    }
+    var longitude by rememberSaveable(initial.id, key = "address_longitude") {
+        mutableStateOf(initial.longitude)
+    }
+    var isDefault by rememberSaveable(initial.id, key = "address_is_default") {
+        mutableStateOf(initial.isDefault)
+    }
     var showMap by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -1001,12 +1017,16 @@ fun MapPinPickerDialog(
     onConfirm: (Double, Double) -> Unit,
 ) {
     val context = LocalContext.current
-    var latitude by remember { mutableStateOf(initialLatitude) }
-    var longitude by remember { mutableStateOf(initialLongitude) }
-    var latText by remember {
+    var latitude by rememberSaveable(key = "map_latitude") {
+        mutableStateOf(initialLatitude)
+    }
+    var longitude by rememberSaveable(key = "map_longitude") {
+        mutableStateOf(initialLongitude)
+    }
+    var latText by rememberSaveable(key = "map_lat_text") {
         mutableStateOf(initialLatitude?.let { "%.6f".format(it) } ?: "")
     }
-    var lngText by remember {
+    var lngText by rememberSaveable(key = "map_lng_text") {
         mutableStateOf(initialLongitude?.let { "%.6f".format(it) } ?: "")
     }
     var locationNote by remember { mutableStateOf<String?>(null) }

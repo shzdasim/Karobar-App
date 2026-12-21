@@ -9,6 +9,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /**
  * Phase 1 shell rules: bottom-nav mapping, guest gate (browse free,
@@ -54,6 +55,119 @@ class Phase1ShellTest {
         assertEquals("HOME", ShellLogic.guestBrowseTarget("CHECKOUT"))
         assertEquals("HOME", ShellLogic.guestBrowseTarget("AUTH"))
         assertEquals("HOME", ShellLogic.guestBrowseTarget("STATUS"))
+    }
+
+    // ---- system Back routing (mirrors the on-screen arrows) ----
+
+    @Test fun backOnHomeExitsByDefault() {
+        assertNull(ShellLogic.backTarget("HOME", drawerOpen = false))
+    }
+
+    @Test fun backClosesOpenDrawerFirst() {
+        listOf("HOME", "DEALS", "CHECKOUT").forEach {
+            assertEquals(
+                it,
+                ShellLogic.BACK_CLOSE_DRAWER,
+                ShellLogic.backTarget(it, drawerOpen = true),
+            )
+        }
+    }
+
+    @Test fun backFromMainTabsGoesHome() {
+        listOf("DEALS", "PRESCRIPTION", "ACCOUNT").forEach {
+            assertEquals(it, "HOME", ShellLogic.backTarget(it, drawerOpen = false))
+        }
+    }
+
+    @Test fun backFromSubScreensGoesToParent() {
+        assertEquals("CART", ShellLogic.backTarget("CHECKOUT", false))
+        assertEquals("ORDERS", ShellLogic.backTarget("STATUS", false))
+        assertEquals("ACCOUNT", ShellLogic.backTarget("ORDERS", false))
+        listOf("CART", "PRODUCTS", "INFO", "FAVOURITES", "ADDRESSES")
+            .forEach {
+                assertEquals(it, "HOME", ShellLogic.backTarget(it, false))
+            }
+    }
+
+    @Test fun backFromDetailReturnsWhereItWasOpenedFrom() {
+        assertEquals(
+            "HOME",
+            ShellLogic.backTarget("PRODUCT_DETAIL", false, detailReturnName = "HOME"),
+        )
+        assertEquals(
+            "DEALS",
+            ShellLogic.backTarget("PRODUCT_DETAIL", false, detailReturnName = "DEALS"),
+        )
+        // Degenerate self-return can never trap Back on the detail.
+        assertEquals(
+            "PRODUCTS",
+            ShellLogic.backTarget(
+                "PRODUCT_DETAIL", false, detailReturnName = "PRODUCT_DETAIL",
+            ),
+        )
+    }
+
+    @Test fun backFromAuthReturnsToBrowsableScreenOnly() {
+        assertEquals(
+            "CART",
+            ShellLogic.backTarget("AUTH", false, authReturnName = "CART"),
+        )
+        // Interrupted checkout/status cannot be re-entered as guest.
+        assertEquals(
+            "HOME",
+            ShellLogic.backTarget("AUTH", false, authReturnName = "CHECKOUT"),
+        )
+        assertEquals(
+            "HOME",
+            ShellLogic.backTarget("AUTH", false, authReturnName = "ACCOUNT"),
+        )
+    }
+
+    // ---- backup / device-transfer exclusions ----
+
+    private fun resXml(name: String): String {
+        // Unit tests run from the app module dir (Gradle) or the
+        // project dir (some IDEs); accept either.
+        val candidates = listOf(
+            File("src/main/res/xml/$name"),
+            File("app/src/main/res/xml/$name"),
+        )
+        val file = candidates.firstOrNull { it.isFile }
+        assertTrue("missing $name", file != null)
+        return file!!.readText()
+    }
+
+    @Test fun backupRulesExcludeEverythingSensitive() {
+        val full = resXml("backup_rules.xml")
+        val extraction = resXml("data_extraction_rules.xml")
+        // No blanket (or any) include may creep back in.
+        assertFalse(full.contains("<include"))
+        assertFalse(extraction.contains("<include"))
+        // Both Android 12+ channels are ruled explicitly.
+        assertTrue(extraction.contains("<cloud-backup>"))
+        assertTrue(extraction.contains("<device-transfer>"))
+        listOf(full, extraction).forEach { xml ->
+            assertTrue(xml.contains("city_pharmacy.xml"))
+            assertTrue(xml.contains("prescription_captures/"))
+            // Domain-wide excludes cover Firebase Auth sharedprefs,
+            // the Firestore database and any future local store.
+            listOf("root", "file", "database", "sharedpref", "external")
+                .forEach { domain ->
+                    assertTrue(
+                        domain,
+                        xml.contains(
+                            "<exclude domain=\"$domain\" path=\".\" />",
+                        ),
+                    )
+                }
+        }
+        // Device-transfer repeats the excludes, not just cloud-backup:
+        // every domain-wide exclude appears in both sections.
+        assertEquals(
+            2,
+            extraction.split("<exclude domain=\"sharedpref\" path=\".\" />")
+                .size - 1,
+        )
     }
 
     // ---- onboarding once-only ----

@@ -1,4 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Auto Backup rules for Android 11 and lower
+     (android:fullBackupContent). Android 12+ uses
+     data_extraction_rules.xml instead; keep the two in step.
+     Policy: back up NOTHING. See the excludes below. -->
 <full-backup-content>
-    <include domain="sharedpref" path="." />
+    <!-- Named sensitive stores (also covered by the domain-wide
+         excludes below; named here so the intent is auditable):
+         city_pharmacy.xml holds saved addresses, cart, placed-order
+         history, refill reminders, doctor/patient names and
+         prescription references; Firebase Auth keeps its session in
+         its own sharedpref files, Firestore keeps its cache in a
+         database, and prescription camera captures live under
+         files/prescription_captures/. -->
+    <exclude domain="sharedpref" path="city_pharmacy.xml" />
+    <exclude domain="file" path="prescription_captures/" />
+    <!-- Domain-wide: nothing else on this phone is worth backing
+         up. The catalogue and account live on the server; every
+         local store is either sensitive (above) or trivially
+         re-created (onboarding flag, recent searches). A restored
+         or transferred phone therefore starts fresh and the
+         customer simply logs in again — no session, address,
+         order history or prescription photo ever leaves the
+         device through backup or device-to-device transfer. -->
+    <exclude domain="root" path="." />
+    <exclude domain="file" path="." />
+    <exclude domain="database" path="." />
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="external" path="." />
 </full-backup-content>

@@ -28,8 +28,18 @@
 #              (parser unit checks only; no adb/device needed)
 #
 # Exit code: 0 = every assertion passed, 1 = at least one FAIL.
+# There are no silent skips: a journey step that cannot be reached or
+# tapped is a FAIL, so a broken screen can never hide as a green run.
 # The workflow job is continue-on-error, so a red flow never blocks a
-# release; the report + artifacts are the evidence.
+# release, but the workflow copies assertions.txt into the run summary
+# and raises an error annotation on any FAIL -- visible without
+# downloading artifacts.
+#
+# Label casing is the hierarchy's, not the source string's: PrimaryButton
+# / SecondaryButton uppercase their label (CityComponents.kt), so the
+# guest profile button reads "LOGIN / REGISTER" on screen even though
+# App.kt passes "Login / Register". Exact-match needles must use the
+# rendered case.
 
 set -u
 
@@ -45,7 +55,6 @@ HIER="$OUT/hierarchy"
 REPORT="$OUT/assertions.txt"
 FAILURES=0
 PASSES=0
-SKIPS=0
 STEP_NO=0
 VIDEO_STARTED=0
 
@@ -87,6 +96,7 @@ if [ "${EMULATOR_FLOW_SELF_TEST:-0}" = "1" ]; then
 <node text="Search for &quot;Panadol&quot;" content-desc="" bounds="[60,300][1020,420]"/>
 <node text="" content-desc="Increase quantity" bounds="[700,1500][800,1600]"/>
 <node text="Add to cart · Rs 120" content-desc="" bounds="[60,2100][1020,2220]"/>
+<node text="LOGIN / REGISTER" content-desc="" bounds="[60,1700][1020,1830]"/>
 </node></hierarchy>
 XMLEOF
   fail=0
@@ -94,10 +104,15 @@ XMLEOF
   [ "$(find_node "$TMP/sample.xml" contains 'Search for')" = "540 360" ] || { echo "FAIL contains Search"; fail=1; }
   [ "$(find_node "$TMP/sample.xml" exact 'Increase quantity')" = "750 1550" ] || { echo "FAIL content-desc"; fail=1; }
   has_node "$TMP/sample.xml" contains "Add to cart" || { echo "FAIL has Add to cart"; fail=1; }
+  # Rendered-case regression: PrimaryButton uppercases, so the guest
+  # profile button is "LOGIN / REGISTER" in the hierarchy. The old
+  # mixed-case needle must NOT match it (that was a live flow bug).
+  [ "$(find_node "$TMP/sample.xml" exact 'LOGIN / REGISTER')" = "540 1765" ] || { echo "FAIL exact LOGIN / REGISTER"; fail=1; }
+  if has_node "$TMP/sample.xml" exact "Login / Register"; then echo "FAIL mixed-case Login / Register matched uppercase node"; fail=1; fi
   if has_node "$TMP/sample.xml" exact "Nope"; then echo "FAIL absent node matched"; fail=1; fi
   if has_node "$TMP/missing.xml" exact "SKIP"; then echo "FAIL missing file matched"; fail=1; fi
   rm -rf "$TMP"
-  [ "$fail" = "0" ] && echo "emulator-flow parser self-test: PASS (6/6)"
+  [ "$fail" = "0" ] && echo "emulator-flow parser self-test: PASS (8/8)"
   exit "$fail"
 fi
 
@@ -108,18 +123,26 @@ mkdir -p "$SHOTS" "$HIER"
 log() { echo "$*" | tee -a "$REPORT"; }
 pass() { PASSES=$((PASSES + 1)); log "PASS  $*"; }
 fail() { FAILURES=$((FAILURES + 1)); log "FAIL  $*"; }
-skip() { SKIPS=$((SKIPS + 1)); log "SKIP  $*"; }
+# No skip(): an unreachable journey step is a FAIL (see header). Steps
+# already covered by an earlier FAIL use log() to say so, not a skip.
 
 dump_hierarchy() { # $1 = output xml path
+  # Delete the stale dump on BOTH sides first. uiautomator dump can fail
+  # (mid-animation, window transition); without this, cat would happily
+  # return the PREVIOUS screen's XML and assertions/taps would judge --
+  # and tap -- a screen that is no longer showing.
+  adb shell rm -f /sdcard/window_dump.xml >/dev/null 2>&1
+  rm -f "$1"
   adb shell uiautomator dump /sdcard/window_dump.xml >/dev/null 2>&1
   adb exec-out cat /sdcard/window_dump.xml > "$1" 2>/dev/null
-  [ -s "$1" ]
+  [ -s "$1" ] && grep -q '<hierarchy' "$1"
 }
 
 capture() { # $1 = slug; screenshot + hierarchy, echoes hierarchy path
   STEP_NO=$((STEP_NO + 1))
   local base
   base="$(printf '%02d-%s' "$STEP_NO" "$1")"
+  rm -f "$SHOTS/$base.png" "$HIER/$base.xml"
   adb exec-out screencap -p > "$SHOTS/$base.png" 2>/dev/null
   dump_hierarchy "$HIER/$base.xml" || true
   echo "$HIER/$base.xml"
@@ -208,7 +231,7 @@ finish() {
   fi
   adb shell dumpsys package "$PKG" > "$OUT/package.txt" 2>/dev/null || true
   {
-    echo "---- summary: $PASSES pass, $FAILURES fail, $SKIPS skip ----"
+    echo "---- summary: $PASSES pass, $FAILURES fail ----"
     echo "size=${WIDTH}x${HEIGHT} density=$DENSITY apk=$APK_PATH"
   } | tee -a "$REPORT"
   md5sum "$SHOTS"/*.png >> "$REPORT" 2>/dev/null || true
@@ -248,9 +271,10 @@ capture onboarding >/dev/null
 if assert_text "onboarding shows SKIP" exact "SKIP" 30; then
   tap_text exact "SKIP" 10 || tap_xy "$(pct_x 87)" "$(pct_y 10)"
 else
-  # Already-seen onboarding or a different first screen: continue and let
-  # the home assertions judge.
-  skip "onboarding SKIP tap (not shown)"
+  # pm clear ran before launch, so onboarding must show; assert_text
+  # above already recorded the FAIL. Continue so the rest of the
+  # journey still produces evidence.
+  log "NOTE  onboarding SKIP tap not attempted (already FAIL above)"
 fi
 
 # ---------------------------------------------------------------- home
@@ -284,18 +308,19 @@ capture prescription >/dev/null
 tap_text exact "USER" 10 || tap_xy "$(pct_x 90)" "$(pct_y 93)"
 assert_text "profile (guest) screen" exact "My account" 20
 capture profile-guest >/dev/null
-if tap_text exact "Login / Register" 10; then
+# PrimaryButton uppercases its label: hierarchy text is LOGIN / REGISTER.
+if tap_text exact "LOGIN / REGISTER" 10; then
   assert_any "register/login screen" 20 "Create your account" "Welcome back"
   capture login-register >/dev/null
   if tap_text exact "LOG IN" 10; then
     assert_text "login form" exact "Welcome back" 15
     capture login-form >/dev/null
   else
-    skip "login form tap (LOG IN not found)"
+    fail "login form tap (LOG IN not found on register screen)"
   fi
   tap_text exact "Back to browsing" 10 || back
 else
-  skip "login screen (Login / Register not found)"
+  fail "login screen (LOGIN / REGISTER not found on guest profile)"
 fi
 
 # ---------------------------------------------------------------- search
@@ -314,7 +339,7 @@ if tap_text contains "Search for" 15; then
     back # close keyboard
     tap_text exact "Clear search" 5 || true
   else
-    skip "search typing (field not found)"
+    fail "search typing (search field not found)"
   fi
 else
   fail "search entry (Search for… teaser not found on home)"
@@ -332,7 +357,7 @@ if wait_for exact "Add" 60; then
     capture product-detail >/dev/null
     tap_text exact "Back" 5 || back
   else
-    skip "product detail (no Available badge)"
+    fail "product detail (no Available badge to tap)"
   fi
 
   # Quantity popup via Add, bump quantity, confirm into cart.
@@ -363,12 +388,12 @@ if wait_for exact "Add" 60; then
     capture checkout-login-gate >/dev/null
     tap_text exact "Back to browsing" 10 || back
   else
-    skip "checkout login gate (LOGIN & CHECKOUT not found; cart may be empty)"
+    fail "checkout login gate (LOGIN & CHECKOUT not found; cart empty or button missing)"
   fi
 else
   fail "catalogue products loaded (no Add button within 60s -- catalogue/Firebase?)"
   capture products-missing >/dev/null
-  skip "product detail / quantity popup / cart / checkout gate (no products)"
+  log "NOTE  product detail / quantity popup / cart / checkout gate not attempted (catalogue FAIL above)"
 fi
 
 # ---------------------------------------------------------------- orders gate via drawer
@@ -382,11 +407,11 @@ if tap_text exact "Menu" 10; then
     capture orders-login-gate >/dev/null
     tap_text exact "Back to browsing" 10 || back
   else
-    skip "orders login gate (My Orders not tappable)"
+    fail "orders login gate (My Orders not tappable in drawer)"
     back
   fi
 else
-  skip "drawer/orders gate (Menu not found)"
+  fail "drawer/orders gate (Menu not found on home)"
 fi
 
 # ---------------------------------------------------------------- update dialog (real check)
@@ -405,7 +430,7 @@ if [ "$found_update" = "1" ] && tap_text exact "CHECK FOR UPDATES" 10; then
   # Dismiss safely -- NEVER tap Update now in CI.
   tap_text exact "Later" 3 || tap_text exact "OK" 3 || tap_text exact "Close" 3 || back
 else
-  skip "update-check dialog (CHECK FOR UPDATES not found)"
+  fail "update-check dialog (CHECK FOR UPDATES not found on guest profile)"
 fi
 
 # ---------------------------------------------------------------- final home
@@ -413,4 +438,8 @@ tap_text exact "HOME" 10 || tap_xy "$(pct_x 10)" "$(pct_y 93)"
 assert_any "final home" 20 "HOME" "Categories"
 capture home-final >/dev/null
 
+# finish() returns nonzero when any assertion FAILed; make that the
+# script's exit code explicitly so the emulator step goes red (the job
+# is continue-on-error, so the release is never blocked by it).
 finish
+exit $?

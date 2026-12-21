@@ -43,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -267,9 +268,13 @@ private fun AuthIllustration() {
 
 @Composable
 private fun RegisterForm(state: UiState, viewModel: AppViewModel) {
-    var name by remember { mutableStateOf("") }
-    var phone by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
+    // Non-secret fields are rememberSaveable (explicit keys, so the
+    // register/login/reset forms never restore into each other) and
+    // survive rotation/process death. Passwords and OTP codes are
+    // deliberately plain remember: never written to saved state.
+    var name by rememberSaveable(key = "register_name") { mutableStateOf("") }
+    var phone by rememberSaveable(key = "register_phone") { mutableStateOf("") }
+    var email by rememberSaveable(key = "register_email") { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
 
@@ -339,7 +344,7 @@ private fun RegisterForm(state: UiState, viewModel: AppViewModel) {
 
 @Composable
 private fun LoginForm(state: UiState, viewModel: AppViewModel) {
-    var phone by remember { mutableStateOf("") }
+    var phone by rememberSaveable(key = "login_phone") { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
 
     Text("Welcome back", style = MaterialTheme.typography.titleLarge, color = CityHeading)
@@ -428,7 +433,7 @@ private fun OtpForm(state: UiState, viewModel: AppViewModel) {
 
 @Composable
 private fun ResetForm(state: UiState, viewModel: AppViewModel) {
-    var phone by remember { mutableStateOf("") }
+    var phone by rememberSaveable(key = "reset_phone") { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }

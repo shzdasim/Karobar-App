@@ -64,6 +64,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -802,10 +803,16 @@ private fun ShopDetailRow(icon: ImageVector, label: String, value: String) {
 private fun FeedbackScreen(state: UiState, viewModel: AppViewModel) {
     val p = state.catalogue.profile
     val openWhatsApp = rememberWhatsAppOpener()
-    var isComplaint by remember { mutableStateOf(false) }
-    var name by remember { mutableStateOf(state.account?.name ?: "") }
-    var phone by remember { mutableStateOf(state.account?.phoneE164 ?: "") }
-    var message by remember { mutableStateOf("") }
+    var isComplaint by rememberSaveable(key = "feedback_is_complaint") {
+        mutableStateOf(false)
+    }
+    var name by rememberSaveable(key = "feedback_name") {
+        mutableStateOf(state.account?.name ?: "")
+    }
+    var phone by rememberSaveable(key = "feedback_phone") {
+        mutableStateOf(state.account?.phoneE164 ?: "")
+    }
+    var message by rememberSaveable(key = "feedback_message") { mutableStateOf("") }
     var sentNote by remember { mutableStateOf<String?>(null) }
 
     Column(
@@ -968,8 +975,12 @@ fun FavouritesScreen(viewModel: AppViewModel) {
  */
 @Composable
 fun PrescriptionTabScreen(state: UiState, viewModel: AppViewModel) {
-    var doctorText by remember { mutableStateOf(state.savedDoctorName) }
-    var patientText by remember { mutableStateOf(state.savedPatientName) }
+    var doctorText by rememberSaveable(key = "rx_doctor") {
+        mutableStateOf(state.savedDoctorName)
+    }
+    var patientText by rememberSaveable(key = "rx_patient") {
+        mutableStateOf(state.savedPatientName)
+    }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
             .padding(CityDimens.screenPadding),

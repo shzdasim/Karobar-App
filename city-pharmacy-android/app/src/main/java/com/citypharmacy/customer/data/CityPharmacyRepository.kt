@@ -4,17 +4,13 @@ import android.content.Context
 import android.net.Uri
 import com.citypharmacy.customer.model.CartLine
 import com.citypharmacy.customer.model.Catalogue
+import com.citypharmacy.customer.model.CatalogueParser
 import com.citypharmacy.customer.model.CustomerDetails
 import com.citypharmacy.customer.model.Fulfilment
 import com.citypharmacy.customer.model.OrderStatus
 import com.citypharmacy.customer.model.OrderStatusParser
 import com.citypharmacy.customer.model.PrescriptionAttachment
 import com.citypharmacy.customer.model.PrescriptionFileMetadata
-import com.citypharmacy.customer.model.Product
-import com.citypharmacy.customer.model.SellOption
-import com.citypharmacy.customer.model.DealsParser
-import com.citypharmacy.customer.model.MerchandisingParser
-import com.citypharmacy.customer.model.ShopProfile
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FieldValue
@@ -52,11 +48,14 @@ class CityPharmacyRepository(
     }
 
     /**
-     * Loads the published catalogue: manifest doc first (profile + chunk
-     * list), then every chunk doc. Chunk ids come from
-     * manifest.chunk_ids when present; otherwise manifest.chunk_count
-     * ("chunk-000", "chunk-001", ...) is tried, and as a last resort the whole
-     * chunks collection is read.
+     * Loads the published catalogue: manifest doc first (profile +
+     * chunk list), then every chunk doc the manifest promises.
+     * Completeness is verified by [CatalogueParser]: a missing or
+     * damaged chunk throws instead of silently returning a partial
+     * catalogue, so callers keep the catalogue already on screen
+     * and surface an honest error. The chunks collection is never
+     * read wholesale — stale orphan chunks from an older, larger
+     * publish must not leak back in.
      */
     suspend fun loadCatalogue(fromServer: Boolean = false): Catalogue {
         ensureSignedIn()
@@ -70,40 +69,15 @@ class CityPharmacyRepository(
         val manifestSnap = db.collection(COL_MANIFEST).document(DOC_MANIFEST)
             .get(source).await()
         val root = manifestSnap.data ?: emptyMap()
-        @Suppress("UNCHECKED_CAST")
-        val manifest = (root["manifest"] as? Map<String, Any?>) ?: root
-        @Suppress("UNCHECKED_CAST")
-        val profileMap = (root["profile"] as? Map<String, Any?>)
-            ?: (manifest["profile"] as? Map<String, Any?>)
-            ?: emptyMap()
-
-        val chunkIds = (manifest["chunk_ids"] as? List<*>)
-            ?.mapNotNull { it?.toString() }
-            ?.takeIf { it.isNotEmpty() }
-            ?: (manifest["chunk_count"] as? Number)?.toInt()?.let { count ->
-                (0 until count).map { "chunk-%03d".format(it) } // desktop chunkDocId
-            }
-
-        val chunkDocs = if (chunkIds != null) {
-            chunkIds.mapNotNull { id ->
-                db.collection(COL_CHUNKS).document(id).get(source).await().data
-            }
-        } else {
-            db.collection(COL_CHUNKS).get(source).await().documents
-                .mapNotNull { it.data }
-        }
-
-        val products = chunkDocs.flatMap { parseChunk(it) }
-            .distinctBy { it.id }
-            .sortedWith(compareByDescending<Product> { it.available }.thenBy { it.name.lowercase() })
-
-        return Catalogue(
-            version = manifest["version"]?.toString() ?: manifest["catalogue_version"]?.toString() ?: "",
-            profile = parseProfile(profileMap, root, manifest),
-            products = products,
-            // Deals may be published on the profile and/or manifest.
-            deals = DealsParser.parse(profileMap, manifest, root),
+        val chunkIds = CatalogueParser.chunkIds(
+            CatalogueParser.manifestOf(root)
         )
+        // Nulls are kept (not mapNotNull): the parser must see the
+        // shortfall and refuse the partial catalogue.
+        val chunkDocs = chunkIds.map { id ->
+            db.collection(COL_CHUNKS).document(id).get(source).await().data
+        }
+        return CatalogueParser.parse(root, chunkDocs)
     }
 
     /**
@@ -505,129 +479,8 @@ class CityPharmacyRepository(
             .await()
     }
 
-    // ---- parsing (defensive: desktop publisher owns the exact shape) ----
-
-    private fun parseChunk(chunk: Map<String, Any?>): List<Product> {
-        val rows = (chunk["products"] as? List<*>)
-            ?: (chunk["rows"] as? List<*>)
-            ?: (chunk["items"] as? List<*>)
-            ?: emptyList<Any?>()
-        return rows.mapNotNull { row ->
-            @Suppress("UNCHECKED_CAST")
-            (row as? Map<String, Any?>)?.let { parseProduct(it) }
-        }
-    }
-
-    private fun parseProduct(row: Map<String, Any?>): Product? {
-        val id = row["id"]?.toString()?.takeIf { it.isNotBlank() } ?: return null
-        val name = row["name"]?.toString()?.takeIf { it.isNotBlank() } ?: return null
-        val options = (row["sell_options"] as? List<*>).orEmpty().mapNotNull { raw ->
-            @Suppress("UNCHECKED_CAST")
-            val opt = raw as? Map<String, Any?> ?: return@mapNotNull null
-            val kind = opt["kind"]?.toString() ?: return@mapNotNull null
-            val price = (opt["price"] as? Number)?.toDouble() ?: return@mapNotNull null
-            SellOption(
-                kind = kind,
-                label = opt["label"]?.toString()?.takeIf { it.isNotBlank() }
-                    ?: if (kind == "pack") "Pack" else "Unit",
-                price = price,
-            )
-        }
-        return Product(
-            id = id,
-            name = name,
-            formulation = row["formulation"]?.toString() ?: "",
-            packLabel = row["pack_label"]?.toString() ?: "",
-            brand = row["brand"]?.toString() ?: "",
-            category = row["category"]?.toString() ?: "",
-            sellOptions = options,
-            available = row["availability"]?.toString() != "not_available",
-            imageUrl = MerchandisingParser.cleanString(
-                row["image_url"] ?: row["imageUrl"] ?: row["image"]
-            )?.takeIf {
-                it.startsWith("http://") || it.startsWith("https://")
-            } ?: "",
-            mrpPackPrice = DealsParser.numberOf(
-                row["mrp_pack_price"] ?: row["mrpPackPrice"]
-            )?.takeIf { it > 0 },
-            mrpUnitPrice = DealsParser.numberOf(
-                row["mrp_unit_price"] ?: row["mrpUnitPrice"]
-            )?.takeIf { it > 0 },
-            packUnits = DealsParser.numberOf(
-                row["pack_units"] ?: row["packUnits"] ?: row["units_per_pack"]
-            )?.toInt()?.takeIf { it > 0 },
-            requiresPrescription = row["requires_prescription"] == true,
-        )
-    }
-
-    private fun parseProfile(
-        map: Map<String, Any?>,
-        root: Map<String, Any?> = emptyMap(),
-        manifest: Map<String, Any?> = emptyMap(),
-    ): ShopProfile {
-        // Published profile (desktop customerAppPublisher.shopProfile):
-        // name/tagline/phone/whatsapp_phone/address/license_number/
-        // hours{open_time,close_time}/open_now/ordering_enabled/
-        // pickup_enabled/delivery_enabled/delivery_fee/
-        // free_delivery_above/min_order/delivery_areas_note/
-        // payment_methods + Phase 1 merchandising (tolerant parse).
-        @Suppress("UNCHECKED_CAST")
-        val hours = (map["hours"] as? Map<String, Any?>) ?: emptyMap()
-        fun str(vararg keys: String): String =
-            keys.firstNotNullOfOrNull { MerchandisingParser.cleanString(map[it]) } ?: ""
-        return ShopProfile(
-            name = str("name").ifBlank { "City Pharmacy" },
-            tagline = str("tagline"),
-            phone = str("phone", "phone_number"),
-            whatsappPhone = str("whatsapp_phone", "whatsapp"),
-            address = str("address"),
-            licenseNumber = str("license_number", "licence_number"),
-            openTime = MerchandisingParser.cleanString(
-                hours["open_time"] ?: map["open_time"] ?: map["shop_open_time"]
-            ) ?: "",
-            closeTime = MerchandisingParser.cleanString(
-                hours["close_time"] ?: map["close_time"] ?: map["shop_close_time"]
-            ) ?: "",
-            openNow = map["open_now"] as? Boolean,
-            // Published settings values only — no hardcoded fee/minimum/
-            // free-above defaults anywhere in the app. Absent or invalid
-            // stays null ("confirmed by the pharmacy" / no minimum /
-            // no free-delivery threshold); a published 0 fee is a real
-            // FREE delivery, a 0 threshold/minimum means none.
-            deliveryFee = DealsParser.numberOf(map["delivery_fee"])
-                ?.takeIf { it >= 0 },
-            freeDeliveryAbove = DealsParser.numberOf(map["free_delivery_above"])
-                ?.takeIf { it > 0 },
-            minimumOrder = DealsParser.numberOf(
-                map["minimum_order"] ?: map["min_order"]
-            )?.takeIf { it > 0 },
-            deliveryAreasNote = str("delivery_areas_note", "delivery_areas"),
-            pickupEnabled = map["pickup_enabled"] as? Boolean ?: true,
-            deliveryEnabled = map["delivery_enabled"] as? Boolean ?: true,
-            orderingEnabled = map["ordering_enabled"] as? Boolean ?: true,
-            pharmacistHours = pharmacistHoursOf(map),
-            googleReviewUrl = str(
-                "google_review_url", "googleReviewUrl", "review_url",
-            ).takeIf { it.startsWith("https://") } ?: "",
-            latitude = DealsParser.numberOf(map["latitude"] ?: map["shop_latitude"])
-                ?.takeIf { it in -90.0..90.0 },
-            longitude = DealsParser.numberOf(map["longitude"] ?: map["shop_longitude"])
-                ?.takeIf { it in -180.0..180.0 },
-            merchandising = MerchandisingParser.parse(map, manifest, root),
-        )
-    }
-
-    /** pharmacist_hours may be a plain string or {label|open_time,close_time}. */
-    private fun pharmacistHoursOf(map: Map<String, Any?>): String {
-        MerchandisingParser.cleanString(map["pharmacist_hours"])?.let { return it }
-        @Suppress("UNCHECKED_CAST")
-        val hours = map["pharmacist_hours"] as? Map<String, Any?> ?: return ""
-        MerchandisingParser.cleanString(hours["label"] ?: hours["hours"])
-            ?.let { return it }
-        val open = MerchandisingParser.cleanString(hours["open_time"]) ?: ""
-        val close = MerchandisingParser.cleanString(hours["close_time"]) ?: ""
-        return if (open.isNotBlank() && close.isNotBlank()) "$open – $close" else ""
-    }
+    // Catalogue parsing lives in model/CatalogueParser.kt (strict,
+    // fail-safe, JVM-tested); only status parsing stays here.
 
     private fun parseStatus(key: String, map: Map<String, Any?>): OrderStatus {
         // Firestore Timestamps (customer_received_at) become ISO strings

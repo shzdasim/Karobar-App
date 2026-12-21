@@ -397,3 +397,22 @@ preview/                           labelled HTML design previews (not the APK),
   Logout clears local order history/reminders/refs.
 - Pure logic lives in `model/Phase345.kt` with `Phase345Test.kt`;
   screens in `ui/Phase345Screens.kt`; alarms in `data/RefillReminders.kt`.
+
+## Backup & device transfer (privacy)
+
+The app backs up **nothing** — not to Google cloud backup, not in
+device-to-device transfer, on any Android version
+(`res/xml/backup_rules.xml` for Android 11 and lower,
+`res/xml/data_extraction_rules.xml` cloud-backup + device-transfer
+for Android 12+; keep the two files in step).
+
+Why: everything stored on the phone is either sensitive or trivial
+to re-create. The `city_pharmacy` preferences hold saved addresses,
+cart, placed-order history, refill reminders, doctor/patient names
+and prescription references; Firebase Auth keeps its session in its
+own preference files and Firestore its cache in a database;
+prescription camera captures live in `files/prescription_captures/`.
+The catalogue and the account live on the server. So a new or
+restored phone starts fresh and the customer simply logs in again —
+no session, address, order history or prescription photo ever
+leaves the device through backup or transfer.

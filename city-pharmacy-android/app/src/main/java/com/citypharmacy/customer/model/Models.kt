@@ -89,13 +89,14 @@ data class ShopProfile(
     val freeDeliveryAbove: Double? = null,
     val minimumOrder: Double? = null,
     val deliveryAreasNote: String = "",
-    val pickupEnabled: Boolean = true,
-    val deliveryEnabled: Boolean = true,
-    // Published by desktop Settings -> Customer App. Default true so
-    // older snapshots without the field keep ordering; when the shop
-    // turns ordering OFF the app must say so instead of placing an
-    // order the desktop silently holds (2026-12-18).
-    val orderingEnabled: Boolean = true,
+    // Fail-safe defaults (2026-12-21 strict parser): ordering paths
+    // stay closed until the published profile explicitly opens them
+    // with Boolean true — the publisher always sends these fields,
+    // so a missing/garbage value means a damaged snapshot, not an
+    // older shop that should keep taking orders.
+    val pickupEnabled: Boolean = false,
+    val deliveryEnabled: Boolean = false,
+    val orderingEnabled: Boolean = false,
     /** Phase 4: published pharmacist hours; "" = not published. */
     val pharmacistHours: String = "",
     /** Phase 5: published Google review link; "" = prompt stays hidden. */

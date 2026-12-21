@@ -58,6 +58,41 @@ object ShellLogic {
         else -> null // INFO, FAVOURITES
     }
 
+    // ---- system Back routing ----
+
+    /** [backTarget] result meaning "close the drawer, stay put". */
+    const val BACK_CLOSE_DRAWER = "CLOSE_DRAWER"
+
+    /**
+     * Where system Back goes from a screen, mirroring the on-screen
+     * back arrows so the two never disagree:
+     * - drawer open -> [BACK_CLOSE_DRAWER] (Back closes it first)
+     * - HOME -> null (no handler; the system default exits the app)
+     * - main tabs (DEALS / PRESCRIPTION / ACCOUNT) -> HOME
+     * - sub-screens -> their parent (CHECKOUT->CART, STATUS->ORDERS,
+     *   ORDERS->ACCOUNT, PRODUCT_DETAIL->where it was opened from,
+     *   AUTH->the browsable screen it interrupted, else HOME)
+     * Dialogs and bottom sheets are separate windows and already
+     * dismiss themselves on Back before this is consulted.
+     */
+    fun backTarget(
+        screenName: String,
+        drawerOpen: Boolean,
+        detailReturnName: String = "PRODUCTS",
+        authReturnName: String = "HOME",
+    ): String? = when {
+        drawerOpen -> BACK_CLOSE_DRAWER
+        screenName == "HOME" -> null
+        screenName == "CHECKOUT" -> "CART"
+        screenName == "STATUS" -> "ORDERS"
+        screenName == "ORDERS" -> "ACCOUNT"
+        screenName == "PRODUCT_DETAIL" ->
+            if (detailReturnName == "PRODUCT_DETAIL") "PRODUCTS"
+            else detailReturnName
+        screenName == "AUTH" -> guestBrowseTarget(authReturnName)
+        else -> "HOME"
+    }
+
     // ---- onboarding: 3 slides, first launch only, skippable ----
 
     const val ONBOARDING_SLIDES = 3

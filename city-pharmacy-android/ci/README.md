@@ -13,12 +13,19 @@ update-check dialog → home. Taps and assertions use UIAutomator
 hierarchy text/content-descriptions (the app has no Compose testTags).
 
 Artifacts per size (`emulator-flow-<size>-<version>`):
-`assertions.txt` (PASS/FAIL/SKIP verdict), `screenshots/*.png`,
-`hierarchy/*.xml`, `emulator-flow.mp4` (first 180s — Android's
-screenrecord cap; screenshots cover the whole journey regardless),
-`logcat.txt`, `logcat-crashes.txt`, `install.txt`, `package.txt`.
-Uploaded always, pass or fail; the job is `continue-on-error`, so a
-red flow never blocks a release.
+`assertions.txt` (PASS/FAIL verdict — there are no silent skips; an
+unreachable step is a FAIL and the script exits nonzero),
+`screenshots/*.png`, `hierarchy/*.xml`, `emulator-flow.mp4` (first
+180s — Android's screenrecord cap; screenshots cover the whole journey
+regardless), `logcat.txt`, `logcat-crashes.txt`, `install.txt`,
+`package.txt`. Uploaded always, pass or fail; the job is
+`continue-on-error`, so a red flow never blocks a release, but the
+workflow copies `assertions.txt` into the run summary and raises an
+error annotation on any FAIL so it cannot pass unnoticed. Each
+hierarchy capture deletes the previous on-device dump first, so a
+failed `uiautomator dump` can never re-judge the previous screen.
+Exact-match labels use rendered casing: `PrimaryButton` uppercases, so
+the guest profile button is `LOGIN / REGISTER` in the hierarchy.
 
 Honest limits: checkout form and My Orders need a verified WhatsApp-OTP
 account, so CI asserts the login gate and never places an order. The
