@@ -400,11 +400,29 @@ function serializeTabState() {
   };
 }
 
+// Perf Batch 2: broadcastTabs fires on every title/loading/navigation
+// event, and rebuilding the whole ~210-line application menu each
+// time is main-process work on the counter's critical path. The menu
+// only depends on the tab set (ids + titles), the active tab, and
+// the open-in-new-tab checkbox — rebuild only when that signature
+// actually changes. Loading/url-only broadcasts skip the rebuild.
+let lastMenuSignature = null;
+function menuSignature() {
+  return JSON.stringify([
+    openSidebarInNewTab,
+    activeTabId,
+    tabs.map((t) => [t.id, t.title || 'Karobar App']),
+  ]);
+}
 function broadcastTabs() {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('tabs:updated', serializeTabState());
   }
-  buildApplicationMenu();
+  const sig = menuSignature();
+  if (sig !== lastMenuSignature) {
+    lastMenuSignature = sig;
+    buildApplicationMenu();
+  }
 }
 
 function switchToTab(tabId) {
@@ -756,7 +774,7 @@ function buildApplicationMenu() {
           label: 'Open Module Links in New Tab',
           type: 'checkbox',
           checked: openSidebarInNewTab,
-          click: (item) => { openSidebarInNewTab = item.checked; },
+          click: (item) => { openSidebarInNewTab = item.checked; lastMenuSignature = menuSignature(); },
         },
         { type: 'separator' },
         {
@@ -1152,9 +1170,13 @@ async function openMainWindow(config) {
   // only when an update actually needs showing (perf Batch 1).
 
   buildApplicationMenu();
+  lastMenuSignature = menuSignature();
   createTab('/');
 
-  setTimeout(() => triggerUpdateCheck(false), 8000);
+  // Perf Batch 2: automatic update check waits for idle (60s) instead
+  // of competing with first login/dashboard work at +8s. Manual
+  // Check for Updates is unaffected.
+  setTimeout(() => triggerUpdateCheck(false), 60000);
 }
 
 // ---- Dialog Printing ----

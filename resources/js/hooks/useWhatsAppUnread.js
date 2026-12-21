@@ -2,11 +2,11 @@
 // and for detecting fresh inbound arrivals.
 //
 // The sidebar entry is gone (WhatsApp now lives in the Topbar), so the
-// Topbar owns this poll: every 10s it reads the SERVER-TRUTH badge from
-// GET /api/whatsapp/unread (unread_total = SUM of per-chat unread_count,
-// the same numbers the inbox pills show) and, in parallel, the cheap
-// inbound total from GET /api/whatsapp/messages?direction=inbound
-// &per_page=1 for new-arrival (toast) detection only.
+// Topbar owns this poll: every 10s (30s while hidden, Perf Batch 2)
+// it reads the SERVER-TRUTH badge from GET /api/whatsapp/unread
+// (unread_total = SUM of per-chat unread_count, the same numbers the
+// inbox pills show) plus inbound_total from the same response for
+// new-arrival (toast) detection only — one request per cycle.
 //
 // Badge history (2026-12-12 fix): the badge used to be inbound-total
 // minus a localStorage seen-total summed over the LIMIT-500
@@ -50,6 +50,7 @@ import {
   selectFreshMessages,
   unreadTotalFromResponse,
 } from "@/utils/whatsappFresh.js";
+import { startVisibilityPoll } from "@/utils/visibilityPoll.js";
 
 export const WHATSAPP_SEEN_TOTAL_KEY = "karobar_whatsapp_inbox_seen_total";
 // 10s: matches the inbox page's own poll, so a new inbound message
@@ -57,6 +58,12 @@ export const WHATSAPP_SEEN_TOTAL_KEY = "karobar_whatsapp_inbox_seen_total";
 // the app instead of up to 60s. One cheap inbound-total query per cycle;
 // the conversations fetch runs only on growth, as before.
 export const WHATSAPP_POLL_MS = 10000;
+// Perf Batch 2: while the tab/window is hidden the poll slows to a
+// 30s heartbeat instead of stopping — a new-message toast/desktop
+// notification still arrives (within ~30s) with Karobar minimized,
+// but background tabs no longer each poll at full rate. Becoming
+// visible refreshes at once.
+export const WHATSAPP_POLL_HIDDEN_MS = 30000;
 const POLL_MS = WHATSAPP_POLL_MS;
 
 function readSeenTotal() {
@@ -108,20 +115,26 @@ export function useWhatsAppUnread({ onNewInbound } = {}) {
       // keeps the last badge, a failed total skips toast detection for
       // this cycle, neither swallows the other.
       const isBaseline = watermarkRef.current === null;
-      const [unreadRes, totalRes] = await Promise.all([
-        axios.get("/api/whatsapp/unread").catch(() => null),
-        axios
-          .get("/api/whatsapp/messages", {
-            params: { direction: "inbound", per_page: 1 },
-          })
-          .catch(() => null),
-      ]);
+      // Perf Batch 2: ONE request per cycle. GET /unread now also
+      // carries inbound_total (the growth-detection total), so the
+      // parallel /messages?per_page=1 probe is gone. An older server
+      // (counter terminal against a not-yet-updated server PC) does
+      // not send inbound_total — fall back to the old probe then.
+      const unreadRes = await axios.get("/api/whatsapp/unread").catch(() => null);
       if (unreadRes) {
         setUnreadCount(unreadTotalFromResponse(unreadRes.data));
       }
-      if (!totalRes) return;
-      const data = totalRes.data;
-      const total = Number(data?.total || 0);
+      let total = unreadRes?.data?.inbound_total;
+      if (total === undefined || total === null) {
+        const totalRes = await axios
+          .get("/api/whatsapp/messages", {
+            params: { direction: "inbound", per_page: 1 },
+          })
+          .catch(() => null);
+        if (!totalRes) return;
+        total = totalRes.data?.total;
+      }
+      total = Number(total || 0);
       // Seen-total: toast suppression only (see header) — never badge.
       const seen = readSeenTotal();
 
@@ -229,12 +242,14 @@ export function useWhatsAppUnread({ onNewInbound } = {}) {
       if (!cancelled) fetchUnread();
     };
     run();
-    const timer = setInterval(run, POLL_MS);
+    const stopPoll = startVisibilityPoll(run, POLL_MS, {
+      hiddenIntervalMs: WHATSAPP_POLL_HIDDEN_MS,
+    });
     const onChanged = () => run();
     window.addEventListener("whatsapp-unread-changed", onChanged);
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      stopPoll();
       window.removeEventListener("whatsapp-unread-changed", onChanged);
     };
   }, [permsLoading, canView, fetchUnread]);

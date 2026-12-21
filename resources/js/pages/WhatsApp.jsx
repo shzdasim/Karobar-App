@@ -39,6 +39,7 @@ import {
 } from "@heroicons/react/24/outline";
 import { usePermissions } from "@/api/usePermissions";
 import WhatsAppInbox from "@/components/WhatsAppInbox.jsx";
+import { startVisibilityPoll } from "@/utils/visibilityPoll.js";
 import WhatsAppSettingsTab from "@/components/WhatsAppSettingsTab.jsx";
 import WhatsAppToolsTab from "@/components/WhatsAppToolsTab.jsx";
 import { WhatsAppCallsTab, WhatsAppStatusTab } from "@/components/WhatsAppCallsStatus.jsx";
@@ -114,8 +115,8 @@ export default function WhatsApp() {
     fetchAgentStatus().catch((err) => {
       if (err?.response?.status === 403) setForbidden(true);
     });
-    const timer = setInterval(fetchAgentStatus, 10000);
-    return () => clearInterval(timer);
+    const stopPoll = startVisibilityPoll(fetchAgentStatus, 10000);
+    return () => stopPoll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [permsLoading, canView]);
 

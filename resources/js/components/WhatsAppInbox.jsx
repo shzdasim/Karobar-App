@@ -67,6 +67,7 @@ import {
 } from "@/utils/whatsappDocumentSend.js";
 import { currentWhatsAppToastEnabled } from "@/utils/whatsappToastRule.js";
 import { notifyWhatsAppArrivalSound } from "@/utils/whatsappNotificationSound.js";
+import { startVisibilityPoll } from "@/utils/visibilityPoll.js";
 import WhatsAppDocumentSendConfirm from "./WhatsAppDocumentSendConfirm.jsx";
 import {
   AttachMenu, ChatHeaderMenu, ChatRowMenu, ComposeMenu, ConfirmModal,
@@ -858,7 +859,10 @@ export default function WhatsAppInbox({
   // "whatsapp-inbox-refresh" event (dispatched by WhatsApp.jsx).
   useEffect(() => {
     if (permsLoading || !canView) return;
-    const timer = setInterval(() => {
+    // Perf Batch 2: pause while hidden (background tab / minimized);
+    // refresh at once on return. New-message alerts still arrive via
+    // the Topbar hook's hidden heartbeat.
+    const stopPoll = startVisibilityPoll(() => {
       fetchConversations({ silent: true });
       if (selectedPhone) fetchThread(selectedPhone);
     }, 10000);
@@ -868,7 +872,7 @@ export default function WhatsAppInbox({
     };
     window.addEventListener("whatsapp-inbox-refresh", onRefresh);
     return () => {
-      clearInterval(timer);
+      stopPoll();
       window.removeEventListener("whatsapp-inbox-refresh", onRefresh);
     };
   }, [permsLoading, canView, selectedPhone, fetchConversations, fetchThread]);
