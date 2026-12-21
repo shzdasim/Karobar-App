@@ -1,5 +1,6 @@
 // src/components/ProductSearchModal.jsx
 import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
+import { scheduleSearchFocus } from "@/utils/searchModalFocus.js";
 import React, { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import {
@@ -267,14 +268,19 @@ export default function ProductSearchModal({ isOpen, onClose }) {
   const debounceRef = useRef(null);
   const mouseDownRef = useRef(null);
 
-  // Auto focus input when opened
+  // Auto focus input when opened — asserted on a short schedule,
+  // same as the sale picker, so a parent focus move cannot leave
+  // typing going nowhere (Malik 2026-12-21).
+  const typedRef = useRef(false);
   useEffect(() => {
-    if (isOpen) {
-      setTimeout(() => {
-        inputRef.current?.focus();
-        inputRef.current?.select();
-      }, 50);
-    }
+    if (!isOpen) return undefined;
+    typedRef.current = false;
+    return scheduleSearchFocus({
+      getSearch: () => inputRef.current,
+      getModal: () => modalRef.current,
+      isStillOpen: () => isOpen,
+      hasTyped: () => typedRef.current,
+    });
   }, [isOpen]);
 
   // Debounced live search
@@ -394,7 +400,10 @@ export default function ProductSearchModal({ isOpen, onClose }) {
             ref={inputRef}
             type="text"
             value={q}
-            onChange={(e) => setQ(e.target.value)}
+            onChange={(e) => {
+              typedRef.current = true;
+              setQ(e.target.value);
+            }}
             placeholder="Search products by name, generic/formula, barcode, brand, or supplier... (Alt+P)"
             className="flex-1 bg-transparent text-base sm:text-sm font-medium text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none"
             autoComplete="off"
