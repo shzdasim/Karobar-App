@@ -719,6 +719,67 @@ function computeDashboardStats() {
 }
 
 // ---------------------------------------------------------------------------
+// Prepared-statement cache (Perf Batch 4, audit M4)
+// ---------------------------------------------------------------------------
+// Every pool.query used to re-run the MySQL->SQLite regex translation and
+// database.prepare() — measured ~26us/query overhead on a trivial
+// select-by-id, ~48us for MySQL-dialect SQL. Cache keyed by the ORIGINAL
+// SQL text, so a hit skips translation AND prepare. Bounded LRU (512):
+// dynamic SQL (variable-length IN lists) churns through eviction instead
+// of growing without bound; very long SQL is never cached.
+//
+// Safety rules:
+// - Only SELECT/WITH/INSERT/UPDATE/DELETE/REPLACE are cached. DDL, PRAGMA,
+//   transaction control and information_schema translations always run
+//   fresh (their result/translation depends on current schema).
+// - Any successful DDL (CREATE/ALTER/DROP/REINDEX/VACUUM/ANALYZE/ATTACH/
+//   DETACH) clears the whole cache plus the unique-index cache, so an
+//   upsert translation or prepared plan can never outlive a schema change
+//   made through this layer. (Schema changes from another process —
+//   migrate fork — happen while this process is not serving; SQLite also
+//   reprepares internally on schema-cookie change, and any execution
+//   error evicts the entry below.)
+// - Execution error evicts the entry: a stale plan fails once, then the
+//   next call re-translates/re-prepares against the live schema.
+// - node:sqlite statements are reusable and runQuery only ever calls
+//   .all()/.run(), which fully consume the statement — no iterator is
+//   ever leaked or held across calls, and execution is synchronous, so
+//   a cached statement can never be re-entered mid-step.
+// - pool.end() clears the cache (statements belong to the closed handle;
+//   restore swaps the file and reopens).
+const STMT_CACHE_MAX = 512;
+const STMT_CACHE_MAX_SQL = 16384;
+const stmtCache = new Map(); // original SQL -> { stmt, translated, isSelect, isUpsert }
+let stmtCacheHits = 0;
+let stmtCacheMisses = 0;
+
+function clearStmtCache() {
+  stmtCache.clear();
+  uniqueIndexCache.clear();
+}
+
+function stmtCacheGet(sql) {
+  const entry = stmtCache.get(sql);
+  if (!entry) { stmtCacheMisses += 1; return null; }
+  stmtCacheHits += 1;
+  stmtCache.delete(sql); // LRU touch
+  stmtCache.set(sql, entry);
+  return entry;
+}
+
+function stmtCacheSet(sql, entry) {
+  if (sql.length > STMT_CACHE_MAX_SQL) return;
+  stmtCache.delete(sql);
+  stmtCache.set(sql, entry);
+  while (stmtCache.size > STMT_CACHE_MAX) {
+    stmtCache.delete(stmtCache.keys().next().value); // evict oldest
+  }
+}
+
+const CACHEABLE_SQL = /^\s*(?:\/\*[\s\S]*?\*\/\s*|--[^\n]*\n\s*)*(SELECT|WITH|INSERT|UPDATE|DELETE|REPLACE)\b/i;
+const DDL_SQL = /^\s*(?:\/\*[\s\S]*?\*\/\s*|--[^\n]*\n\s*)*(CREATE|ALTER|DROP|REINDEX|VACUUM|ANALYZE|ATTACH|DETACH)\b/i;
+
+// ---------------------------------------------------------------------------
 // Core query execution
 // ---------------------------------------------------------------------------
 const SELECT_LIKE = /^\s*(SELECT|WITH|PRAGMA|EXPLAIN|VALUES)\b/i;
@@ -796,7 +857,9 @@ function runQuery(sql, params) {
     return Promise.resolve([rows, []]);
   }
 
+  let fromInformationSchema = false;
   if (/information_schema/i.test(sql)) {
+    fromInformationSchema = true;
     const translated = translateInformationSchema(sql, args);
     if (translated.special === 'dashboardStats') {
       return Promise.resolve([computeDashboardStats(), []]);
@@ -814,19 +877,36 @@ function runQuery(sql, params) {
     args = translated.params;
   }
 
+  // Prepared-statement cache: hit skips translation + prepare entirely.
+  // information_schema rewrites are schema-shape dependent — never cached.
+  const cacheable = !fromInformationSchema && CACHEABLE_SQL.test(sql);
+  let entry = cacheable ? stmtCacheGet(sql) : null;
   let translated;
-  try {
-    translated = translateSql(sql);
-  } catch (e) {
-    throw translateError(e, sql);
-  }
-
   let stmt;
   const _t0 = SLOW_QUERY_MS > 0 ? performance.now() : 0;
-  try {
-    stmt = database.prepare(translated);
-  } catch (e) {
-    throw translateError(e, sql);
+  if (entry) {
+    translated = entry.translated;
+    stmt = entry.stmt;
+  } else {
+    try {
+      translated = translateSql(sql);
+    } catch (e) {
+      throw translateError(e, sql);
+    }
+    try {
+      stmt = database.prepare(translated);
+    } catch (e) {
+      throw translateError(e, sql);
+    }
+    if (cacheable) {
+      entry = {
+        stmt,
+        translated,
+        isSelect: isSelectLike(translated),
+        isUpsert: /ON\s+CONFLICT/i.test(translated),
+      };
+      stmtCacheSet(sql, entry);
+    }
   }
   // MySQL parity for upserts: on the UPDATE path of INSERT ... ON CONFLICT,
   // SQLite leaves last_insert_rowid() unchanged, so it would report a stale
@@ -836,19 +916,21 @@ function runQuery(sql, params) {
   // (Found via seed.js failing on the Booker role: the Stage 1 migration
   // pre-creates that role, so the seed's upsert always takes the UPDATE path
   // and the stale id pointed at a permission row, failing the FK.)
-  const isUpsert = /ON\s+CONFLICT/i.test(translated);
+  const isUpsert = entry ? entry.isUpsert : /ON\s+CONFLICT/i.test(translated);
   let rowidBefore = null;
   if (isUpsert) {
-    try { rowidBefore = Number(database.prepare('SELECT last_insert_rowid() AS v').get().v); } catch (_) { /* ignore */ }
+    try { rowidBefore = Number(lastInsertRowidStmt(database).get().v); } catch (_) { /* ignore */ }
   }
   try {
-    if (isSelectLike(translated)) {
+    if (entry ? entry.isSelect : isSelectLike(translated)) {
       const rows = stmt.all(...args);
       if (SLOW_QUERY_MS > 0) slowLog(_t0, translated);
       return Promise.resolve([rows, []]);
     }
     const info = stmt.run(...args);
     if (SLOW_QUERY_MS > 0) slowLog(_t0, translated);
+    // DDL through this layer invalidates every cached plan/translation.
+    if (DDL_SQL.test(sql)) clearStmtCache();
     let insertId = Number(info.lastInsertRowid);
     if (isUpsert && rowidBefore !== null && insertId === rowidBefore) insertId = 0;
     return Promise.resolve([
@@ -860,8 +942,24 @@ function runQuery(sql, params) {
       [],
     ]);
   } catch (e) {
+    // A failed execution may mean the schema moved under a cached plan —
+    // evict so the next call re-translates/re-prepares. Harmless for
+    // ordinary constraint errors (one re-prepare).
+    if (cacheable) stmtCache.delete(sql);
     throw translateError(e, sql);
   }
+}
+
+// last_insert_rowid() probe for the upsert insertId parity check — one
+// prepared statement per open handle instead of a prepare per upsert.
+let rowidStmt = null;
+let rowidStmtDb = null;
+function lastInsertRowidStmt(database) {
+  if (rowidStmtDb !== database) {
+    rowidStmt = database.prepare('SELECT last_insert_rowid() AS v');
+    rowidStmtDb = database;
+  }
+  return rowidStmt;
 }
 
 // ---------------------------------------------------------------------------
@@ -913,7 +1011,9 @@ const pool = {
         db.close();
       } catch (_) {}
       db = null;
-      uniqueIndexCache.clear();
+      clearStmtCache(); // statements belong to the closed handle (restore swap)
+      rowidStmt = null;
+      rowidStmtDb = null;
     }
   },
   // Test/debug hooks (not part of the mysql2 interface).
@@ -923,6 +1023,10 @@ const pool = {
     pause: () => { if (!gatePromise) gatePromise = new Promise((r) => { gateResolve = r; }); },
     resume: () => { const r = gateResolve; gatePromise = null; gateResolve = null; if (r) r(); },
     translateSql,
+    stmtCacheStats: () => ({
+      size: stmtCache.size, max: STMT_CACHE_MAX,
+      hits: stmtCacheHits, misses: stmtCacheMisses,
+    }),
   },
 };
 

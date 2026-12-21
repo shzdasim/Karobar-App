@@ -25,6 +25,12 @@ const {
   sanitizePrinterList,
   validatePrinterChoice,
 } = require('./terminal/printerChoice.cjs');
+const {
+  createPrintWindowPool,
+  waitForPrintReady,
+  sqliteFileFingerprint,
+  createPrinterSettingsCache,
+} = require('./printPool.cjs');
 
 const APP_ROOT = path.resolve(__dirname, '..');
 const SERVER_DIR = path.join(APP_ROOT, 'server');
@@ -1153,6 +1159,7 @@ async function openMainWindow(config) {
     })();
   });
   mainWindow.on('closed', () => {
+    printWindowPool.destroyAll(); // parked print window must not block quit
     tabs = [];
     activeTabId = null;
     updatePopupView = null;
@@ -1249,7 +1256,21 @@ async function resolvePrintRouting(wc, fromCounterTerminal) {
   return routing;
 }
 
+// Perf Batch 4 (Q13): settings row cached by DB path + file fingerprint
+// (main + WAL size/mtimeNs). The server writes settings to this DB, so
+// any change moves the fingerprint and the next print re-reads — the
+// 2-3 sync SQLite opens per print become one open per actual change.
+const printerSettingsCache = createPrinterSettingsCache({
+  fingerprint: (sqlitePath) => sqliteFileFingerprint(fs, sqlitePath),
+  load: (sqlitePath) => readPrinterSettingsFromDb(sqlitePath),
+});
+
 function getPrinterSettingsFromDb() {
+  const sqlitePath = setupState.sqlitePath || readConfig()?.sqlitePath || null;
+  return printerSettingsCache.get(sqlitePath);
+}
+
+function readPrinterSettingsFromDb(sqlitePath) {
   const defaults = {
     printer_type: 'a4',
     thermal_template: 'standard',
@@ -1263,7 +1284,6 @@ function getPrinterSettingsFromDb() {
     print_margin_left_mm: 0,
   };
   try {
-    const sqlitePath = setupState.sqlitePath || readConfig()?.sqlitePath;
     if (!sqlitePath || !fs.existsSync(sqlitePath)) return defaults;
     const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(sqlitePath, { readOnly: true });
@@ -1443,25 +1463,43 @@ function openPrintPopupInActiveTab() {
   return true;
 }
 
-async function dialogPrintTarget(loadTarget, widthHint = 900, { fromCounterTerminal = false } = {}) {
-  const win = new BrowserWindow({
+// Perf Batch 4 (Q13): pooled hidden print window — one parked window
+// per session partition (standalone vs counter-terminal; partition is
+// immutable per window), reused across bills instead of created and
+// destroyed per print. Concurrent prints overflow to a fresh window
+// exactly as before. Parked windows are destroyed when the main /
+// counter window closes and on before-quit, so a parked window can
+// never block window-all-closed / app exit.
+const printWindowPool = createPrintWindowPool({
+  maxIdle: 1,
+  createWindow: (partitionKey, widthHint) => new BrowserWindow({
     show: false,
     width: widthHint,
     height: 1100,
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
+      // Hidden windows throttle rAF/timers by default; the print-ready
+      // signal (fonts/images/double-rAF) needs them live.
+      backgroundThrottling: false,
       // Counter terminal: print in the terminal session partition so the
       // pinned-certificate check and the main-process terminal credential
       // header apply to the signed print URL exactly as in the counter
       // window. Standalone keeps the default session, unchanged.
-      ...(fromCounterTerminal ? { partition: 'persist:karobar-terminal', sandbox: true } : {}),
+      ...(partitionKey === 'terminal' ? { partition: 'persist:karobar-terminal', sandbox: true } : {}),
     },
-  });
+  }),
+});
 
+async function dialogPrintTarget(loadTarget, widthHint = 900, { fromCounterTerminal = false } = {}) {
+  const partitionKey = fromCounterTerminal ? 'terminal' : 'standalone';
+  const win = await printWindowPool.acquire(partitionKey, widthHint);
   try {
     await loadTarget(win);
-    await new Promise((r) => setTimeout(r, 300));
+    // Ready signal (fonts/images/layout) instead of the old fixed
+    // 300 ms sleep; capped inside waitForPrintReady so a hung asset
+    // prints anyway rather than wedging the counter.
+    await waitForPrintReady(win.webContents);
     return await dialogPrintWebContents(win.webContents, { fromCounterTerminal });
   } catch (err) {
     // Load failure (bad URL, server down, ...) is an error, never a
@@ -1469,7 +1507,7 @@ async function dialogPrintTarget(loadTarget, widthHint = 900, { fromCounterTermi
     console.warn('[print] offscreen direct print error:', err?.message || err);
     return { status: 'error', error: err?.message || String(err) };
   } finally {
-    if (!win.isDestroyed()) win.close();
+    printWindowPool.release(partitionKey, win);
   }
 }
 
@@ -1939,6 +1977,7 @@ function openTerminalWindow() {
     setTimeout(() => sendTerminalState({ screen: terminalScreen }), 600);
   });
   terminalWindow.on('closed', () => {
+    printWindowPool.destroyAll(); // parked print window must not block quit
     if (counterTerminalWindow === terminalWindow) counterTerminalWindow = null;
     terminalWindow = null;
   });
@@ -2158,5 +2197,6 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  printWindowPool.destroyAll();
   stopBackend();
 });

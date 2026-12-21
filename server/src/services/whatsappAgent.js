@@ -18,6 +18,21 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { pool } = require('../db');
 const { invalidateSettingsCache } = require('./settingsCache');
+const { ensureLastMessageColumns, refreshContactLastMessage } = require('./whatsappLastMessage');
+
+// Denormalized last-message refresh after an outbound record (Perf
+// Batch 4, audit M10). Best-effort like the record itself: a refresh
+// failure never turns a sent message into a reported failure, and the
+// boot-time heal repairs drift. No contact row (failed send to a new
+// number) = UPDATE matches nothing, exactly as the old EXISTS-driven
+// conversations list behaved.
+async function refreshOutboundLastMessage(phone) {
+  if (!phone) return;
+  try {
+    await ensureLastMessageColumns();
+    await refreshContactLastMessage(pool, phone);
+  } catch { /* unmigrated DB — conversations heal on next boot */ }
+}
 
 const ROOT_DIR = path.resolve(__dirname, '..', '..', '..');
 // Electron passes WHATSAPP_AGENT_SCRIPT for the packaged app (the sidecar is
@@ -577,6 +592,7 @@ async function recordOutboundMessage({ phone, remoteJid, body, messageType, prov
         error ? String(error).slice(0, 500) : null,
       ],
     );
+    await refreshOutboundLastMessage(phone);
     return result?.insertId || null;
   } catch (err) {
     // Duplicate provider_message_id (a retried send that did dispatch) is
@@ -599,6 +615,7 @@ async function recordOutboundMessage({ phone, remoteJid, body, messageType, prov
           error ? String(error).slice(0, 500) : null,
         ],
       );
+      await refreshOutboundLastMessage(phone);
       return result?.insertId || null;
     } catch (err2) {
       if (err2?.errno === 1062) return null;

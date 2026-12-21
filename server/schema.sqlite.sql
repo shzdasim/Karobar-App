@@ -294,7 +294,6 @@ CREATE INDEX IF NOT EXISTS idx_products_brand_id ON products ("brand_id");
 CREATE INDEX IF NOT EXISTS idx_products_category_id ON products ("category_id");
 CREATE INDEX IF NOT EXISTS idx_products_supplier_id ON products ("supplier_id");
 CREATE INDEX IF NOT EXISTS idx_products_name ON products ("name");
-CREATE INDEX IF NOT EXISTS idx_products_quantity ON products ("quantity");
 CREATE INDEX IF NOT EXISTS idx_products_rack ON products ("rack");
 CREATE TRIGGER IF NOT EXISTS trg_products_updated_at AFTER UPDATE ON products FOR EACH ROW BEGIN
   UPDATE products SET updated_at = datetime('now') WHERE rowid = NEW.rowid;
@@ -567,7 +566,6 @@ CREATE TABLE IF NOT EXISTS user_demands (
   CONSTRAINT user_demands_product_id_fk FOREIGN KEY (product_id) REFERENCES products (id) ON DELETE CASCADE,
   CONSTRAINT user_demands_customer_id_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE SET NULL
 );
-CREATE INDEX IF NOT EXISTS user_demands_product_id_index ON user_demands ("product_id");
 CREATE INDEX IF NOT EXISTS user_demands_status_index ON user_demands ("status");
 CREATE INDEX IF NOT EXISTS user_demands_customer_id_index ON user_demands ("customer_id");
 CREATE INDEX IF NOT EXISTS idx_ud_product_status ON user_demands ("product_id", "status");
@@ -743,12 +741,8 @@ CREATE TABLE IF NOT EXISTS sale_invoices (
 CREATE INDEX IF NOT EXISTS idx_sale_invoices_terminal_id ON sale_invoices ("terminal_id");
 CREATE UNIQUE INDEX IF NOT EXISTS sale_invoices_posted_number_unique ON sale_invoices ("posted_number");
 CREATE UNIQUE INDEX IF NOT EXISTS sale_invoices_idempotency_key_unique ON sale_invoices ("idempotency_key");
-CREATE INDEX IF NOT EXISTS sale_invoices_status_index ON sale_invoices ("status");
 CREATE INDEX IF NOT EXISTS sale_invoices_account_id_index ON sale_invoices ("account_id");
-CREATE INDEX IF NOT EXISTS sale_invoices_salesman_id_index ON sale_invoices ("salesman_id");
-CREATE INDEX IF NOT EXISTS idx_sale_inv_customer_id ON sale_invoices ("customer_id");
 CREATE INDEX IF NOT EXISTS idx_sale_inv_user_id ON sale_invoices ("user_id");
-CREATE INDEX IF NOT EXISTS idx_sale_inv_date ON sale_invoices ("date");
 CREATE INDEX IF NOT EXISTS idx_sale_inv_invoice_type ON sale_invoices ("invoice_type");
 CREATE INDEX IF NOT EXISTS idx_sale_inv_due_date ON sale_invoices ("due_date");
 CREATE INDEX IF NOT EXISTS idx_sale_inv_created_at ON sale_invoices ("created_at");
@@ -791,7 +785,6 @@ CREATE TABLE IF NOT EXISTS sale_invoice_items (
 );
 CREATE INDEX IF NOT EXISTS idx_sii_batch_number ON sale_invoice_items ("batch_number");
 CREATE INDEX IF NOT EXISTS idx_sii_product_id ON sale_invoice_items ("product_id");
-CREATE INDEX IF NOT EXISTS idx_sii_sale_invoice_id ON sale_invoice_items ("sale_invoice_id");
 CREATE TRIGGER IF NOT EXISTS trg_sale_invoice_items_updated_at AFTER UPDATE ON sale_invoice_items FOR EACH ROW BEGIN
   UPDATE sale_invoice_items SET updated_at = datetime('now') WHERE rowid = NEW.rowid;
 END;
@@ -838,9 +831,7 @@ CREATE INDEX IF NOT EXISTS idx_purchase_invoices_terminal_id ON purchase_invoice
 CREATE INDEX IF NOT EXISTS idx_purchase_invoices_user_id ON purchase_invoices ("user_id");
 CREATE UNIQUE INDEX IF NOT EXISTS purchase_invoices_receipt_key_unique ON purchase_invoices ("receipt_key");
 CREATE INDEX IF NOT EXISTS purchase_invoices_purchase_order_id_index ON purchase_invoices ("purchase_order_id");
-CREATE INDEX IF NOT EXISTS purchase_invoices_status_index ON purchase_invoices ("status");
 CREATE INDEX IF NOT EXISTS purchase_invoices_account_id_index ON purchase_invoices ("account_id");
-CREATE INDEX IF NOT EXISTS idx_pur_inv_supplier_id ON purchase_invoices ("supplier_id");
 CREATE INDEX IF NOT EXISTS idx_pur_inv_posted_date ON purchase_invoices ("posted_date");
 CREATE INDEX IF NOT EXISTS idx_pur_inv_posted_number ON purchase_invoices ("posted_number");
 CREATE INDEX IF NOT EXISTS idx_pur_inv_invoice_number ON purchase_invoices ("invoice_number");
@@ -1065,7 +1056,6 @@ CREATE TABLE IF NOT EXISTS payments (
 CREATE INDEX IF NOT EXISTS idx_payments_terminal_id ON payments ("terminal_id");
 CREATE UNIQUE INDEX IF NOT EXISTS payments_payment_number_unique ON payments ("payment_number");
 CREATE UNIQUE INDEX IF NOT EXISTS payments_idempotency_key_unique ON payments ("idempotency_key");
-CREATE INDEX IF NOT EXISTS payments_party_type_index ON payments ("party_type");
 CREATE INDEX IF NOT EXISTS payments_party_id_index ON payments ("party_id");
 CREATE INDEX IF NOT EXISTS payments_payment_date_index ON payments ("payment_date");
 CREATE INDEX IF NOT EXISTS payments_status_index ON payments ("status");
@@ -1075,7 +1065,6 @@ CREATE INDEX IF NOT EXISTS payments_cheque_number_index ON payments ("cheque_num
 CREATE INDEX IF NOT EXISTS payments_cheque_date_index ON payments ("cheque_date");
 CREATE INDEX IF NOT EXISTS payments_cheque_status_index ON payments ("cheque_status");
 CREATE INDEX IF NOT EXISTS payments_account_id_index ON payments ("account_id");
-CREATE INDEX IF NOT EXISTS idx_payments_party ON payments ("party_type", "party_id");
 CREATE INDEX IF NOT EXISTS idx_payments_party_date ON payments ("party_type", "party_id", "payment_date");
 CREATE TRIGGER IF NOT EXISTS trg_payments_updated_at AFTER UPDATE ON payments FOR EACH ROW BEGIN
   UPDATE payments SET updated_at = datetime('now') WHERE rowid = NEW.rowid;
@@ -1092,7 +1081,6 @@ CREATE TABLE IF NOT EXISTS payment_allocations (
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT payment_allocations_payment_id_fk FOREIGN KEY (payment_id) REFERENCES payments (id) ON DELETE CASCADE
 );
-CREATE INDEX IF NOT EXISTS payment_allocations_invoice_type_index ON payment_allocations ("invoice_type");
 CREATE INDEX IF NOT EXISTS payment_allocations_invoice_id_index ON payment_allocations ("invoice_id");
 CREATE INDEX IF NOT EXISTS idx_pa_invoice ON payment_allocations ("invoice_type", "invoice_id");
 CREATE TRIGGER IF NOT EXISTS trg_payment_allocations_updated_at AFTER UPDATE ON payment_allocations FOR EACH ROW BEGIN
@@ -1450,7 +1438,6 @@ CREATE TABLE IF NOT EXISTS expenses (
 CREATE INDEX IF NOT EXISTS idx_expenses_terminal_id ON expenses ("terminal_id");
 CREATE UNIQUE INDEX IF NOT EXISTS expenses_expense_number_unique ON expenses ("expense_number");
 CREATE INDEX IF NOT EXISTS expenses_expense_number_index ON expenses ("expense_number");
-CREATE INDEX IF NOT EXISTS expenses_date_index ON expenses ("date");
 CREATE INDEX IF NOT EXISTS expenses_date_category_index ON expenses ("date", "expense_category_id");
 CREATE INDEX IF NOT EXISTS expenses_payment_method_date_index ON expenses ("payment_method", "date");
 CREATE TRIGGER IF NOT EXISTS trg_expenses_updated_at AFTER UPDATE ON expenses FOR EACH ROW BEGIN
@@ -1763,7 +1750,6 @@ CREATE TABLE IF NOT EXISTS cash_drawer_transactions (
   CONSTRAINT fk_cash_drawer_txns_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS idx_cash_drawer_transactions_terminal_id ON cash_drawer_transactions ("terminal_id");
-CREATE INDEX IF NOT EXISTS idx_cash_drawer_txns_session_id ON cash_drawer_transactions ("session_id");
 CREATE INDEX IF NOT EXISTS idx_cash_drawer_txns_user_id ON cash_drawer_transactions ("user_id");
 CREATE INDEX IF NOT EXISTS idx_cash_drawer_txns_type ON cash_drawer_transactions ("type");
 CREATE INDEX IF NOT EXISTS idx_cash_drawer_txns_reference_id ON cash_drawer_transactions ("reference_id");
@@ -1823,9 +1809,7 @@ CREATE TABLE IF NOT EXISTS stocktake_items (
   CONSTRAINT fk_stocktake_items_product FOREIGN KEY (product_id) REFERENCES products (id) ON DELETE RESTRICT,
   CONSTRAINT fk_stocktake_items_counter FOREIGN KEY (counted_by) REFERENCES users (id) ON DELETE SET NULL
 );
-CREATE INDEX IF NOT EXISTS idx_stocktake_items_session_id ON stocktake_items ("stocktake_session_id");
 CREATE INDEX IF NOT EXISTS idx_stocktake_items_product_batch ON stocktake_items ("product_id", "batch_number");
-CREATE INDEX IF NOT EXISTS idx_stocktake_items_product_id ON stocktake_items ("product_id");
 CREATE INDEX IF NOT EXISTS idx_stocktake_items_counted_by ON stocktake_items ("counted_by");
 CREATE TRIGGER IF NOT EXISTS trg_stocktake_items_updated_at AFTER UPDATE ON stocktake_items FOR EACH ROW BEGIN
   UPDATE stocktake_items SET updated_at = datetime('now') WHERE rowid = NEW.rowid;
@@ -2103,7 +2087,6 @@ CREATE TABLE IF NOT EXISTS operator_pins (
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE UNIQUE INDEX IF NOT EXISTS operator_pins_owner_module_unique ON operator_pins ("owner_type", "owner_id", "module");
-CREATE INDEX IF NOT EXISTS operator_pins_owner_index ON operator_pins ("owner_type", "owner_id");
 CREATE INDEX IF NOT EXISTS operator_pins_module_index ON operator_pins ("module");
 CREATE TRIGGER IF NOT EXISTS trg_operator_pins_updated_at AFTER UPDATE ON operator_pins FOR EACH ROW BEGIN
   UPDATE operator_pins SET updated_at = datetime('now') WHERE rowid = NEW.rowid;
@@ -2233,7 +2216,6 @@ CREATE TABLE IF NOT EXISTS whatsapp_accounts (
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE UNIQUE INDEX IF NOT EXISTS whatsapp_accounts_shop_phone_unique ON whatsapp_accounts ("shop_id", "phone");
-CREATE INDEX IF NOT EXISTS whatsapp_accounts_shop_idx ON whatsapp_accounts ("shop_id");
 
 CREATE TABLE IF NOT EXISTS whatsapp_contacts (
   id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
@@ -2255,12 +2237,20 @@ CREATE TABLE IF NOT EXISTS whatsapp_contacts (
   remote_jid VARCHAR(128) NULL,
   is_group INTEGER NOT NULL DEFAULT 0,
   is_status INTEGER NOT NULL DEFAULT 0,
+  last_body TEXT NULL,
+  last_message_type VARCHAR(32) NULL,
+  last_direction VARCHAR(16) NULL,
+  last_status VARCHAR(32) NULL,
+  last_message_timestamp INTEGER NULL,
+  last_message_id INTEGER NULL,
+  message_count INTEGER NOT NULL DEFAULT 0,
+  inbound_count INTEGER NOT NULL DEFAULT 0,
+  has_messages INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT whatsapp_contacts_customer_fk FOREIGN KEY (linked_customer_id) REFERENCES customers (id) ON DELETE SET NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS whatsapp_contacts_shop_phone_unique ON whatsapp_contacts ("shop_id", "phone");
-CREATE INDEX IF NOT EXISTS whatsapp_contacts_shop_idx ON whatsapp_contacts ("shop_id");
 CREATE INDEX IF NOT EXISTS whatsapp_contacts_customer_idx ON whatsapp_contacts ("linked_customer_id");
 
 CREATE TABLE IF NOT EXISTS whatsapp_messages (
@@ -2658,7 +2648,6 @@ CREATE TABLE IF NOT EXISTS customer_allergies (
   CONSTRAINT customer_allergies_user_fk FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS customer_allergies_unique ON customer_allergies (customer_id, allergen, allergen_type);
-CREATE INDEX IF NOT EXISTS idx_customer_allergies_customer ON customer_allergies (customer_id);
 CREATE TABLE IF NOT EXISTS drug_interaction_rules (
   id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
   drug_a VARCHAR(255) NOT NULL,
@@ -2824,7 +2813,6 @@ CREATE TABLE IF NOT EXISTS refill_plans (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS refill_plans_customer_product_unique ON refill_plans (customer_id, product_id);
 CREATE INDEX IF NOT EXISTS idx_refill_plans_due ON refill_plans (status, next_due_date);
-CREATE INDEX IF NOT EXISTS idx_refill_plans_customer ON refill_plans (customer_id);
 CREATE TABLE IF NOT EXISTS refill_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
   plan_id INTEGER NULL,

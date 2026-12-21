@@ -121,6 +121,11 @@ const [suppliers, setSuppliers] = useState([]);
   const [rows, setRows] = useState([]);
   const [loadingLedger, setLoadingLedger] = useState(false);
   const [fromDate, setFromDate] = useState("");
+  // Perf Batch 4: default shows the last 500 entries (server recent
+  // window, opening balance carried, Total Due complete). Show all
+  // loads the full history explicitly.
+  const [showAllEntries, setShowAllEntries] = useState(false);
+  const [ledgerWindow, setLedgerWindow] = useState(null);
   const [toDate, setToDate] = useState("");
   const [newestFirst, setNewestFirst] = useState(true);
   const [sortField, setSortField] = useState("entry_date");
@@ -306,7 +311,7 @@ const [suppliers, setSuppliers] = useState([]);
     })();
   }, [permsLoading, can.view]);
 
-  const fetchData = async (overrideFrom = fromDate, overrideTo = toDate) => {
+  const fetchData = async (overrideFrom = fromDate, overrideTo = toDate, overrideShowAll = showAllEntries) => {
     if (!can.view) return toast.error("You don't have permission to view supplier ledger.");
     if (!supplierId) return toast.error("Select a supplier first");
     const effectiveFrom = typeof overrideFrom === "string" ? overrideFrom : fromDate;
@@ -318,8 +323,13 @@ const [suppliers, setSuppliers] = useState([]);
           supplier_id: supplierId,
           from: effectiveFrom || undefined,
           to: effectiveTo || undefined,
+          // Recent window only for the plain default view; a chosen
+          // date range or Show all loads everything in range.
+          recent: !effectiveFrom && !effectiveTo && !overrideShowAll ? 500 : undefined,
+          all: !effectiveFrom && !effectiveTo && overrideShowAll ? 1 : undefined,
         },
       });
+      setLedgerWindow(data.window || null);
       const clean = (data.data || []).map((r) => {
         const c = { ...r };
         Object.keys(c).forEach((k) => k.endsWith("_input") && delete c[k]);
@@ -348,7 +358,8 @@ const [suppliers, setSuppliers] = useState([]);
 
   useEffect(() => {
     if (!permsLoading && can.view && supplierId) {
-      fetchData(fromDate, toDate);
+      setShowAllEntries(false);
+      fetchData(fromDate, toDate, false);
     } else if (!supplierId) {
       setRows([]);
       setSummary({
@@ -733,8 +744,13 @@ const [suppliers, setSuppliers] = useState([]);
     init.net_balance = Number(
       (openingBal + init.total_invoiced - (init.paid_on_invoice + init.payments_debited)).toFixed(2)
     );
+    // Perf Batch 4: with nothing unsaved, trust the server net — it is
+    // the complete balance even when only recent entries are shown.
+    if (!rows.some(isPendingRow) && summary?.net_balance !== undefined && summary?.net_balance !== null) {
+      init.net_balance = Number(summary.net_balance);
+    }
     return init;
-  }, [derivedRows, summary?.opening_balance]);
+  }, [derivedRows, rows, summary?.opening_balance, summary?.net_balance]);
 
   // Optional: let users sort by amount instead of date
   const sortedRows = useMemo(() => {
@@ -1058,6 +1074,41 @@ return (
       <div className="ledger-table-panel products-panel overflow-hidden">
         {/* Toolbar */}
         <DraftRecoveryBanner guard={guard} />
+        {ledgerWindow?.has_older && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs bg-sky-50 dark:bg-sky-500/10 text-sky-800 dark:text-sky-200 border-b border-sky-100 dark:border-sky-500/20">
+            <span>
+              Showing the last {ledgerWindow.shown_entries} of {ledgerWindow.total_entries} entries.
+              Older entries are hidden — the Total Due above is complete.
+            </span>
+            <button
+              type="button"
+              className="font-semibold underline hover:no-underline"
+              onClick={() => {
+                if (pendingCount > 0) return toast.error("Save unsaved entries first, then show all.");
+                setShowAllEntries(true);
+                fetchData(fromDate, toDate, true);
+              }}
+            >
+              Show all entries
+            </button>
+          </div>
+        )}
+        {showAllEntries && !ledgerWindow && rows.filter((r) => r.id).length > 500 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs bg-sky-50 dark:bg-sky-500/10 text-sky-800 dark:text-sky-200 border-b border-sky-100 dark:border-sky-500/20">
+            <span>Showing all {rows.filter((r) => r.id).length} entries.</span>
+            <button
+              type="button"
+              className="font-semibold underline hover:no-underline"
+              onClick={() => {
+                if (pendingCount > 0) return toast.error("Save unsaved entries first, then show recent only.");
+                setShowAllEntries(false);
+                fetchData(fromDate, toDate, false);
+              }}
+            >
+              Show recent only
+            </button>
+          </div>
+        )}
         <div className="ledger-table-toolbar flex flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div className="flex items-center gap-2">
             <div className="p-1 rounded-md" style={{ backgroundColor: `${themeColors.primary}1a` }}>

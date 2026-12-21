@@ -293,7 +293,6 @@ async function ensureUserDemandsNullableProductId() {
       SELECT id, product_id, requested_by, requested_name, requested_quantity, notes, status, last_notified_at, created_at, updated_at, customer_id FROM user_demands`);
     await pool.query('DROP TABLE user_demands');
     await pool.query('ALTER TABLE user_demands_new RENAME TO user_demands');
-    await pool.query('CREATE INDEX IF NOT EXISTS user_demands_product_id_index ON user_demands ("product_id")');
     await pool.query('CREATE INDEX IF NOT EXISTS user_demands_status_index ON user_demands ("status")');
     await pool.query('CREATE INDEX IF NOT EXISTS user_demands_customer_id_index ON user_demands ("customer_id")');
     await pool.query('CREATE INDEX IF NOT EXISTS idx_ud_product_status ON user_demands ("product_id", "status")');
