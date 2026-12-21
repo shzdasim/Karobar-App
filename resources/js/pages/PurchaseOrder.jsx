@@ -248,7 +248,8 @@ onClick={() => onSelectRow(r._rowId)}
                           autoComplete="off"
                           aria-label={`Order packs for ${r.product_name}`}
                           value={r.order_packs_input ?? String(orderPacksVal)}
-                          onFocus={() => {
+                          onFocus={(e) => {
+                            e.target.select();
                             onSelectRow(r._rowId);
                             requestAnimationFrame(() => ensureRowVisible(r._rowId));
                           }}

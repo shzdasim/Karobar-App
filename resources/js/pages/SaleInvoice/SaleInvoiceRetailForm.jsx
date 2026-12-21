@@ -1726,10 +1726,12 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       return next;
     });
 
-    focusSoon(() =>
-      hasAssignedBatches
-        ? batchRefs.current[rowIndex]?.querySelector?.("input")
-        : qtyRefs.current[rowIndex]
+    focusSoon(
+      () =>
+        hasAssignedBatches
+          ? batchRefs.current[rowIndex]?.querySelector?.("input")
+          : qtyRefs.current[rowIndex],
+      { select: !hasAssignedBatches }
     );
   };
 
@@ -1848,7 +1850,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       if (!receiveTouched && prev.invoice_type === "credit") next.total_receive = "";
       return next;
     });
-    focusSoon(() => qtyRefs.current[rowIndex]);
+    focusSoon(() => qtyRefs.current[rowIndex], { select: true });
   };
 
   const upsertProducts = (list) => {
@@ -2977,6 +2979,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
                         ? "border-slate-600 bg-slate-700 text-slate-200" 
                         : "border-gray-200 text-gray-800"
                     }`}
+                  onFocus={(e) => e.target.select()}
                   />
                 </div>
 
@@ -2994,6 +2997,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
                         ? "border-slate-600 bg-slate-700 text-slate-200" 
                         : "border-gray-200 text-gray-800"
                     }`}
+                  onFocus={(e) => e.target.select()}
                   />
                 </div>
 
@@ -3020,6 +3024,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
                         ? "border-slate-600 bg-slate-700 text-slate-200" 
                         : "border-gray-200 text-gray-800"
                     }`}
+                  onFocus={(e) => e.target.select()}
                   />
                 </div>
 
@@ -3037,6 +3042,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
                         ? "border-slate-600 bg-slate-700 text-slate-200" 
                         : "border-gray-200 text-gray-800"
                     }`}
+                  onFocus={(e) => e.target.select()}
                   />
                 </div>
               </div>
@@ -3137,6 +3143,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
                           ? "border-blue-500/60 bg-slate-700 text-blue-300 focus:border-blue-400" 
                           : "border-blue-400 bg-blue-50/50 text-blue-900 focus:border-blue-600 focus:bg-white"
                       }`}
+                    onFocus={(e) => e.target.select()}
                     />
                   </div>
 
