@@ -1,5 +1,16 @@
 # 💼 Karobar-App (کاروبار)
 
+> ## 📱 City Pharmacy customers — download our Android app
+>
+> **Order your medicines online · اپنی ادویات آن لائن آرڈر کریں**
+>
+> [![Download City Pharmacy Android App](https://img.shields.io/badge/Download_Android_App-1.0.31-064E3B?style=for-the-badge&logo=android&logoColor=white)](https://github.com/shzdasim/Karobar-App/releases/download/city-pharmacy-android-latest/CityPharmacy-Android.apk)
+>
+> Version **1.0.31** · Android 8.0 or newer · Free · Cash on Delivery.
+> Phone showing a warning? That is normal until our Google Play Store
+> release — see the [safe install steps](city-pharmacy-android/README.md#download--ڈاؤن-لوڈ)
+> in English and Urdu.
+
 ## 📖 Overview
 
 **Karobar-App** is a complete business management, billing, and inventory solution designed to help everyday business owners run their shops and warehouses smoothly. Instead of juggling paper registers (Khata), loose receipts, and manual calculators, Karobar-App brings your daily billing, stock tracking, customer accounts, supplier bills, and cash counter into one easy-to-use place.

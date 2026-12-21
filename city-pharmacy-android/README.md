@@ -1,4 +1,77 @@
-# City Pharmacy — Android customer app (source only)
+<p align="center">
+  <img src="app/src/main/res/drawable-nodpi/city_pharmacy_logo.png" alt="City Pharmacy" width="320">
+</p>
+
+<h1 align="center">City Pharmacy — Official Android App</h1>
+
+<p align="center"><strong>Order your medicines online · اپنی ادویات آن لائن آرڈر کریں</strong></p>
+
+<p align="center">
+  <a href="https://github.com/shzdasim/Karobar-App/releases/download/city-pharmacy-android-latest/CityPharmacy-Android.apk">
+    <img src="https://img.shields.io/badge/Download_Android_App-1.0.31-064E3B?style=for-the-badge&logo=android&logoColor=white" alt="Download City Pharmacy Android app">
+  </a>
+</p>
+
+<p align="center">Version <strong>1.0.31</strong> · Android 8.0 or newer · Free · Cash on Delivery</p>
+
+## Download / ڈاؤن لوڈ
+
+Tap the green **Download Android App** button above. The button always
+downloads the latest signed City Pharmacy app.
+
+اوپر والے سبز بٹن پر کلک کریں۔ یہ ہمیشہ سٹی فارمیسی ایپ کا تازہ ترین
+دستخط شدہ ورژن ڈاؤن لوڈ کرے گا۔
+
+### Why does my phone show a warning?
+
+This is normal for now. The app is not on Google Play yet, so Chrome
+warns about any app downloaded from a website, and Android asks before
+installing an app that did not come from Google Play. The warning does
+**not** mean this official app is harmful. We are preparing the Google
+Play Store release; after that, this warning will not appear.
+
+### Safe install steps
+
+1. Tap **Download Android App**.
+2. If Chrome asks, tap **Keep** or **Download anyway**.
+3. Open the downloaded file.
+4. If Android asks, allow **Install unknown apps** for Chrome.
+5. Tap **Scan app** if Play Protect offers a scan, then **Install anyway**
+   / **Install**.
+6. Open **City Pharmacy** and register with your mobile number.
+
+### فون وارننگ کیوں دیتا ہے؟
+
+یہ ابھی نارمل ہے۔ ایپ ابھی گوگل پلے اسٹور پر نہیں ہے، اس لیے ویب سائٹ
+سے ڈاؤن لوڈ ہونے والی ہر ایپ پر کروم وارننگ دیتا ہے اور اینڈرائیڈ
+انسٹال کرنے سے پہلے اجازت مانگتا ہے۔ اس کا مطلب یہ نہیں کہ یہ ہماری
+اصل ایپ نقصان دہ ہے۔ گوگل پلے اسٹور ریلیز کی تیاری جاری ہے؛ اس کے بعد
+یہ وارننگ نہیں آئے گی۔
+
+### محفوظ طریقے سے انسٹال کریں
+
+1. **Download Android App** پر کلک کریں۔
+2. کروم پوچھے تو **Keep** یا **Download anyway** دبائیں۔
+3. ڈاؤن لوڈ شدہ فائل کھولیں۔
+4. اینڈرائیڈ پوچھے تو کروم کے لیے **Install unknown apps** کی اجازت دیں۔
+5. پلے پروٹیکٹ اسکین کی پیشکش کرے تو **Scan app**، پھر **Install anyway**
+   / **Install** دبائیں۔
+6. **City Pharmacy** کھولیں اور موبائل نمبر سے رجسٹر کریں۔
+
+### Verify it is ours
+
+- Package: `com.citypharmacy.customer`
+- Signing certificate SHA-256:
+  `8B:F9:31:26:81:32:4E:D4:11:5B:9D:4D:B5:23:18:4D:F2:B3:FA:8D:D4:C6:F4:DE:E5:C4:76:B3:B0:B8:73:4C`
+- Version 1.0.31 file SHA-256:
+  `63a23978c4024236acf91d9164e920d6e7f25f22ec6496606443e3f8e5a7ff54`
+
+> **Coming soon: Google Play Store.** Until then, download only from
+> this official City Pharmacy page or the QR code shown in our shop.
+
+---
+
+## For developers
 
 Native Kotlin + Jetpack Compose, single module. Customers **register
 first, then log in** (mobile number + password, email optional, a
@@ -11,9 +84,10 @@ when the cart contains a controlled/narcotic medicine
 (`requires_prescription: true`); every other medicine orders normally.
 Stock quantity is never shown — only **Available / Not Available**.
 
-> Status: source written 2026-12-16. **No APK has been built** (toolchain
-> work is stopped on Malik's order) and nothing here is pushed. The PNGs in
-> `preview/` are labelled HTML design previews, **not** app screenshots.
+> Status: signed Android **1.0.31** is published to the
+> `city-pharmacy-android-latest` release (download button above).
+> The PNGs in `preview/` are labelled HTML design previews, **not**
+> app screenshots.
 
 ## How it connects (same Firebase relay idea as Booker)
 
