@@ -1976,6 +1976,130 @@ input[type="checkbox"], input[type="radio"] {
 .purchase-entry-items input.purchase-tax-input.is-custom { border-color: #ea580c; box-shadow: inset 0 0 0 1px #ea580c; }
 .purchase-entry-items tbody tr.purchase-tax-custom-row td { background: color-mix(in srgb, #f59e0b 10%, var(--workspace-reading-fill)); }
 .purchase-entry-items tbody tr.purchase-tax-custom-row td.purchase-tax-cell { background: color-mix(in srgb, #f59e0b 18%, var(--workspace-reading-fill)); }
+
+/* Design B pack+unit cells (Purchase Invoice form only): flat spreadsheet
+   cells, pack value big on top, unit value small grey italic auto under
+   it in the same cell. Headers wrap, never clip. Scoped to
+   .purchase-design-b so other purchase-entry-items pages are untouched. */
+.purchase-entry .purchase-entry-items.purchase-design-b { padding-inline: 6px; }
+.purchase-entry .purchase-entry-items.purchase-design-b thead th {
+  white-space: normal; overflow-wrap: break-word; line-height: 1.15;
+  padding: 4px 2px; font-size: 9px; text-transform: uppercase;
+  letter-spacing: 0; vertical-align: bottom;
+}
+.purchase-entry .purchase-entry-items.purchase-design-b thead th .purchase-stop {
+  text-transform: none; letter-spacing: 0; font-size: 8.5px;
+}
+.purchase-entry .purchase-entry-items.purchase-design-b tbody td {
+  padding: 3px 4px; vertical-align: middle;
+}
+.purchase-entry .purchase-entry-items.purchase-design-b tbody td input {
+  width: 100%; min-width: 0; height: auto; padding: 1px 3px;
+  border: 0 !important; border-radius: 4px;
+  background: transparent !important; box-shadow: none !important;
+  color: var(--workspace-ink) !important;
+  font-variant-numeric: tabular-nums;
+}
+.purchase-entry .purchase-entry-items.purchase-design-b tbody td input:focus {
+  outline: 2px solid var(--workspace-accent); outline-offset: -1px;
+  background: var(--workspace-surface) !important;
+}
+.purchase-entry .purchase-entry-items.purchase-design-b tbody td input::placeholder {
+  color: var(--workspace-muted); opacity: 0.7;
+}
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-pack-input {
+  height: 22px; font-size: 12.5px; font-weight: 700;
+}
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-unit-line {
+  display: flex; align-items: baseline; gap: 3px;
+  color: var(--workspace-muted); font-size: 9.5px; font-style: italic;
+  line-height: 1.2; padding-inline: 3px 0;
+}
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-unit-line > span { flex: none; }
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-unit-input {
+  height: 16px; font-size: 10px; font-style: italic; font-weight: 500;
+  color: var(--workspace-muted) !important; padding-inline: 2px;
+}
+/* Unit mode (Alt+U): the row's unit line turns into the editable deck. */
+.purchase-entry .purchase-entry-items.purchase-design-b tbody tr.purchase-unit-mode-row td {
+  background: color-mix(in srgb, var(--workspace-accent) 7%, var(--workspace-surface));
+}
+.purchase-entry .purchase-entry-items.purchase-design-b tr.purchase-unit-mode-row .purchase-unit-line {
+  color: var(--workspace-accent); font-weight: 700;
+}
+.purchase-entry .purchase-entry-items.purchase-design-b tr.purchase-unit-mode-row .purchase-unit-input {
+  color: var(--workspace-ink) !important; font-weight: 700;
+  background: color-mix(in srgb, var(--workspace-accent) 12%, var(--workspace-surface)) !important;
+}
+/* Product: readable name + brand/pack-size/tax meta line under it. */
+.purchase-entry .purchase-entry-items.purchase-design-b td.purchase-cell-product { padding-inline: 6px; }
+.purchase-entry .purchase-entry-items.purchase-design-b .product-search-trigger input {
+  height: 22px; font-size: 12.5px; font-weight: 700; padding-inline: 3px 18px;
+}
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-product-meta {
+  font-size: 9px; line-height: 1.3; color: var(--workspace-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-inline: 3px;
+}
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-product-meta.is-custom {
+  color: #b45309; font-weight: 700;
+}
+.dark .purchase-entry .purchase-entry-items.purchase-design-b .purchase-product-meta.is-custom { color: #fbbf24; }
+/* Batch / Expiry single flat cells. */
+.purchase-entry .purchase-entry-items.purchase-design-b .batch-search-trigger input {
+  height: 24px; font-size: 11.5px; font-weight: 600; text-align: center; padding-inline: 2px;
+}
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-expiry-input {
+  height: 24px; font-size: 11px; text-align: center; padding-inline: 1px;
+}
+/* Tax zone stays amber, flat like the rest. */
+.purchase-entry .purchase-entry-items.purchase-design-b td.purchase-tax-cell input.purchase-tax-input {
+  height: 22px; font-size: 11.5px; font-weight: 700; text-align: center; padding-inline: 1px;
+  border: 0 !important; background: transparent !important; color: #9a3412 !important;
+}
+.dark .purchase-entry .purchase-entry-items.purchase-design-b td.purchase-tax-cell input.purchase-tax-input {
+  background: transparent !important; color: #fdba74 !important;
+}
+.purchase-entry .purchase-entry-items.purchase-design-b td.purchase-tax-cell input.purchase-tax-input.is-custom {
+  background: color-mix(in srgb, #f59e0b 28%, transparent) !important;
+}
+/* Result zone: margin green, avg/subtotal plain bold numbers. */
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-margin-input {
+  height: 22px; font-size: 12.5px; font-weight: 700; text-align: right; color: #15803d !important;
+}
+.dark .purchase-entry .purchase-entry-items.purchase-design-b .purchase-margin-input { color: #4ade80 !important; }
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-margin-input.is-negative { color: #dc2626 !important; }
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-result-input {
+  height: 22px; font-size: 12px; font-weight: 600;
+}
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-subtotal-input {
+  font-size: 12.5px; font-weight: 800;
+}
+/* Row number + delete in the # column. */
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-row-index {
+  display: flex; flex-direction: column; align-items: center; gap: 1px;
+}
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-row-number {
+  font-size: 11px; font-weight: 700; color: var(--workspace-muted); line-height: 1.2;
+}
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-row-actions {
+  display: inline-flex; align-items: center; gap: 2px;
+}
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-row-actions .products-row-action {
+  width: 20px; height: 20px;
+}
+.purchase-entry .purchase-entry-items.purchase-design-b tr.purchase-invoice-brand-heading th {
+  padding: 2px 8px; font-size: 10.5px;
+}
+.purchase-entry .purchase-entry-items.purchase-design-b .invoice-drag-handle { opacity: 0; }
+.purchase-entry .purchase-entry-items.purchase-design-b tbody tr:hover .invoice-drag-handle,
+.purchase-entry .purchase-entry-items.purchase-design-b tbody tr:focus-within .invoice-drag-handle { opacity: 1; }
+.purchase-entry .purchase-entry-items.purchase-design-b .products-row-delete { color: #dc2626; }
+@media screen and (max-width: 1023px) {
+  .purchase-entry .purchase-entry-items.purchase-design-b .purchase-row-index {
+    flex-direction: row; justify-content: space-between;
+  }
+  .purchase-entry .purchase-entry-items.purchase-design-b .purchase-row-number { display: none; }
+}
 .purchase-entry-footer { background: color-mix(in srgb, var(--color-secondary, var(--workspace-accent)) 7%, var(--workspace-surface)); }
 
 /* Product creation dialog: frosted frame with readable field surfaces. */

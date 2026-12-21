@@ -5,11 +5,11 @@
 // item discount); amounts are round2(line_net x rate%), never compounded.
 
 export const PURCHASE_TAX_DEFS = [
-  { key: "gst", label: "GST", header: "GST%", rateField: "gst_rate", amountField: "gst_amount", profileField: "tax_gst_rate", width: 54 },
-  { key: "further", label: "Further", header: "Further", rateField: "further_rate", amountField: "further_amount", profileField: "tax_further_rate", width: 46 },
+  { key: "gst", label: "GST", header: "GST%", rateField: "gst_rate", amountField: "gst_amount", profileField: "tax_gst_rate", width: 52 },
+  { key: "further", label: "Further", header: "Fur%", rateField: "further_rate", amountField: "further_amount", profileField: "tax_further_rate", width: 42 },
   { key: "adv", label: "Adv Tax", header: "Adv%", rateField: "adv_tax_rate", amountField: "adv_tax_amount", profileField: "tax_adv_rate", width: 36 },
-  { key: "fed", label: "FED", header: "FED%", rateField: "fed_rate", amountField: "fed_amount", profileField: "tax_fed_rate", width: 34 },
-  { key: "wht", label: "WHT", header: "WHT%", rateField: "wht_rate", amountField: "wht_amount", profileField: "tax_wht_rate", width: 36 },
+  { key: "fed", label: "FED", header: "FED%", rateField: "fed_rate", amountField: "fed_amount", profileField: "tax_fed_rate", width: 36 },
+  { key: "wht", label: "WHT", header: "WHT%", rateField: "wht_rate", amountField: "wht_amount", profileField: "tax_wht_rate", width: 40 },
 ];
 
 export const PURCHASE_TAX_RATE_FIELDS = PURCHASE_TAX_DEFS.map((d) => d.rateField);
