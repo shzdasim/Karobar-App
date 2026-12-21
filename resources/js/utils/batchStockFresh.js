@@ -98,3 +98,20 @@ export function refreshRowsCurrentQuantity(items, batchMap) {
   });
   return changed ? next : rows;
 }
+
+/**
+ * Perf Batch 3 (audit Q8): a batch list fetched moments ago — during
+ * product select, which now fetches product + batches in parallel —
+ * may be reused for the immediately following batch pick instead of a
+ * third serial round-trip. Anything older is NOT fresh: batch select
+ * must refetch live, exactly as before, so Avail never goes stale
+ * while a form sits open.
+ */
+export const BATCH_REUSE_MAX_AGE_MS = 2000;
+
+export function isBatchListFresh(fetchedAt, now = Date.now(), maxAgeMs = BATCH_REUSE_MAX_AGE_MS) {
+  const at = Number(fetchedAt || 0);
+  if (!at) return false;
+  const age = Number(now) - at;
+  return age >= 0 && age <= maxAgeMs;
+}

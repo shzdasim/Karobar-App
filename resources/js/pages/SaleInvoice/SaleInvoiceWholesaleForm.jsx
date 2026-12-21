@@ -23,7 +23,8 @@ import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
 import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 import { invoiceBaseline, invoiceFormDirty } from "@/utils/dirtyFormGuardCore.js";
 import { mergeProducts, productIndex, createProductSearchCache } from "@/utils/productSearchCore.js";
-import { applyOriginalAddBack, refreshRowsCurrentQuantity } from "@/utils/batchStockFresh.js";
+import { applyOriginalAddBack, refreshRowsCurrentQuantity, isBatchListFresh } from "@/utils/batchStockFresh.js";
+import { focusSoon } from "@/utils/focusSoon.js";
 
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import InvoiceDraftIndicator from "@/components/InvoiceDraftIndicator.jsx";
@@ -280,6 +281,9 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   const batchesByProductRef = useRef({});
   batchesByProductRef.current = batchesByProduct;
   const batchesInFlightRef = useRef({});
+  // When each product's batch list was last fetched live (Batch 3:
+  // batch pick may reuse a just-fetched list, never an old one).
+  const batchesFetchedAtRef = useRef({});
   // Edit mode: units sold on this invoice, restored on top of warehouse
   // stock after every fresh batch fetch (see batchStockFresh.js).
   const originalBatchAddBackRef = useRef({});
@@ -491,10 +495,8 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   const focusedOnce = useRef(false);
   const customerSelectRef = useRef(null);
   const focusCustomerSelector = () => {
-    setTimeout(() => {
-      customerSelectRef.current?.scrollIntoView?.({ block: "center", behavior: "smooth" });
-      customerSelectRef.current?.focus?.();
-    }, 40);
+    customerSelectRef.current?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    focusSoon(() => customerSelectRef.current);
   };
   const showCustomerRequired = () => {
     setCustomerError(true);
@@ -970,6 +972,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         originalBatchAddBackRef.current[key],
         batchesByProductRef.current[key] || []
       );
+      batchesFetchedAtRef.current[key] = Date.now();
       setBatchesByProduct((m) => ({ ...m, [key]: list }));
       return list;
     } catch {
@@ -1461,6 +1464,10 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     let isNarcotic = selected?.narcotic === "yes";
     let freshProductData = null;
 
+    // Perf Batch 3 (audit Q8): product + batches in parallel, not
+    // serial round-trips per row entry. Both are live fetches; only
+    // the waiting is overlapped.
+    const batchListPromise = productId ? fetchBatches(productId) : Promise.resolve([]);
     if (productId) {
       try {
         const { data } = await axios.get(`/api/products/${productId}`);
@@ -1553,7 +1560,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       packPrice = Number((catalogWholeSaleUnit * packSize).toFixed(2));
     }
 
-    const batchList = await fetchBatches(productId);
+    const batchList = await batchListPromise;
     const assignedBatches = (batchList || []).filter(
       (b) => !b.is_unbatched && b.batch_number && String(b.batch_number).trim() !== ""
     );
@@ -1573,9 +1580,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         }.`
       );
       resetRow(rowIndex);
-      setTimeout(() => {
-        productRefs.current[rowIndex]?.querySelector?.("input")?.focus?.();
-      }, 40);
+      focusSoon(() => productRefs.current[rowIndex]?.querySelector?.("input"));
       return;
     }
 
@@ -1591,9 +1596,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         }" are already allocated on earlier rows.`
       );
       resetRow(rowIndex);
-      setTimeout(() => {
-        productRefs.current[rowIndex]?.querySelector?.("input")?.focus?.();
-      }, 40);
+      focusSoon(() => productRefs.current[rowIndex]?.querySelector?.("input"));
       return;
     }
 
@@ -1766,17 +1769,15 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       );
     }
 
-    setTimeout(() => {
-      if (hasAssignedBatches) {
-        batchRefs.current[rowIndex]?.querySelector?.("input")?.focus?.();
-      } else if (packSize > 1) {
-        packQtyRefs.current[rowIndex]?.focus?.();
-        packQtyRefs.current[rowIndex]?.select?.();
-      } else {
-        unitQtyRefs.current[rowIndex]?.focus?.();
-        unitQtyRefs.current[rowIndex]?.select?.();
-      }
-    }, 40);
+    focusSoon(
+      () =>
+        hasAssignedBatches
+          ? batchRefs.current[rowIndex]?.querySelector?.("input")
+          : packSize > 1
+            ? packQtyRefs.current[rowIndex]
+            : unitQtyRefs.current[rowIndex],
+      { select: !hasAssignedBatches }
+    );
 
     // Trade scheme auto-apply on product pick (default quantities set above).
     applySchemeToRow(rowIndex, {
@@ -1791,6 +1792,16 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     const row0 = form.items[rowIndex];
     if (!row0?.product_id) return;
 
+    // Perf Batch 3 (audit Q8): reuse the batch list only when it was
+    // fetched live moments ago (product select just fetched it). An
+    // older list always refetches live below — Avail stays exact.
+    const cachedBatchList = batchesByProductRef.current[String(row0.product_id)];
+    const reuseJustFetched =
+      Array.isArray(cachedBatchList) &&
+      isBatchListFresh(batchesFetchedAtRef.current[String(row0.product_id)]);
+    const loadBatchesForSelect = async () =>
+      reuseJustFetched ? cachedBatchList : fetchBatches(row0.product_id);
+
     if (
       batchObj?.is_unbatched ||
       batchNum === "" ||
@@ -1798,8 +1809,10 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       batchNum === "[Unbatched Stock]" ||
       batchNum === "[Unassigned Stock]"
     ) {
-      const batches = await fetchBatches(row0.product_id);
-      const unbatchedItem = batchObj || (batches || []).find((x) => x.is_unbatched);
+      const batches = await loadBatchesForSelect();
+      const unbatchedItem = reuseJustFetched
+        ? batchObj || (batches || []).find((x) => x.is_unbatched)
+        : (batches || []).find((x) => x.is_unbatched) || batchObj;
       let unbatchedAvailable = unbatchedItem?.available_units;
       if (unbatchedAvailable == null) {
         try {
@@ -1816,8 +1829,10 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     }
 
     try {
-      const batches = await fetchBatches(row0.product_id);
-      const b = batchObj || (batches || []).find((x) => String(x.batch_number) === String(batchNum));
+      const batches = await loadBatchesForSelect();
+      const b = reuseJustFetched
+        ? batchObj || (batches || []).find((x) => String(x.batch_number) === String(batchNum))
+        : (batches || []).find((x) => String(x.batch_number) === String(batchNum)) || batchObj;
 
       const batchExpiry = b?.expiry || b?.expiry_date || "";
 
@@ -1919,15 +1934,10 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       if (!receiveTouched && prev.invoice_type === "credit") next.total_receive = "";
       return next;
     });
-    setTimeout(() => {
-      if (packSize > 1) {
-        packQtyRefs.current[rowIndex]?.focus?.();
-        packQtyRefs.current[rowIndex]?.select?.();
-      } else {
-        unitQtyRefs.current[rowIndex]?.focus?.();
-        unitQtyRefs.current[rowIndex]?.select?.();
-      }
-    }, 40);
+    focusSoon(
+      () => (packSize > 1 ? packQtyRefs.current[rowIndex] : unitQtyRefs.current[rowIndex]),
+      { select: true }
+    );
   };
 
   const upsertProducts = (list) => {
@@ -1998,11 +2008,15 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   const ensureBatchesForItems = async (items = []) => {
     const productIds = Array.from(new Set(items.map((it) => it.product_id).filter(Boolean)));
     const batchMap = {};
-    for (const pid of productIds) {
-      try {
-        batchMap[String(pid)] = await fetchBatches(pid);
-      } catch {}
-    }
+    // Parallel (Batch 3): loading an edit/draft bill must not wait
+    // one round-trip per product in series.
+    await Promise.all(
+      productIds.map(async (pid) => {
+        try {
+          batchMap[String(pid)] = await fetchBatches(pid);
+        } catch {}
+      })
+    );
     return batchMap;
   };
 
@@ -2507,7 +2521,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       disc: discRefs,
     };
     const ref = map[col]?.current?.[row];
-    if (!ref) return;
+    if (!ref) return null;
     const input = ref.querySelector?.("input") || ref;
     if (input?.focus) {
       input.focus();
@@ -2519,13 +2533,14 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     requestAnimationFrame(() => {
       scrollTargetIntoItemsView(input || ref);
     });
+    return input || ref;
   };
   const moveSameCol = (row, col, dir) => {
     const lastIdx = form.items.length - 1;
     if (dir === 1) {
       if (row === lastIdx) {
         addRow();
-        setTimeout(() => focusCell(row + 1, "product"), 40);
+        focusSoon(() => focusCell(row + 1, "product"));
       } else {
         focusCell(row + 1, col);
       }
@@ -2541,7 +2556,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       const lastIdx = form.items.length - 1;
       if (row === lastIdx) {
         addRow();
-        setTimeout(() => focusCell(row + 1, COLS[0]), 40);
+        focusSoon(() => focusCell(row + 1, COLS[0]));
       } else focusCell(row + 1, COLS[0]);
     }
   };

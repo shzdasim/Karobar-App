@@ -79,7 +79,11 @@ const crud = makeCrud({
   perm: 'customer',
   searchCols: ['name', 'phone', 'email'],
   searchSelect: 'id, name, email, phone, address, credit_limit, credit_days, credit_status, tax_number, tax_status, is_regular, customer_type, retail_credit_limit, retail_credit_days, wholesale_credit_limit, wholesale_credit_days, atl_status',
-  indexSelect: 'customers.*',
+  // Perf Batch 3 (audit Q10): slim list columns — the customers page
+  // still loads the full list for counts/regular/bulk-reminder, but
+  // not clinical/private columns it never shows (show/edit fetch the
+  // full row by id).
+  indexSelect: 'customers.id, customers.name, customers.email, customers.phone, customers.address, customers.credit_limit, customers.credit_days, customers.credit_status, customers.tax_number, customers.tax_status, customers.is_regular, customers.refill_cycle, customers.refill_custom_days, customers.reminder_lead_days, customers.next_refill_date, customers.last_refill_reminded_at, customers.last_refill_collected_at, customers.reminder_language, customers.regular_notes, customers.customer_type, customers.retail_credit_limit, customers.retail_credit_days, customers.wholesale_credit_limit, customers.wholesale_credit_days, customers.atl_status, customers.created_at, customers.updated_at',
   indexOrder: 'name',
   searchOrder: "CASE WHEN LOWER(TRIM(name)) LIKE '%walk%in%' THEN 0 ELSE 1 END, name",
   storeFields: CUSTOMER_FIELDS,

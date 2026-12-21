@@ -164,7 +164,9 @@ export default function BarcodeIndex() {
     );
   }, []);
 
-  // Fetch all suppliers and brands on mount
+  // Initial supplier/brand options (Perf Batch 3: was 5,000 + 5,000
+  // on mount; typing in either select searches the server, so the
+  // initial list only needs the first page).
   useEffect(() => {
     const loadFilters = async () => {
       try {
@@ -172,11 +174,11 @@ export default function BarcodeIndex() {
         setLoadingBrands(true);
         const [supRes, brandRes] = await Promise.all([
           axios
-            .get("/api/suppliers/search", { params: { limit: 5000 } })
-            .catch(() => axios.get("/api/suppliers", { params: { per_page: 5000 } })),
+            .get("/api/suppliers/search", { params: { limit: 100 } })
+            .catch(() => axios.get("/api/suppliers", { params: { per_page: 100 } })),
           axios
-            .get("/api/brands/search", { params: { limit: 5000 } })
-            .catch(() => axios.get("/api/brands", { params: { per_page: 5000 } })),
+            .get("/api/brands/search", { params: { limit: 100 } })
+            .catch(() => axios.get("/api/brands", { params: { per_page: 100 } })),
         ]);
         const supRows = Array.isArray(supRes?.data?.data)
           ? supRes.data.data

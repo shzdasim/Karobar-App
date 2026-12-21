@@ -729,22 +729,7 @@ async function loadCustomerOrder(conn, orderId) {
 // across batches); qty/unit_price are per base unit as invoiced, a
 // 0-price line is a free deal line. Customer-safe fields only: no
 // batch, cost or stock data. Returns null when there is no invoice.
-async function loadInvoiceSnapshot(conn, saleInvoiceId) {
-  if (!saleInvoiceId) return null;
-  const [rows] = await conn.query(
-    `SELECT id, posted_number, status, total, discount_amount,
-            item_discount, tax_amount, delivery_fee, gross_amount
-       FROM sale_invoices WHERE id = ? LIMIT 1`, [saleInvoiceId])
-    .catch(() => [[]]);
-  if (!rows.length) return null;
-  const inv = rows[0];
-  const [itemRows] = await conn.query(
-    `SELECT sii.product_id, sii.quantity, sii.price, sii.sub_total,
-            p.name AS product_name
-       FROM sale_invoice_items sii
-       LEFT JOIN products p ON p.id = sii.product_id
-      WHERE sii.sale_invoice_id = ? ORDER BY sii.id ASC`, [saleInvoiceId])
-    .catch(() => [[]]);
+function buildInvoiceSnapshot(inv, itemRows) {
   const merged = [];
   for (const it of itemRows) {
     const qty = Number(it.quantity) || 0;
@@ -785,6 +770,94 @@ async function loadInvoiceSnapshot(conn, saleInvoiceId) {
       ? null : Number(inv.delivery_fee),
     invoice_items: merged.map(({ _product_id, ...item }) => item),
   };
+}
+
+async function loadInvoiceSnapshot(conn, saleInvoiceId) {
+  if (!saleInvoiceId) return null;
+  const [rows] = await conn.query(
+    `SELECT id, posted_number, status, total, discount_amount,
+            item_discount, tax_amount, delivery_fee, gross_amount
+       FROM sale_invoices WHERE id = ? LIMIT 1`, [saleInvoiceId])
+    .catch(() => [[]]);
+  if (!rows.length) return null;
+  const inv = rows[0];
+  const [itemRows] = await conn.query(
+    `SELECT sii.product_id, sii.quantity, sii.price, sii.sub_total,
+            p.name AS product_name
+       FROM sale_invoice_items sii
+       LEFT JOIN products p ON p.id = sii.product_id
+      WHERE sii.sale_invoice_id = ? ORDER BY sii.id ASC`, [saleInvoiceId])
+    .catch(() => [[]]);
+  return buildInvoiceSnapshot(inv, itemRows);
+}
+
+// Perf Batch 3 (audit Q11): batch loaders for the unified desk list.
+// The list was ~4 queries PER ROW (order re-fetch + items + invoice
+// header + invoice items, sequential). These load a whole page in
+// 3 queries with identical output and error semantics: customer
+// invoice queries keep their .catch(() => [[]]) (header failure =>
+// snapshot null, items failure => snapshot with no items); booker
+// invoice links keep NO catch, exactly as loadSaleInvoiceLink.
+async function loadOrderItemsForOrders(conn, orderIds) {
+  const byOrder = new Map();
+  const ids = [...new Set((orderIds || []).map(Number).filter(Boolean))];
+  if (!ids.length) return byOrder;
+  const [items] = await conn.query(
+    `SELECT i.*, p.name AS product_name, p.product_code,
+            p.unit_sale_price, p.pack_sale_price, p.narcotic, p.drug_schedule
+       FROM order_request_items i
+       LEFT JOIN products p ON p.id = i.product_id
+      WHERE i.order_request_id IN (${ids.map(() => '?').join(',')})
+      ORDER BY i.id ASC`, ids);
+  for (const it of items) {
+    const key = Number(it.order_request_id);
+    if (!byOrder.has(key)) byOrder.set(key, []);
+    byOrder.get(key).push(it);
+  }
+  return byOrder;
+}
+
+async function loadInvoiceSnapshots(conn, saleInvoiceIds) {
+  const byInvoice = new Map();
+  const ids = [...new Set((saleInvoiceIds || []).map(Number).filter(Boolean))];
+  if (!ids.length) return byInvoice;
+  const [rows] = await conn.query(
+    `SELECT id, posted_number, status, total, discount_amount,
+            item_discount, tax_amount, delivery_fee, gross_amount
+       FROM sale_invoices WHERE id IN (${ids.map(() => '?').join(',')})`, ids)
+    .catch(() => [[]]);
+  if (!rows.length) return byInvoice;
+  const foundIds = rows.map((r) => Number(r.id));
+  const [itemRows] = await conn.query(
+    `SELECT sii.sale_invoice_id, sii.product_id, sii.quantity, sii.price,
+            sii.sub_total, p.name AS product_name
+       FROM sale_invoice_items sii
+       LEFT JOIN products p ON p.id = sii.product_id
+      WHERE sii.sale_invoice_id IN (${foundIds.map(() => '?').join(',')})
+      ORDER BY sii.id ASC`, foundIds)
+    .catch(() => [[]]);
+  const itemsByInvoice = new Map();
+  for (const it of itemRows) {
+    const key = Number(it.sale_invoice_id);
+    if (!itemsByInvoice.has(key)) itemsByInvoice.set(key, []);
+    itemsByInvoice.get(key).push(it);
+  }
+  for (const inv of rows) {
+    byInvoice.set(Number(inv.id),
+      buildInvoiceSnapshot(inv, itemsByInvoice.get(Number(inv.id)) || []));
+  }
+  return byInvoice;
+}
+
+async function loadSaleInvoiceLinks(conn, saleInvoiceIds) {
+  const byInvoice = new Map();
+  const ids = [...new Set((saleInvoiceIds || []).map(Number).filter(Boolean))];
+  if (!ids.length) return byInvoice;
+  const [rows] = await conn.query(
+    `SELECT id, posted_number, status FROM sale_invoices
+      WHERE id IN (${ids.map(() => '?').join(',')})`, ids);
+  for (const r of rows) byInvoice.set(Number(r.id), r);
+  return byInvoice;
 }
 
 function lineQty(item) {
@@ -1142,6 +1215,9 @@ module.exports = {
   importCustomerOrder,
   loadCustomerOrder,
   loadInvoiceSnapshot,
+  loadOrderItemsForOrders,
+  loadInvoiceSnapshots,
+  loadSaleInvoiceLinks,
   serializeCustomerOrder,
   confirmedSubtotal,
   dealDiscountFor,

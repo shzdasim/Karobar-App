@@ -22,7 +22,8 @@ import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
 import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 import { invoiceBaseline, invoiceFormDirty } from "@/utils/dirtyFormGuardCore.js";
 import { mergeProducts, productIndex, createProductSearchCache } from "@/utils/productSearchCore.js";
-import { applyOriginalAddBack, refreshRowsCurrentQuantity } from "@/utils/batchStockFresh.js";
+import { applyOriginalAddBack, refreshRowsCurrentQuantity, isBatchListFresh } from "@/utils/batchStockFresh.js";
+import { focusSoon } from "@/utils/focusSoon.js";
 
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
@@ -385,6 +386,9 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
   const batchesByProductRef = useRef({});
   batchesByProductRef.current = batchesByProduct;
   const batchesInFlightRef = useRef({});
+  // When each product's batch list was last fetched live (Batch 3:
+  // batch pick may reuse a just-fetched list, never an old one).
+  const batchesFetchedAtRef = useRef({});
   // Edit mode: units sold on this invoice, restored on top of warehouse
   // stock after every fresh batch fetch (see batchStockFresh.js).
   const originalBatchAddBackRef = useRef({});
@@ -795,6 +799,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
         originalBatchAddBackRef.current[key],
         batchesByProductRef.current[key] || []
       );
+      batchesFetchedAtRef.current[key] = Date.now();
       setBatchesByProduct((m) => ({ ...m, [key]: list }));
       return list;
     } catch {
@@ -1546,6 +1551,10 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     let isNarcotic = selected?.narcotic === "yes";
     let freshProductData = null;
     
+    // Perf Batch 3 (audit Q8): product + batches in parallel, not
+    // serial round-trips per row entry. Both are live fetches; only
+    // the waiting is overlapped.
+    const batchListPromise = productId ? fetchBatches(productId) : Promise.resolve([]);
     if (productId) {
       try {
         const { data } = await axios.get(`/api/products/${productId}`);
@@ -1593,7 +1602,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     let price = freshProductData?.unit_sale_price ?? selected?.unit_sale_price ?? "";
     let isCustomPrice = false;
 
-    const batchList = await fetchBatches(productId);
+    const batchList = await batchListPromise;
     const assignedBatches = (batchList || []).filter(
       (b) => !b.is_unbatched && b.batch_number && String(b.batch_number).trim() !== ""
     );
@@ -1607,9 +1616,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     if (!hasBatches && usedOnOtherRowsPre.length > 0) {
       invoiceErrors.showMessage(`"${freshProductData?.name || selected?.name || 'This product'}" has no batches and is already added on row ${form.items.findIndex((r, idx) => idx !== rowIndex && eqId(r.product_id, productId)) + 1}.`);
       resetRow(rowIndex);
-      setTimeout(() => {
-        productRefs.current[rowIndex]?.querySelector?.("input")?.focus?.();
-      }, 40);
+      focusSoon(() => productRefs.current[rowIndex]?.querySelector?.("input"));
       return;
     }
 
@@ -1621,9 +1628,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     if (hasBatches && availableBatchesPre.length === 0 && usedOnOtherRowsPre.length > 0) {
       invoiceErrors.showMessage(`All batches and unassigned stock for "${freshProductData?.name || selected?.name || 'this product'}" are already allocated on earlier rows.`);
       resetRow(rowIndex);
-      setTimeout(() => {
-        productRefs.current[rowIndex]?.querySelector?.("input")?.focus?.();
-      }, 40);
+      focusSoon(() => productRefs.current[rowIndex]?.querySelector?.("input"));
       return;
     }
 
@@ -1721,18 +1726,26 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       return next;
     });
 
-    setTimeout(() => {
-      if (hasAssignedBatches) {
-        batchRefs.current[rowIndex]?.querySelector?.("input")?.focus?.();
-      } else {
-        qtyRefs.current[rowIndex]?.focus?.();
-      }
-    }, 40);
+    focusSoon(() =>
+      hasAssignedBatches
+        ? batchRefs.current[rowIndex]?.querySelector?.("input")
+        : qtyRefs.current[rowIndex]
+    );
   };
 
   const handleBatchSelect = async (rowIndex, batchNum, batchObj = null) => {
     const row0 = form.items[rowIndex];
     if (!row0?.product_id) return;
+
+    // Perf Batch 3 (audit Q8): reuse the batch list only when it was
+    // fetched live moments ago (product select just fetched it). An
+    // older list always refetches live below — Avail stays exact.
+    const cachedBatchList = batchesByProductRef.current[String(row0.product_id)];
+    const reuseJustFetched =
+      Array.isArray(cachedBatchList) &&
+      isBatchListFresh(batchesFetchedAtRef.current[String(row0.product_id)]);
+    const loadBatchesForSelect = async () =>
+      reuseJustFetched ? cachedBatchList : fetchBatches(row0.product_id);
 
     // Check if unbatched stock is selected
     if (
@@ -1742,8 +1755,10 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       batchNum === "[Unbatched Stock]" ||
       batchNum === "[Unassigned Stock]"
     ) {
-      const batches = await fetchBatches(row0.product_id);
-      const unbatchedItem = batchObj || (batches || []).find((x) => x.is_unbatched);
+      const batches = await loadBatchesForSelect();
+      const unbatchedItem = reuseJustFetched
+        ? batchObj || (batches || []).find((x) => x.is_unbatched)
+        : (batches || []).find((x) => x.is_unbatched) || batchObj;
       let unbatchedAvailable = unbatchedItem?.available_units;
       if (unbatchedAvailable == null) {
         try {
@@ -1758,8 +1773,10 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     }
     
     try {
-      const batches = await fetchBatches(row0.product_id);
-      const b = batchObj || (batches || []).find((x) => String(x.batch_number) === String(batchNum));
+      const batches = await loadBatchesForSelect();
+      const b = reuseJustFetched
+        ? batchObj || (batches || []).find((x) => String(x.batch_number) === String(batchNum))
+        : (batches || []).find((x) => String(x.batch_number) === String(batchNum)) || batchObj;
       
       const batchExpiry = b?.expiry || b?.expiry_date || "";
       const effectivePackSize = Number(row0.pack_size || b?.pack_size || 1);
@@ -1831,9 +1848,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       if (!receiveTouched && prev.invoice_type === "credit") next.total_receive = "";
       return next;
     });
-    setTimeout(() => {
-      qtyRefs.current[rowIndex]?.focus?.();
-    }, 40);
+    focusSoon(() => qtyRefs.current[rowIndex]);
   };
 
   const upsertProducts = (list) => {
@@ -1886,11 +1901,15 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
   const ensureBatchesForItems = async (items = []) => {
     const productIds = Array.from(new Set(items.map((it) => it.product_id).filter(Boolean)));
     const batchMap = {};
-    for (const pid of productIds) {
-      try {
-        batchMap[String(pid)] = await fetchBatches(pid);
-      } catch {}
-    }
+    // Parallel (Batch 3): loading an edit/draft bill must not wait
+    // one round-trip per product in series.
+    await Promise.all(
+      productIds.map(async (pid) => {
+        try {
+          batchMap[String(pid)] = await fetchBatches(pid);
+        } catch {}
+      })
+    );
     return batchMap;
   };
 
@@ -2277,7 +2296,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
   const focusCell = (row, col) => {
     const map = { product: productRefs, batch: batchRefs, quantity: qtyRefs, price: priceRefs, disc: discRefs };
     const ref = map[col]?.current?.[row];
-    if (!ref) return;
+    if (!ref) return null;
     const input = ref.querySelector?.("input") || ref;
     if (input?.focus) {
       input.focus();
@@ -2288,13 +2307,14 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     requestAnimationFrame(() => {
       scrollTargetIntoItemsView(input || ref);
     });
+    return input || ref;
   };
   const moveSameCol = (row, col, dir) => {
     const lastIdx = form.items.length - 1;
     if (dir === 1) {
       if (row === lastIdx) {
         addRow();
-        setTimeout(() => focusCell(row + 1, col === "quantity" || col === "disc" ? "product" : col), 40);
+        focusSoon(() => focusCell(row + 1, col === "quantity" || col === "disc" ? "product" : col));
       } else {
         focusCell(row + 1, col);
       }
@@ -2310,7 +2330,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       const lastIdx = form.items.length - 1;
       if (row === lastIdx) {
         addRow();
-        setTimeout(() => focusCell(row + 1, COLS[0]), 40);
+        focusSoon(() => focusCell(row + 1, COLS[0]));
       } else focusCell(row + 1, COLS[0]);
     }
   };
@@ -2709,7 +2729,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
                       <InvoiceRowError messages={invoiceErrors.rowMessages(i)} />
                       <div
                         ref={(el) => (productRefs.current[i] = el)}
-                        onFocus={() => { setFocusedRowIndex(i); refreshAvailableQuantities(); }}
+                        onFocus={() => setFocusedRowIndex(i)}
                         className="flex items-center gap-1"
                       >
                         <div className="flex-1 min-w-0">

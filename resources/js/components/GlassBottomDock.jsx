@@ -50,7 +50,7 @@ import { NAV_SECTIONS, isNavItemActive, resolveNavPath } from "@/utils/navigatio
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { useCustomerAppOrders } from "@/hooks/useCustomerAppOrders.js";
 import { useAuth } from "@/context/AuthContext.jsx";
-import { preloadRoute } from "@/routes/index.jsx";
+import { preloadRoute } from "@/utils/routePreload.js";
 import {
   MAX_DOCK_ITEMS,
   addToDock,

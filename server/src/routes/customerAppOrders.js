@@ -168,34 +168,47 @@ router.get('/customer-app/orders', async (req, res, next) => {
         LIMIT ? OFFSET ?`,
       [...params, perPage, offset]);
 
-    const out = [];
-    for (const row of rows) {
+    // Perf Batch 3 (audit Q11): whole page in 3 queries (items,
+    // customer invoice snapshots, booker invoice links) instead of
+    // ~4 sequential queries per row. The page rows already carry
+    // o.*, so no per-row order re-fetch. Output identical.
+    const itemsByOrder = await svc.loadOrderItemsForOrders(
+      pool, rows.map((r) => r.id));
+    const snapshots = await svc.loadInvoiceSnapshots(
+      pool, rows.filter((r) => r.channel === 'customer_app')
+        .map((r) => r.sale_invoice_id));
+    const invoiceLinks = await svc.loadSaleInvoiceLinks(
+      pool, rows.filter((r) => r.channel !== 'customer_app')
+        .map((r) => r.sale_invoice_id));
+    const out = rows.map((row) => {
+      const items = itemsByOrder.get(Number(row.id)) || [];
       if (row.channel === 'customer_app') {
-        const loaded = await svc.loadCustomerOrder(pool, row.id);
-        const invoice = await svc.loadInvoiceSnapshot(pool, row.sale_invoice_id);
-        out.push(svc.serializeCustomerOrder(loaded.order, loaded.items, invoice));
-      } else {
-        const loaded = await loadOrder(pool, row.id);
-        const invoice = await svc.loadSaleInvoiceLink(pool, row.sale_invoice_id);
-        out.push({ ...serializeOrder(loaded.order, loaded.items, invoice),
-          channel: 'booker' });
+        const invoice = row.sale_invoice_id
+          ? (snapshots.get(Number(row.sale_invoice_id)) || null) : null;
+        return svc.serializeCustomerOrder(row, items, invoice);
       }
-    }
+      const invoice = row.sale_invoice_id
+        ? (invoiceLinks.get(Number(row.sale_invoice_id)) || null) : null;
+      return { ...serializeOrder(row, items, invoice), channel: 'booker' };
+    });
 
     // Badge counts per channel (open = awaiting desk action), only for
     // channels the caller may see.
     const counts = {};
-    for (const ch of visibleChannels) {
+    for (const ch of visibleChannels) counts[ch] = { open: 0, by_status: {} };
+    if (visibleChannels.length) {
       const [cRows] = await pool.query(
-        `SELECT status, COUNT(*) AS n FROM order_requests
-          WHERE channel = ? GROUP BY status`, [ch]);
-      const byStatus = {};
-      let open = 0;
+        `SELECT channel, status, COUNT(*) AS n FROM order_requests
+          WHERE channel IN (${visibleChannels.map(() => '?').join(',')})
+          GROUP BY channel, status`, visibleChannels);
       for (const r of cRows) {
-        byStatus[r.status] = Number(r.n);
-        if (['received', 'under_review'].includes(r.status)) open += Number(r.n);
+        const bucket = counts[r.channel];
+        if (!bucket) continue;
+        bucket.by_status[r.status] = Number(r.n);
+        if (['received', 'under_review'].includes(r.status)) {
+          bucket.open += Number(r.n);
+        }
       }
-      counts[ch] = { open, by_status: byStatus };
     }
 
     const body = paginate(req, Number(cnt.n), out, perPage, page);

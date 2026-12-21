@@ -658,6 +658,7 @@ CREATE TABLE IF NOT EXISTS sale_invoices (
   KEY idx_sale_inv_created_at (created_at),
   KEY idx_sale_inv_cust_type_date (customer_id, invoice_type, date),
   KEY idx_sale_invoices_customer_date (customer_id, date),
+  KEY idx_sale_invoices_salesman_date (salesman_id, date),
   KEY idx_sale_invoices_status_date (status, date),
   KEY idx_sale_inv_doctor_id (doctor_id),
   CONSTRAINT sale_invoices_customer_id_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
@@ -1435,6 +1436,8 @@ CREATE TABLE IF NOT EXISTS employee_advances (
   KEY employee_advances_date_index (date),
   KEY employee_advances_account_id_index (account_id),
   KEY employee_advances_payroll_item_id_index (payroll_item_id),
+  KEY idx_employee_advances_employee_date (employee_id, date),
+  KEY idx_employee_advances_reference_number (reference_number),
   CONSTRAINT employee_advances_employee_id_fk FOREIGN KEY (employee_id) REFERENCES employees (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -1503,6 +1506,7 @@ CREATE TABLE IF NOT EXISTS payroll_items (
   PRIMARY KEY (id),
   UNIQUE KEY payroll_items_payroll_run_id_employee_id_unique (payroll_run_id, employee_id),
   KEY payroll_items_payment_status_index (payment_status),
+  KEY idx_payroll_items_employee_id (employee_id),
   CONSTRAINT payroll_items_payroll_run_id_fk FOREIGN KEY (payroll_run_id) REFERENCES payroll_runs (id) ON DELETE CASCADE,
   CONSTRAINT payroll_items_employee_id_fk FOREIGN KEY (employee_id) REFERENCES employees (id) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

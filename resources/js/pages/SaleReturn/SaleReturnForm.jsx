@@ -465,7 +465,7 @@ const [saleInvoices, setSaleInvoices] = useState([]);
     }
     try {
       const res = await axios.get(`/api/sale-invoices?customer_id=${customerId}`, {
-        params: { per_page: 10000 },
+        params: { per_page: 200 }, // server cap; newest invoices first
       });
       setSaleInvoices(Array.isArray(res.data?.data) ? res.data.data : Array.isArray(res.data) ? res.data : []);
     } catch (e) {
