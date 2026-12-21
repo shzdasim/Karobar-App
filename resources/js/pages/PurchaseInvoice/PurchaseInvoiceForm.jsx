@@ -2298,6 +2298,7 @@ const contRect = container.getBoundingClientRect();
                     onChange={(e) => handleItemChange(i, "unit_quantity", e.target.value)}
                     className="border w-full h-7 text-[11px] px-1.5 text-center font-bold bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
                     {...antiFill}
+                  onFocus={(e) => e.target.select()}
                   />
                 </td>
 
@@ -2327,6 +2328,7 @@ const contRect = container.getBoundingClientRect();
                     onChange={(e) => handleItemChange(i, "unit_purchase_price", e.target.value)}
                     className="border w-full h-7 text-[11px] px-1.5 text-right font-mono bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
                     {...antiFill}
+                  onFocus={(e) => e.target.select()}
                   />
                 </td>
 
@@ -2374,6 +2376,7 @@ const contRect = container.getBoundingClientRect();
                     onChange={(e) => handleItemChange(i, "unit_bonus", e.target.value)}
                     className="border w-full h-7 text-[11px] px-1.5 text-center bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
                     {...antiFill}
+                  onFocus={(e) => e.target.select()}
                   />
                 </td>
 
@@ -2403,6 +2406,7 @@ const contRect = container.getBoundingClientRect();
                     onChange={(e) => handleItemChange(i, "unit_sale_price", e.target.value)}
                     className="border w-full h-7 text-[11px] px-1.5 text-right font-mono bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
                     {...antiFill}
+                  onFocus={(e) => e.target.select()}
                   />
                 </td>
 
@@ -2546,6 +2550,7 @@ const contRect = container.getBoundingClientRect();
                   }}
                   className="border border-[var(--color-border-default)] rounded-[6px] w-12 px-1.5 h-7 text-xs text-right tabular-nums bg-[var(--input-bg)] text-[var(--color-text-primary)] focus:outline-hidden focus:border-[var(--color-border-focus)]"
                   {...antiFill}
+                onFocus={(e) => e.target.select()}
                 />
               </div>
               <div className="flex items-center gap-1">
@@ -2559,6 +2564,7 @@ const contRect = container.getBoundingClientRect();
                   onChange={handleChange}
                   className="border border-[var(--color-border-default)] rounded-[6px] w-[72px] px-1.5 h-7 text-xs text-right tabular-nums bg-[var(--input-bg)] text-[var(--color-text-primary)] focus:outline-hidden focus:border-[var(--color-border-focus)]"
                   {...antiFill}
+                onFocus={(e) => e.target.select()}
                 />
               </div>
               <div className="flex items-center gap-1">
@@ -2579,6 +2585,7 @@ const contRect = container.getBoundingClientRect();
                   }}
                   className="border border-[var(--color-border-default)] rounded-[6px] w-12 px-1.5 h-7 text-xs text-right tabular-nums bg-[var(--input-bg)] text-[var(--color-text-primary)] focus:outline-hidden focus:border-[var(--color-border-focus)]"
                   {...antiFill}
+                onFocus={(e) => e.target.select()}
                 />
               </div>
               <div className="flex items-center gap-1">
@@ -2592,6 +2599,7 @@ const contRect = container.getBoundingClientRect();
                   onChange={handleChange}
                   className="border border-[var(--color-border-default)] rounded-[6px] w-[72px] px-1.5 h-7 text-xs text-right tabular-nums bg-[var(--input-bg)] text-[var(--color-text-primary)] focus:outline-hidden focus:border-[var(--color-border-focus)]"
                   {...antiFill}
+                onFocus={(e) => e.target.select()}
                 />
               </div>
               {(advanceTaxSettings?.enabled || Number(form.advance_tax_amount || 0) > 0) && (
@@ -2610,6 +2618,7 @@ const contRect = container.getBoundingClientRect();
                       onChange={handleChange}
                       className="border border-emerald-600/50 rounded-[6px] w-[72px] px-1.5 h-7 text-xs text-right tabular-nums bg-[var(--input-bg)] text-[var(--color-text-primary)] focus:outline-hidden"
                       {...antiFill}
+                    onFocus={(e) => e.target.select()}
                     />
                   </div>
                   <div className="flex items-center gap-1">
@@ -2718,6 +2727,7 @@ const contRect = container.getBoundingClientRect();
                   }}
                   className="border border-[var(--color-border-default)] rounded-[6px] w-[76px] px-1.5 h-7 text-xs text-right font-mono tabular-nums bg-[var(--input-bg)] text-[var(--color-text-primary)] focus:outline-hidden focus:border-[var(--color-border-focus)]"
                   {...antiFill}
+                onFocus={(e) => e.target.select()}
                 />
                 <button
                   type="button"

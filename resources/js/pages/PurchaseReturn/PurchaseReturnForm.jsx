@@ -2001,6 +2001,7 @@ const handleSelectChange = async (field, value) => {
                       onChange={(e) => handleItemChange(i, "return_pack_quantity", e.target.value)}
                       onKeyDown={(e) => handleKeyDown(e, "pack_quantity", i)}
                       className="border w-full h-6 text-[11px] px-1 appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
+                    onFocus={(e) => e.target.select()}
                     />
                   </td>
 
@@ -2011,6 +2012,7 @@ const handleSelectChange = async (field, value) => {
                       value={item.return_unit_quantity === 0 ? "" : item.return_unit_quantity}
                       onChange={(e) => handleItemChange(i, "return_unit_quantity", e.target.value)}
                       className="border w-full h-6 text-[11px] px-1 appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
+                    onFocus={(e) => e.target.select()}
                     />
                   </td>
 
@@ -2023,6 +2025,7 @@ const handleSelectChange = async (field, value) => {
                       onChange={(e) => handleItemChange(i, "pack_purchase_price", e.target.value)}
                       onKeyDown={(e) => handleKeyDown(e, "pack_purchase_price", i)}
                       className="border w-full h-6 text-[11px] px-1 appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
+                    onFocus={(e) => e.target.select()}
                     />
                   </td>
 
@@ -2033,6 +2036,7 @@ const handleSelectChange = async (field, value) => {
                       value={item.unit_purchase_price === 0 ? "" : item.unit_purchase_price}
                       onChange={(e) => handleItemChange(i, "unit_purchase_price", e.target.value)}
                       className="border w-full h-6 text-[11px] px-1 appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
+                    onFocus={(e) => e.target.select()}
                     />
                   </td>
 
@@ -2045,6 +2049,7 @@ const handleSelectChange = async (field, value) => {
                       onChange={(e) => handleItemChange(i, "item_discount_percentage", e.target.value)}
                       onKeyDown={(e) => handleKeyDown(e, "item_discount", i)}
                       className="border w-full h-6 text-[11px] px-1 appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
+                    onFocus={(e) => e.target.select()}
                     />
                   </td>
 
@@ -2099,6 +2104,7 @@ const handleSelectChange = async (field, value) => {
                 className={`mt-1 border rounded-md w-full px-2 h-7 text-xs ${
                   isDark ? "border-slate-600 bg-slate-700 text-slate-200" : "border-gray-300 text-gray-800"
                 }`}
+              onFocus={(e) => e.target.select()}
               />
             </div>
 
@@ -2124,6 +2130,7 @@ const handleSelectChange = async (field, value) => {
                 className={`mt-1 border rounded-md w-full px-2 h-7 text-xs ${
                   isDark ? "border-slate-600 bg-slate-700 text-slate-200" : "border-gray-300 text-gray-800"
                 }`}
+              onFocus={(e) => e.target.select()}
               />
             </div>
 

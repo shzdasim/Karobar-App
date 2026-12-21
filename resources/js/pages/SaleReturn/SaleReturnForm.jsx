@@ -1596,6 +1596,7 @@ const handleSelectChange = async (field, value) => {
                           )
                         }
                         onKeyDown={(e) => onKeyNav(e, i, "quantity")}
+                      onFocus={(e) => e.target.select()}
                       />
                     </td>
                     <td data-label="Unit Price" className="text-center">
@@ -1622,6 +1623,7 @@ const handleSelectChange = async (field, value) => {
                             : "bg-white border-gray-300 text-gray-800"
                         }`}
                         onKeyDown={(e) => onKeyNav(e, i, "disc")}
+                      onFocus={(e) => e.target.select()}
                       />
                     </td>
                     <td data-label="Sub Total" className="invoice-cell-subtotal text-center">
@@ -1685,6 +1687,7 @@ const handleSelectChange = async (field, value) => {
                             ? "border-slate-600 bg-slate-700 text-slate-200"
                             : "border-gray-300 text-gray-800"
                         }`}
+                      onFocus={(e) => e.target.select()}
                       />
                     </div>
                     <div>
@@ -1698,6 +1701,7 @@ const handleSelectChange = async (field, value) => {
                             ? "border-slate-600 bg-slate-700 text-slate-200"
                             : "border-gray-300 text-gray-800"
                         }`}
+                      onFocus={(e) => e.target.select()}
                       />
                     </div>
                     <div>
@@ -1711,6 +1715,7 @@ const handleSelectChange = async (field, value) => {
                             ? "border-slate-600 bg-slate-700 text-slate-200"
                             : "border-gray-300 text-gray-800"
                         }`}
+                      onFocus={(e) => e.target.select()}
                       />
                     </div>
                     <div>
@@ -1724,6 +1729,7 @@ const handleSelectChange = async (field, value) => {
                             ? "border-slate-600 bg-slate-700 text-slate-200"
                             : "border-gray-300 text-gray-800"
                         }`}
+                      onFocus={(e) => e.target.select()}
                       />
                     </div>
                     <div>
