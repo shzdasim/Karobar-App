@@ -84,6 +84,8 @@ test('Show: fits 1280 — fixed layout, no min-width forcing horizontal scroll',
   assert.doesNotMatch(show, /lg:min-w-\[1(160|000)px\]/);
   assert.match(show, /\.purchase-show \.purchase-show-items \{ padding-inline: 6px; overflow-x: hidden; \}/);
   // Readable bigger/bold numbers.
-  assert.match(show, /\.purchase-show \.ps-pack \{[^}]*font-size: 14\.5px !important; font-weight: 900 !important/);
-  assert.match(show, /\.purchase-show \.ps-total-final \{ font-size: 17px !important; font-weight: 900 !important; \}/);
+  assert.match(show, /\.purchase-show \.ps-pack \{[^}]*font-size: 13\.5px !important; font-weight: 400 !important/);
+  assert.match(show, /\.purchase-show \.ps-pack-price \{ font-size: 14px !important; font-weight: 700 !important; \}/);
+  assert.match(show, /\.purchase-show \.ps-product-name \{[^}]*font-weight: 700 !important/);
+  assert.match(show, /\.purchase-show \.ps-total-final \{ font-size: 14px !important; font-weight: 400 !important; \}/);
 });
