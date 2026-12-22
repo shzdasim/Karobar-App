@@ -196,7 +196,17 @@ async function prepareAdvanceTaxPurchase(data, body, calc, existing = null) {
   } else {
     const rowsTotal = r2(calc.items.reduce((s, it) => s + Number(it.sub_total || 0), 0));
     const base = r2(Math.max(0, rowsTotal - Number(calc.discount_amount || 0)));
-    let clientAmount = body.advance_tax_amount !== undefined
+    // Explicit Adv % all 0 with all-zero rows wins over any stale
+    // invoice-level amount the client still carried (15.39 @0% bug):
+    // Settings auto must not resurrect advance tax the user cleared.
+    const explicitAdvZero = body.advance_tax_rate !== undefined
+      && body.advance_tax_rate !== null && body.advance_tax_rate !== ''
+      && Number(body.advance_tax_rate) === 0
+      && Array.isArray(data.items) && data.items.length > 0
+      && data.items.every((it) => !(Number(it?.adv_tax_rate || 0) > 0)
+        && !(Number(it?.adv_tax_amount || 0) > 0));
+    let clientAmount = explicitAdvZero ? 0
+      : body.advance_tax_amount !== undefined
       ? body.advance_tax_amount
       : (existing && Number(existing.advance_tax_amount || 0) > 0
         ? Number(existing.advance_tax_amount) : undefined);

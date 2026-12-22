@@ -579,6 +579,17 @@ test('Settings auto Adv populates rows when absent; explicit 0/exception wins', 
     assert.equal(Number(cleared.json.advance_tax_amount), 0);
     assert.equal(Number(cleared.json.total_amount), 1000);
     assert.equal(Number(cleared.json.items[0].margin), 50);
+    // Stale invoice amount + explicit Adv % all 0: server must not
+    // resurrect it (shop screenshot: Adv 236H 15.39 @0%).
+    const staleZero = await api('/api/purchase-invoices', {
+      method: 'POST',
+      body: purchaseBody([item(p, 10, 100, { adv_tax_rate: 0, adv_tax_amount: 0 })],
+        { advance_tax_rate: 0, advance_tax_amount: 15.39 }),
+    });
+    assert.equal(staleZero.status, 201, JSON.stringify(staleZero.json).slice(0, 400));
+    assert.equal(Number(staleZero.json.advance_tax_amount), 0);
+    assert.equal(Number(staleZero.json.total_amount), 1000);
+    assert.deepEqual(advEntries(staleZero.json.id), []);
   } finally {
     dbq('UPDATE settings SET advance_tax_enabled=0 WHERE id=1;');
   }

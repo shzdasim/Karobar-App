@@ -171,8 +171,15 @@ export function applyAdvRateToRows(items, rate, { preserveExceptions = false } =
     // row); an exception edited afterwards differs and shows Custom.
     // Identity-preserving when nothing changes (memoized grid rows).
     if (item.adv_tax_rate === r && !item._adv_exception
+      && !item._tax_amount_edited?.adv
+      && (r > 0 || !Number(item.adv_tax_amount || 0))
       && (!item._tax_profile || item._tax_profile.adv_tax_rate === r)) return item;
-    const next = { ...item, adv_tax_rate: r, _adv_exception: false };
+    // Rate is authoritative: clear any amount-edited/stale Adv amount
+    // (recalcFooter recomputes it; at 0 it must stay exactly 0).
+    const amountEdited = { ...(item._tax_amount_edited || {}) };
+    delete amountEdited.adv;
+    const next = { ...item, adv_tax_rate: r, adv_tax_amount: 0,
+      _adv_exception: false, _tax_amount_edited: amountEdited };
     if (item._tax_profile) {
       next._tax_profile = { ...item._tax_profile, adv_tax_rate: r };
     }
