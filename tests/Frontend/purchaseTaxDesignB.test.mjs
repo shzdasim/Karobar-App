@@ -485,10 +485,11 @@ test('prices display max 2 decimals, exact value kept until edited, bigger bold 
   // total colgroup still fits 1280.
   assert.match(form, /<col style=\{\{ width: 214 \}\} \/>/);
   // Bigger, bolder, readable.
-  assert.match(css, /\.purchase-pack-input \{ font-size: 15px !important; font-weight: 900 !important;/);
-  assert.match(css, /\.product-search-trigger input \{ font-size: 14px !important; font-weight: 900 !important;/);
-  assert.match(css, /\.purchase-unit-input \{ font-size: 12px !important; font-weight: 800 !important;/);
-  assert.match(css, /\.purchase-subtotal-input \{ font-size: 14\.5px !important; font-weight: 900 !important;/);
+  assert.match(css, /\.purchase-entry, \.purchase-entry \* \{ font-weight: 400 !important; \}/);
+  assert.match(css, /\.product-search-trigger input \{ font-size: 13\.5px !important; font-weight: 700 !important;/);
+  assert.match(css, /input\[data-field="pack_purchase_price"\][\s\S]*?input\[data-field="pack_sale_price"\][\s\S]*?input\[data-field="whole_sale_pack_price"\] \{ font-size: 14px !important; font-weight: 700 !important; \}/);
+  assert.match(css, /\.purchase-unit-input \{ font-size: 11px !important;/);
+  assert.match(css, /\.purchase-subtotal-input \{ font-size: 13px !important;/);
 });
 
 test('tax cell % top Rs bottom interchangeable, totals/margin paisa-exact', async () => {

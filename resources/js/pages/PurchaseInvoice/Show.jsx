@@ -458,12 +458,11 @@ export default function PurchaseInvoiceShow() {
           .no-print { display: none !important; }
         }
         /* purchase-show tax redesign (Show page only): Design B pack+unit
-           stacked cells, amber tax zone before Sale/Wholesale, bigger/bold
-           readable numbers, fits 1280 without horizontal scroll. */
+           stacked cells, amber tax zone before Sale/Wholesale, comfortable normal numbers; bold only product + pack prices, fits 1280 without horizontal scroll. */
         .purchase-show .purchase-show-items { padding-inline: 6px; overflow-x: hidden; }
         .purchase-show .purchase-show-items thead th {
           white-space: normal; overflow-wrap: break-word; line-height: 1.15;
-          padding: 5px 2px; font-size: 11.5px !important; font-weight: 900 !important;
+          padding: 5px 2px; font-size: 10.5px !important; font-weight: 400 !important;
           text-transform: uppercase; letter-spacing: 0; vertical-align: bottom;
         }
         .purchase-show .purchase-show-items thead th.purchase-show-th-tax {
@@ -472,29 +471,30 @@ export default function PurchaseInvoiceShow() {
         }
         .dark .purchase-show .purchase-show-items thead th.purchase-show-th-tax { color: #fdba74; }
         .purchase-show .purchase-show-items tbody td {
-          padding: 4px 4px; vertical-align: middle; font-size: 14px !important; font-weight: 700 !important;
+          padding: 4px 4px; vertical-align: middle; font-size: 13px !important; font-weight: 400 !important;
         }
-        .purchase-show .ps-pack { display: block; font-size: 14.5px !important; font-weight: 900 !important; letter-spacing: -0.3px; line-height: 1.25; font-variant-numeric: tabular-nums; }
+        .purchase-show .ps-pack { display: block; font-size: 13.5px !important; font-weight: 400 !important; letter-spacing: -0.2px; line-height: 1.25; font-variant-numeric: tabular-nums; }
+        .purchase-show .ps-pack-price { font-size: 14px !important; font-weight: 700 !important; }
         .purchase-show .ps-unit {
           display: flex; align-items: baseline; justify-content: flex-end; gap: 2px;
-          color: var(--workspace-muted); font-size: 9px !important; font-weight: 800 !important; letter-spacing: -0.5px; white-space: nowrap; overflow: hidden;
+          color: var(--workspace-muted); font-size: 9px !important; font-weight: 400 !important; letter-spacing: -0.5px; white-space: nowrap; overflow: hidden;
           font-style: italic; line-height: 1.25; font-variant-numeric: tabular-nums;
         }
-        .purchase-show .ps-unit b { font-size: 11.5px !important; letter-spacing: -0.7px; font-weight: 800 !important; }
-        .purchase-show .ps-product-name { display: block; font-size: 14.5px !important; font-weight: 900 !important; letter-spacing: -0.2px; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .purchase-show .ps-product-meta { display: block; font-size: 10.5px !important; font-weight: 800 !important; color: var(--workspace-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .purchase-show .ps-unit b { font-size: 11px !important; letter-spacing: -0.3px; font-weight: 400 !important; }
+        .purchase-show .ps-product-name { display: block; font-size: 13.5px !important; font-weight: 700 !important; letter-spacing: -0.2px; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .purchase-show .ps-product-meta { display: block; font-size: 10px !important; font-weight: 400 !important; color: var(--workspace-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .purchase-show td.purchase-show-tax-cell { background: color-mix(in srgb, #f59e0b 10%, var(--workspace-reading-fill)); text-align: center; }
-        .purchase-show .ps-tax-rate { display: block; font-size: 14px !important; font-weight: 900 !important; color: #9a3412; line-height: 1.25; font-variant-numeric: tabular-nums; }
+        .purchase-show .ps-tax-rate { display: block; font-size: 12.5px !important; font-weight: 400 !important; color: #9a3412; line-height: 1.25; font-variant-numeric: tabular-nums; }
         .dark .purchase-show .ps-tax-rate { color: #fdba74; }
-        .purchase-show .ps-tax-amount { display: block; font-size: 11.5px !important; font-weight: 800 !important; letter-spacing: -0.3px; color: var(--workspace-muted); line-height: 1.25; font-variant-numeric: tabular-nums; }
+        .purchase-show .ps-tax-amount { display: block; font-size: 10.5px !important; font-weight: 400 !important; letter-spacing: -0.3px; color: var(--workspace-muted); line-height: 1.25; font-variant-numeric: tabular-nums; }
         .purchase-show .ps-tax-zero { opacity: 0.45; }
-        .purchase-show .ps-margin { display: block; font-size: 15px !important; font-weight: 900 !important; letter-spacing: -0.3px; color: #15803d; line-height: 1.25; font-variant-numeric: tabular-nums; }
+        .purchase-show .ps-margin { display: block; font-size: 13.5px !important; font-weight: 400 !important; letter-spacing: -0.3px; color: #15803d; line-height: 1.25; font-variant-numeric: tabular-nums; }
         .dark .purchase-show .ps-margin { color: #4ade80; }
         .purchase-show .ps-margin.is-negative { color: #dc2626; }
-        .purchase-show .ps-subtotal { font-size: 15px !important; font-weight: 900 !important; letter-spacing: -0.4px; font-variant-numeric: tabular-nums; }
-        .purchase-show .ps-totals { font-size: 13.5px !important; font-weight: 800 !important; font-variant-numeric: tabular-nums; }
-        .purchase-show .ps-totals b { font-size: 14.5px !important; font-weight: 900 !important; }
-        .purchase-show .ps-total-final { font-size: 17px !important; font-weight: 900 !important; }
+        .purchase-show .ps-subtotal { font-size: 13px !important; font-weight: 400 !important; letter-spacing: -0.4px; font-variant-numeric: tabular-nums; }
+        .purchase-show .ps-totals { font-size: 12.5px !important; font-weight: 400 !important; font-variant-numeric: tabular-nums; }
+        .purchase-show .ps-totals b { font-size: 12.5px !important; font-weight: 400 !important; }
+        .purchase-show .ps-total-final { font-size: 14px !important; font-weight: 400 !important; }
         @media screen and (max-width: 1023px) {
           .purchase-show .purchase-show-items { overflow-x: auto; }
         }
@@ -890,9 +890,9 @@ export default function PurchaseInvoiceShow() {
               const isBrandGroupStart = i === 0 || previousBrand !== brand;
               const groupCount = brandGroupStartCounts.get(i) || 1;
               const hasDisc = Number(item.item_discount_percentage || 0) > 0;
-              const packUnit = (pack, unit, fmtFn) => (
+              const packUnit = (pack, unit, fmtFn, boldPackPrice = false) => (
                 <>
-                  <span className="ps-pack">{fmtFn(pack)}</span>
+                  <span className={`ps-pack${boldPackPrice ? " ps-pack-price" : ""}`}>{fmtFn(pack)}</span>
                   <span className="ps-unit">
                     <span>unit</span>
                     <b>{fmtFn(unit)}</b>
@@ -955,7 +955,7 @@ export default function PurchaseInvoiceShow() {
                       {packUnit(item.pack_quantity, item.unit_quantity, fmtQty)}
                     </td>
                     <td data-label="Purchase Price (Pack / Unit)" className="border px-1.5 text-right font-mono dark:border-slate-600">
-                      {packUnit(item.pack_purchase_price, item.unit_purchase_price, fmtMoney)}
+                      {packUnit(item.pack_purchase_price, item.unit_purchase_price, fmtMoney, true)}
                     </td>
                     <td
                       data-label="Disc %"
@@ -997,11 +997,11 @@ export default function PurchaseInvoiceShow() {
                       );
                     })}
                     <td data-label="Sale Price (Pack / Unit)" className="border px-1.5 text-right font-mono dark:border-slate-600">
-                      {packUnit(item.pack_sale_price, item.unit_sale_price, fmtMoney)}
+                      {packUnit(item.pack_sale_price, item.unit_sale_price, fmtMoney, true)}
                     </td>
                     {hasWholesale && (
                       <td data-label="Wholesale Price (Pack / Unit)" className="border px-1.5 text-right font-mono dark:border-slate-600">
-                        {packUnit(item.whole_sale_pack_price, item.whole_sale_unit_price, fmtMoney)}
+                        {packUnit(item.whole_sale_pack_price, item.whole_sale_unit_price, fmtMoney, true)}
                       </td>
                     )}
                     <td data-label="Margin % / W.S. Margin %" className="border px-1.5 text-right font-mono dark:border-slate-600">
