@@ -50,6 +50,7 @@ const FbrSetting = lazy(() => import("@/components/settings/FbrSetting.jsx"));
 const LoyaltySetting = lazy(() => import("@/components/settings/LoyaltySetting.jsx"));
 const InsuranceSetting = lazy(() => import("@/components/settings/InsuranceSetting.jsx"));
 const HomeUseSetting = lazy(() => import("@/components/settings/HomeUseSetting.jsx"));
+const PurchaseTaxFieldsSetting = lazy(() => import("@/components/settings/PurchaseTaxFieldsSetting.jsx"));
 const AdvanceTaxSetting = lazy(() => import("@/components/settings/AdvanceTaxSetting.jsx"));
 const ZakatSetting = lazy(() => import("@/components/settings/ZakatSetting.jsx"));
 const RefillSetting = lazy(() => import("@/components/settings/RefillSetting.jsx"));
@@ -326,6 +327,7 @@ export default function Setting() {
     insurance_enabled: false,
     home_issue_pin_threshold: 2000,
     advance_tax_enabled: false,
+    purchase_tax_fields_enabled: true, purchase_tax_gst_default:true,purchase_tax_further_default:true,purchase_tax_adv_default:true,purchase_tax_fed_default:true,purchase_tax_wht_default:true,
     advance_tax_shop_atl: false,
     advance_tax_atl_rate: 0.5,
     advance_tax_non_atl_rate: 2.5,
@@ -659,6 +661,12 @@ export default function Setting() {
             home_issue_pin_threshold: Number(data.home_issue_pin_threshold ?? 2000),
             ...(() => { const a = parseAdvanceTaxSettings(data); return {
               advance_tax_enabled: a.enabled,
+              purchase_tax_fields_enabled: data.purchase_tax_fields_enabled===undefined?true:Boolean(Number(data.purchase_tax_fields_enabled)),
+              purchase_tax_gst_default: data.purchase_tax_gst_default===undefined?true:Boolean(Number(data.purchase_tax_gst_default)),
+              purchase_tax_further_default: data.purchase_tax_further_default===undefined?true:Boolean(Number(data.purchase_tax_further_default)),
+              purchase_tax_adv_default: data.purchase_tax_adv_default===undefined?true:Boolean(Number(data.purchase_tax_adv_default)),
+              purchase_tax_fed_default: data.purchase_tax_fed_default===undefined?true:Boolean(Number(data.purchase_tax_fed_default)),
+              purchase_tax_wht_default: data.purchase_tax_wht_default===undefined?true:Boolean(Number(data.purchase_tax_wht_default)),
               advance_tax_shop_atl: a.shopAtl,
               advance_tax_atl_rate: a.atlRate,
               advance_tax_non_atl_rate: a.nonAtlRate,
@@ -839,6 +847,12 @@ export default function Setting() {
       fd.append("loyalty_whatsapp_template", form.loyalty_whatsapp_template ?? "");
       fd.append("insurance_enabled", form.insurance_enabled ? "1" : "0");
       fd.append("home_issue_pin_threshold", String(form.home_issue_pin_threshold ?? 2000));
+      fd.append("purchase_tax_fields_enabled", form.purchase_tax_fields_enabled ? "1" : "0");
+      fd.append("purchase_tax_gst_default", form.purchase_tax_gst_default ? "1" : "0");
+      fd.append("purchase_tax_further_default", form.purchase_tax_further_default ? "1" : "0");
+      fd.append("purchase_tax_adv_default", form.purchase_tax_adv_default ? "1" : "0");
+      fd.append("purchase_tax_fed_default", form.purchase_tax_fed_default ? "1" : "0");
+      fd.append("purchase_tax_wht_default", form.purchase_tax_wht_default ? "1" : "0");
       fd.append("advance_tax_enabled", form.advance_tax_enabled ? "1" : "0");
       fd.append("advance_tax_shop_atl", form.advance_tax_shop_atl ? "1" : "0");
       fd.append("advance_tax_atl_rate", String(form.advance_tax_atl_rate ?? 0.5));
@@ -1260,6 +1274,7 @@ export default function Setting() {
 
           {activeTab === "fbr" && (
             <div className="space-y-4">
+              <PurchaseTaxFieldsSetting form={form} setForm={setForm} disableInputs={disableInputs} />
               <AdvanceTaxSetting form={form} setForm={setForm} disableInputs={disableInputs} />
               <ZakatSetting form={form} setForm={setForm} disableInputs={disableInputs} />
               <FbrSetting form={form} setForm={setForm} handleChange={handleChange} disableInputs={disableInputs} />

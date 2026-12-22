@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
-const show = read('resources/js/pages/PurchaseInvoice/Show.jsx');
+const show = read('resources/js/pages/PurchaseInvoice/ShowTax.jsx');
 
 // Column order must follow the form workflow: ... Disc Bonus Taxes
 // Sale Wholesale Margin Avg SubTotal — taxes BEFORE Sale/Wholesale.

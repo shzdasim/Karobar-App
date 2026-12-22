@@ -13,6 +13,7 @@ import { parseLoyaltySettings, LOYALTY_DEFAULTS } from "@/utils/loyalty.js";
 import { parseInsuranceSettings } from "@/utils/insurance.js";
 import { parseAdvanceTaxSettings, ADVANCE_TAX_DEFAULTS } from "@/utils/advanceTax.js";
 import { parseZakatSettings, ZAKAT_DEFAULTS } from "@/utils/zakat.js";
+import { parsePurchaseTaxFields, PURCHASE_TAX_FIELD_DEFAULTS } from "@/utils/purchaseTaxFields.js";
 import { saleSystemFlags } from "@/utils/channelPrices.js";
 
 const SaleSystemCtx = createContext(null);
@@ -47,6 +48,7 @@ const FALLBACK_CONTEXT = {
   insuranceEnabled: false,
   advanceTax: ADVANCE_TAX_DEFAULTS,
   advanceTaxEnabled: false,
+  purchaseTaxFields: PURCHASE_TAX_FIELD_DEFAULTS,
   zakat: ZAKAT_DEFAULTS,
   zakatEnabled: false,
   loading: false,
@@ -64,6 +66,7 @@ export function SaleSystemProvider({ children }) {
   const [rxEnforcementMode, setRxEnforcementMode] = useState("off");
   const [loyalty, setLoyalty] = useState(LOYALTY_DEFAULTS);
   const [insuranceEnabled, setInsuranceEnabled] = useState(false);
+  const [purchaseTaxFields,setPurchaseTaxFields]=useState(PURCHASE_TAX_FIELD_DEFAULTS);
   const [advanceTax, setAdvanceTax] = useState(ADVANCE_TAX_DEFAULTS);
   const [zakat, setZakat] = useState(ZAKAT_DEFAULTS);
   const [loading, setLoading] = useState(true);
@@ -110,6 +113,7 @@ export function SaleSystemProvider({ children }) {
       setLoyalty(parseLoyaltySettings(data));
       setInsuranceEnabled(parseInsuranceSettings(data).enabled);
       setAdvanceTax(parseAdvanceTaxSettings(data));
+      setPurchaseTaxFields(parsePurchaseTaxFields(data));
       setZakat(parseZakatSettings(data));
       if (typeof data?.is_setup_completed === "boolean") {
         setIsSetupCompleted(data.is_setup_completed);
@@ -176,6 +180,7 @@ export function SaleSystemProvider({ children }) {
       insuranceEnabled,
       advanceTax,
       advanceTaxEnabled: advanceTax.enabled,
+      purchaseTaxFields,
       zakat,
       zakatEnabled: zakat.enabled,
       loading,
