@@ -15,8 +15,9 @@
 //               is present, so the two never double-count)
 //   landed    = base + (GST when not claimable) + Further + FED
 //               Advance tax is a receivable and WHT is withheld from
-//               the supplier — neither is stock cost. Claimable GST
-//               is an input-tax receivable, also not cost.
+//               the supplier — neither is stock cost/Avg Cost.
+//               Claimable GST is an input-tax receivable, also not
+//               cost. Margin (invoiceCalc) deducts Advance/unit once.
 //   avg_price = landed / (paid + bonus units)
 // Per-item Advance tax sums into the existing invoice-level
 // advance_tax_amount / 236H ledger flow (see purchaseInvoices

@@ -131,7 +131,8 @@ router.use(async (req, res, next) => {
 // otherwise the shop's own ATL rate applies. Existing advance tax is
 // preserved on edit even if the feature was later switched off.
 //
-// Per-item Advance tax (2026-12-22): when purchase rows carry
+// Per-item Advance tax (2026-12-22): Settings auto rate populates the
+// rows when none was sent (applySettingsAdvanceTaxToRows); when rows carry
 // adv_tax_rate/amount, their sum IS the invoice advance_tax_amount
 // and calc.total_amount already includes it — it must not be added
 // again here, and the 236H ledger entry/CPR/section flow below is
@@ -140,6 +141,27 @@ router.use(async (req, res, next) => {
 // preserved on edit). Removing the per-item Advance on edit removes
 // it: the edit-preserve fallback below must not resurrect a sum the
 // rows no longer carry.
+// Settings auto advance withholding tax: when the client sent no
+// Adv% on any row and no invoice amount (API/PO-style create), the
+// Settings rate populates every row before calc — row Adv%, bottom
+// Adv % all and advance_tax_amount are the same rate/sum. Explicit
+// row rates (including 0 / exceptions) or an explicit amount win.
+async function applySettingsAdvanceTaxToRows(data, body) {
+  if (body.advance_tax_amount !== undefined && body.advance_tax_amount !== null
+    && body.advance_tax_amount !== '') return;
+  const items = Array.isArray(data.items) ? data.items : [];
+  if (!items.length || items.some((it) => it?.adv_tax_rate !== undefined
+    || it?.adv_tax_amount !== undefined)) return;
+  await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
+  const settings = await advanceTax.loadAdvanceTaxSettings(pool);
+  const [supRows] = await pool.query(
+    'SELECT id, atl_status FROM suppliers WHERE id = ? LIMIT 1',
+    [data.supplier_id]).catch(() => [[]]);
+  const rate = advanceTax.purchaseAdvRate(settings, supRows[0] || null);
+  if (rate === null || !(rate > 0)) return;
+  data.items = items.map((it) => ({ ...it, adv_tax_rate: rate }));
+}
+
 async function prepareAdvanceTaxPurchase(data, body, calc, existing = null) {
   await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
   await purchaseTax.ensurePurchaseTaxSchema().catch(() => {});
@@ -758,6 +780,7 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
       return res.status(422).json({ message: 'The given data was invalid.', errors: { due_date: ['The due_date is not a valid date (expected YYYY-MM-DD).'] } });
     }
     await validatePurchasePayload(pool, data, false, null);
+    await applySettingsAdvanceTaxToRows(data, body);
     const calc = await calculateAndValidatePurchase(data, req.user);
     data.invoice_amount = calc.invoice_amount;
     data.discount_percentage = calc.discount_percentage;

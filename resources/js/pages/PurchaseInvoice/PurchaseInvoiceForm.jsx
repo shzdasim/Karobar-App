@@ -24,11 +24,12 @@ import { mergeProducts, productIndex, createProductSearchCache } from "@/utils/p
 
 import InvoiceDraftIndicator from "@/components/InvoiceDraftIndicator.jsx";
 import PaymentAccountSelector from "../../components/PaymentAccountSelector.jsx";
-import { normalizeAtlStatus, previewPurchaseAdvanceTax } from "@/utils/advanceTax.js";
+import { normalizeAtlStatus } from "@/utils/advanceTax.js";
 import {
   PURCHASE_TAX_DEFS, blankItemTax, taxProfileFromProduct, productHasTaxProfile,
   taxProfileDiff, isCustomTaxRow, isClaimable, formatRate,
-  applyAdvRateToRows, commonAdvRate,
+  applyAdvRateToRows, commonAdvRate, settingsPurchaseAdvRate,
+  syncAdvAfterRowEdit, markAdvExceptions,
 } from "@/utils/purchaseTax.js";
 
 // Design B keyboard (Malik): Enter = 9 pack-only stops, skipping every
@@ -319,6 +320,35 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
   const [advAllRate, setAdvAllRate] = useState("");
   const advAllAppliedRef = useRef(null);
   const advAllInitRef = useRef(false);
+  // Row Adv% and bottom Adv % all are one interchangeable invoice rate.
+  // Source: "settings" auto-syncs (supplier/settings changes follow,
+  // exception rows preserved); "manual"/"loaded" never auto-overwritten.
+  const advRateSourceRef = useRef(null);
+  const setAdvBaseline = (rate, source) => {
+    advAllAppliedRef.current = rate;
+    advRateSourceRef.current = source;
+    setAdvAllRate(rate === null || rate === undefined ? "" : String(rate));
+  };
+  // Loaded invoice/draft/PO rows: bottom shows their common Adv%, or
+  // the saved invoice rate with differing rows marked as exceptions.
+  // preserveZero: a saved 0 stays 0 (Settings must not resurrect it);
+  // a fresh PO prefill with all-zero rows lets Settings populate them.
+  const initializeAdvFromRows = (items, invoiceRate, { preserveZero = true } = {}) => {
+    const common = commonAdvRate(items);
+    if (common !== null && (common > 0 || preserveZero)) {
+      setAdvBaseline(common, "loaded");
+      advAllInitRef.current = true;
+      return markAdvExceptions(items, common);
+    }
+    if (common === null && (items || []).some((it) => it?.product_id)) {
+      const baseline = invoiceRate === null || invoiceRate === undefined || invoiceRate === ""
+        ? null : Math.max(0, Number(invoiceRate) || 0);
+      setAdvBaseline(baseline, "loaded");
+      advAllInitRef.current = true;
+      return markAdvExceptions(items, baseline);
+    }
+    return items;
+  };
   const [supplierCreditSummary, setSupplierCreditSummary] = useState(null);
 
   useEffect(() => {
@@ -344,6 +374,9 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
   const isDraftingEnabled = !invoiceId && !form.purchase_order_id && !initialData?.purchase_order_id;
 
   const handleStartBlank = () => {
+    setAdvBaseline(null, null);
+    advAllInitRef.current = false;
+    setAdvanceTaxTouched(false);
     draftHook.resetToNew();
     setArrangement('original');
     setDisplayOrder([]);
@@ -395,10 +428,10 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
         setPaidTouched(false);
       }
       if (Array.isArray(next.items)) {
-        next.items = next.items.map((it) => withTaxProfileSnapshot({
+        next.items = initializeAdvFromRows(next.items.map((it) => withTaxProfileSnapshot({
           ...it,
           is_unbatched: Boolean(it.is_unbatched || !it?.batch || String(it.batch).trim() === ""),
-        }));
+        })), loadedPayload?.advance_tax_rate);
       }
       setForm(next);
       setArrangement(loadedPayload?.arrangement || 'original');
@@ -493,10 +526,10 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
         setPaidTouched(false);
       }
       if (Array.isArray(next.items)) {
-        next.items = next.items.map((it) => ({
+        next.items = initializeAdvFromRows(next.items.map((it) => ({
           ...it,
           is_unbatched: Boolean(it.is_unbatched ?? (!it?.batch || String(it.batch).trim() === "")),
-        }));
+        })), initialData.advance_tax_rate, { preserveZero: false });
       }
       setForm(next);
       setGuardBaseline(invoiceBaseline(next));
@@ -626,10 +659,10 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
     next.payment_method = res.data?.payment_method || "cash";
     next.account_id = res.data?.account_id || null;
     if (Array.isArray(next.items)) {
-      next.items = next.items.map((it) => ({
+      next.items = initializeAdvFromRows(next.items.map((it) => ({
         ...it,
         is_unbatched: Boolean(!it?.batch || String(it.batch).trim() === ""),
-      }));
+      })), res.data?.advance_tax_rate);
     }
     setForm(next);
     setGuardBaseline(invoiceBaseline(next));
@@ -797,6 +830,18 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
     let newForm = { ...form, items: newItems };
     newForm = recalcFooter(newForm, "items");
 
+    // Row Adv% edited: sync the bottom Adv % all (only row / all rows
+    // now share the rate) or mark this row the exception.
+    if (field === "adv_tax_rate") {
+      const synced = syncAdvAfterRowEdit(newForm.items, index, advAllAppliedRef.current);
+      newForm = { ...newForm, items: synced.items };
+      if (synced.baselineRate !== advAllAppliedRef.current) {
+        setAdvBaseline(synced.baselineRate, "manual");
+      }
+      setAdvanceTaxTouched(true);
+      showTaxColumn("adv");
+    }
+
     if (!paidTouched && newForm.invoice_type !== "credit") {
       newForm.total_paid = newForm.total_amount ?? "";
     }
@@ -806,16 +851,15 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
 
   // Bottom Adv % all -> every product row's Adv% in one go. The footer
   // Adv Tax 236H amount stays the row sum (recalcFooter), added once.
-  const applyAdvAll = (rawRate) => {
+  const applyAdvAll = (rawRate, { source = "manual", preserveExceptions = false } = {}) => {
     if (rawRate === "" || rawRate === null || rawRate === undefined) return false;
     const rate = Math.max(0, Number(rawRate) || 0);
-    advAllAppliedRef.current = rate;
-    setAdvAllRate(String(rate));
-    setAdvanceTaxTouched(true);
+    setAdvBaseline(rate, source);
+    if (source === "manual") setAdvanceTaxTouched(true);
     showTaxColumn("adv");
     setForm((prev) => {
       let next = recalcFooter(
-        { ...prev, items: applyAdvRateToRows(prev.items, rate) },
+        { ...prev, items: applyAdvRateToRows(prev.items, rate, { preserveExceptions }) },
         "items",
       );
       if (!paidTouched && next.invoice_type !== "credit") {
@@ -1239,10 +1283,11 @@ const contRect = container.getBoundingClientRect();
       e.preventDefault();
       const next = adjacentRow(rowIndex, 1);
       if (next === undefined) {
-        const newIndex = form.items.length;
-        addItem();
-        if (unitModeRow === rowIndex) setUnitModeRow(newIndex);
-        setTimeout(() => focusOnField(field, newIndex), 120);
+        // Last row: Down creates a new row and lands on its Product
+        // search (focus opens the search modal) — never the same
+        // column in the new row.
+        if (unitModeRow === rowIndex) setUnitModeRow(null);
+        addRowAndFocusProduct();
       } else {
         if (unitModeRow === rowIndex) setUnitModeRow(next);
         focusOnField(field, next);
@@ -1532,7 +1577,8 @@ const contRect = container.getBoundingClientRect();
         // Per-item rates ride on each row; this flag asks the server to
         // also write them back to the product tax profiles.
         remember_tax_profile: rememberChoiceRef.current === true,
-        items: effectiveRows.map(({ item: { _rowKey, _tax_profile, ...restItem } }) => ({
+        advance_tax_rate: advAllAppliedRef.current,
+        items: effectiveRows.map(({ item: { _rowKey, _tax_profile, _adv_exception, ...restItem } }) => ({
           ...restItem,
           batch: restItem.batch ? String(restItem.batch).trim() : null,
           expiry: restItem.expiry ? String(restItem.expiry).trim() : null,
@@ -1682,50 +1728,34 @@ const contRect = container.getBoundingClientRect();
   
   // (sale-system settings are read at the top — navigation needs them)
 
-  // Advance tax 236H auto-fill: shop ATL rate on the goods base until
-  // the operator types the exact amount from the supplier bill (that
-  // amount then wins and stops auto-updating). Exempt supplier = none.
-  const advanceBase = Math.max(0,
-    Number(form.goods_total ?? form.rows_total ?? 0) - Number(form.discount_amount || 0));
-  // Rows carrying Adv% are the advance tax — the invoice-level auto-fill
-  // must not add a second 236H on top of the row sum.
+  // Advance withholding tax 236H: Settings auto rate, row Adv% and
+  // bottom Adv % all are ONE interchangeable invoice rate. Settings
+  // populates bottom + every row; editing bottom applies to all rows;
+  // editing a row syncs bottom (only/all-same row) or becomes the
+  // exception. The Adv 236H amount box is always the row sum, once.
   const hasRowAdvTax = (form.items || []).some(
     (it) => Number(it?.adv_tax_rate || 0) > 0 || Number(it?.adv_tax_amount || 0) > 0,
   );
-  // Loaded invoice whose rows share one Adv%: show it in Adv % all
-  // (once), so exceptions/new rows behave and blur never re-applies.
+  const settingsAdvRate = settingsPurchaseAdvRate(advanceTaxSettings, selectedSupplier);
   useEffect(() => {
-    if (advAllInitRef.current) return;
-    const common = commonAdvRate(form.items);
-    if (common === null) return;
-    advAllInitRef.current = true;
-    if (common > 0) {
-      advAllAppliedRef.current = common;
-      setAdvAllRate(String(common));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [form.items]);
-
-  const advancePreview = previewPurchaseAdvanceTax({
-    settings: advanceTaxSettings,
-    supplier: selectedSupplier,
-    baseAmount: advanceBase,
-  });
-  useEffect(() => {
-    if (advanceTaxTouched || invoiceId || hasRowAdvTax) return;
-    const target = advancePreview ? advancePreview.amount : "";
-    if (String(form.advance_tax_amount ?? "") === String(target)) return;
-    setForm((prev) => {
-      if (String(prev.advance_tax_amount ?? "") === String(target)) return prev;
-      const next = recalcFooter({ ...prev, advance_tax_amount: target }, "advance_tax_amount");
-      next.advance_tax_amount = target;
-      if (!paidTouched && next.invoice_type !== "credit") {
-        next.total_paid = next.total_amount ?? "";
+    if (saleSystemLoading || invoiceId) return;
+    if (advRateSourceRef.current === "manual" || advRateSourceRef.current === "loaded") return;
+    if (settingsAdvRate === null) {
+      // Settings switched off while this form is open: clear only the
+      // auto rate, never a manual/loaded one or exception rows.
+      if (advRateSourceRef.current === "settings") {
+        applyAdvAll(0, { source: "settings", preserveExceptions: true });
+        setAdvBaseline(null, null);
       }
-      return next;
-    });
+      return;
+    }
+    const rows = (form.items || []).filter((it) => it?.product_id && !it._adv_exception);
+    const rowsSynced = rows.every(
+      (it) => Math.abs(Number(it.adv_tax_rate || 0) - settingsAdvRate) < 0.0001);
+    if (advAllAppliedRef.current === settingsAdvRate && rowsSynced) return;
+    applyAdvAll(settingsAdvRate, { source: "settings", preserveExceptions: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [advancePreview?.amount, advanceTaxTouched, invoiceId, hasRowAdvTax]);
+  }, [settingsAdvRate, saleSystemLoading, invoiceId, form.items]);
 
   // Memoize theme colors for performance
   const themeColors = useMemo(() => {
@@ -2141,7 +2171,7 @@ const contRect = container.getBoundingClientRect();
                   type="checkbox"
                   checked={Boolean(taxColumns[def.key])}
                   onChange={() => toggleTaxColumn(def.key)}
-                  className="h-3 w-3 accent-amber-600"
+                  className="purchase-tax-toggle"
                   aria-label={`Show ${def.label} column`}
                 />
                 {def.label}
@@ -2221,8 +2251,8 @@ const contRect = container.getBoundingClientRect();
                   {def.header}<span className="purchase-stop purchase-stop-tax">F6</span>
                 </th>
               ))}
-              <th className="border purchase-th-readonly" title="Retail Margin % on top, Wholesale Margin % under it (Auto, after non-claimable taxes)">Margin/W.S.<span className="purchase-stop">auto</span></th>
-              <th className="border purchase-th-readonly" title="Average Unit Cost incl. non-claimable GST/Further/FED (Auto)">Avg Cost<span className="purchase-stop">auto</span></th>
+              <th className="border purchase-th-readonly" title="Retail Margin % on top, Wholesale Margin % under it. Margin cost = Avg Cost + Advance tax per unit (Adv deducted once). Avg Cost itself = goods + non-claimable GST + Further + FED; claimable GST and WHT enter neither">Margin/W.S.<span className="purchase-stop">auto</span></th>
+              <th className="border purchase-th-readonly" title="Average landed unit cost: goods after discounts + non-claimable GST/Further/FED, spread over paid + bonus. Claimable GST, Advance tax and WHT are not stock cost">Avg Cost<span className="purchase-stop">auto</span></th>
               <th className="border purchase-th-readonly" title="Row total: goods + taxes − WHT (Auto)">Sub Total<span className="purchase-stop">auto</span></th>
             </tr>
           </thead>
@@ -2355,14 +2385,21 @@ const contRect = container.getBoundingClientRect();
                         // (0 when it has none); the row stays editable and
                         // turns Custom when it differs from the profile.
                         const taxProfile = taxProfileFromProduct(selectedProduct);
-                        // Invoice Adv % all already applied: new rows take
-                        // that rate, not the product profile Adv%.
+                        // Row Adv% = bottom Adv % all = Settings auto
+                        // rate (one interchangeable invoice rate); the
+                        // product profile Adv% only fills when neither
+                        // an invoice baseline nor Settings applies.
+                        const settingsRate = settingsPurchaseAdvRate(
+                          advanceTaxSettings, selectedSupplier);
                         if (advAllAppliedRef.current !== null) {
                           taxProfile.adv_tax_rate = advAllAppliedRef.current;
+                        } else if (settingsRate !== null) {
+                          taxProfile.adv_tax_rate = settingsRate;
                         }
                         const prepared = {
                           ...newItems[i],
                           ...taxProfile,
+                          _adv_exception: false,
                           _tax_profile: taxProfile,
                           purchase_order_item_id: isSameProduct ? (newItems[i]?.purchase_order_item_id ?? null) : null,
                           product_id: selectedProduct?.id || "",
@@ -2682,7 +2719,7 @@ const contRect = container.getBoundingClientRect();
                         placeholder="0"
                         data-field={def.rateField}
                         aria-label={`${def.label} percent for row ${i + 1}`}
-                        title={`${def.label} ${formatRate(item[def.rateField])}% = Rs. ${to2(item[def.amountField] || 0).toFixed(2)}${def.key === "gst" ? (isClaimable(item.gst_claimable) ? " (claimable — not in cost)" : " (not claimable — in cost)") : ""}`}
+                        title={`${def.label} ${formatRate(item[def.rateField])}% = Rs. ${to2(item[def.amountField] || 0).toFixed(2)}${def.key === "gst" ? (isClaimable(item.gst_claimable) ? " (claimable — receivable, not in Avg Cost/margin)" : " (not claimable — in Avg Cost, reduces margin)") : def.key === "adv" ? " (advance withholding tax — same rate as Adv % all below; added to payable once, deducted from margin once, not in Avg Cost)" : def.key === "wht" ? " (withheld from supplier — deducted from payable once, not in Avg Cost/margin)" : " (in Avg Cost, reduces margin)"}`}
                         value={item[def.rateField] ?? 0}
                         onChange={(e) => handleItemChange(i, def.rateField, e.target.value)}
                         onKeyDown={(e) => handleKeyDown(e, def.rateField, i)}
@@ -2834,7 +2871,7 @@ const contRect = container.getBoundingClientRect();
                       placeholder="0.5"
                       name="adv_all_rate"
                       aria-label="Advance tax percent for all rows"
-                      title="Type the invoice Adv% once (e.g. 0.5) and press Enter — it applies to every row. Change exception rows in the tax zone (F6). The Adv Tax 236H box is the total, charged once."
+                      title="Same Adv% as the rows: Settings auto-fills it, typing here applies to every row, editing a row syncs it back (or makes that row the exception). Adv 236H box is the row total, charged once and deducted from margin once."
                       value={advAllRate}
                       onChange={(e) => setAdvAllRate(e.target.value)}
                       onKeyDown={(e) => {
@@ -2870,7 +2907,7 @@ const contRect = container.getBoundingClientRect();
                   </div>
                   <div className="flex items-center gap-1">
                     <label className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
-                      Adv 236H{advancePreview && !advanceTaxTouched && !hasRowAdvTax ? ` @${advancePreview.rate}%` : ""}
+                      Adv 236H{advAllRate !== "" ? ` @${advAllRate}%` : ""}
                     </label>
                     <input
                       ref={advanceTaxRef}
@@ -2879,9 +2916,9 @@ const contRect = container.getBoundingClientRect();
                       placeholder="0.00"
                       name="advance_tax_amount"
                       aria-label="Advance tax 236H amount"
-                      title={hasRowAdvTax ? "Total of the Adv% rows — charged once. Set Adv % all for the whole invoice, or edit exception rows in the tax zone (F6)" : undefined}
-                      readOnly={hasRowAdvTax}
-                      tabIndex={hasRowAdvTax ? -1 : undefined}
+                      title={hasRowAdvTax || advAllRate !== "" ? "Total of the Adv% rows — charged once. Edit Adv % all or a row Adv% (exception rows in the tax zone, F6)" : undefined}
+                      readOnly={hasRowAdvTax || advAllRate !== ""}
+                      tabIndex={hasRowAdvTax || advAllRate !== "" ? -1 : undefined}
                       value={form.advance_tax_amount ?? ""}
                       onChange={handleChange}
                       className="border border-emerald-600/50 rounded-[6px] w-[64px] px-1.5 h-7 text-xs text-right tabular-nums bg-[var(--input-bg)] text-[var(--color-text-primary)] focus:outline-hidden"
@@ -2902,9 +2939,9 @@ const contRect = container.getBoundingClientRect();
                       {...antiFill}
                     />
                   </div>
-                  {selectedSupplier && normalizeAtlStatus(selectedSupplier.atl_status) === "exempt" && !hasRowAdvTax && (
+                  {selectedSupplier && normalizeAtlStatus(selectedSupplier.atl_status) === "exempt" && (
                     <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300">
-                      Supplier exempt — no 236H unless entered
+                      Supplier exempt — Adv % all is 0 unless edited
                     </span>
                   )}
                 </>

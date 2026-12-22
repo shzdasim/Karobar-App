@@ -118,9 +118,11 @@ export function recalcItem(item, changedField = null) {
     taxAmounts[def.amountField] = r2((netTotal * n(item[def.rateField])) / 100);
   }
   const gstClaimable = isClaimable(item.gst_claimable) ? 1 : 0;
-  // Landed cost: non-claimable GST + Further + FED are cost. Claimable GST
-  // is an input-tax receivable, Adv tax a receivable, WHT money kept back
-  // — none of those three ever enters avg cost / margin.
+  // Landed Avg Cost: non-claimable GST + Further + FED are stock cost.
+  // Claimable GST is an input-tax receivable, Adv tax a receivable, WHT
+  // money kept back — none enters Avg Cost (stock/COGS stays clean).
+  // Malik's margin rule: Advance tax is still deducted once from the
+  // retail/wholesale margin below (margin cost = Avg Cost + Adv/unit).
   const landedTotal = netTotal
     + (gstClaimable ? 0 : taxAmounts.gst_amount)
     + taxAmounts.further_amount
@@ -135,9 +137,15 @@ export function recalcItem(item, changedField = null) {
 
   const nonClaimableRate = (gstClaimable ? 0 : n(item.gst_rate))
     + n(item.further_rate) + n(item.fed_rate);
+  // Before a quantity is typed there is no landed total to average, but
+  // margin must still move live with taxes. Fall back to the discounted
+  // unit purchase price plus non-claimable GST/Further/FED for Avg Cost,
+  // plus Advance tax for margin only. Claimable GST and WHT never enter.
+  const advPerUnit = totalUnits > 0 ? taxAmounts.adv_tax_amount / totalUnits : 0;
   const costForMargin = avgPrice > 0
-    ? avgPrice
-    : unitPurchase * (1 + nonClaimableRate / 100);
+    ? avgPrice + advPerUnit
+    : unitPurchase * (1 - discountPct / 100)
+      * (1 + (nonClaimableRate + n(item.adv_tax_rate)) / 100);
   
   // Retail Margin - calculated from unit sale price
   const margin = unitSale > 0 ? ((unitSale - costForMargin) / unitSale) * 100 : "";
@@ -298,11 +306,33 @@ export function recalcFooter(form, changedField = null) {
       + amounts.further_amount + amounts.fed_amount;
     const totalUnits = n(it?.quantity) || (n(it?.unit_quantity) + n(it?.unit_bonus));
     const avgPrice = totalUnits > 0 ? landed / totalUnits : 0;
-    const unitSale = n(it?.unit_sale_price);
-    const wholeSaleUnit = n(it?.whole_sale_unit_price) || unitSale;
-    const marginOf = (price) => (price > 0 && avgPrice > 0
-      ? r2(((price - avgPrice) / price) * 100)
-      : it?.margin ?? "");
+    // Never preserve a stale margin: before quantity entry, preview Avg
+    // Cost from discounted unit purchase price + non-claimable
+    // GST/Further/FED, and margin from that Avg Cost + Advance tax once.
+    // Advance stays out of Avg Cost itself (receivable, not stock cost);
+    // claimable GST/WHT enter neither.
+    const packSize = n(it?.pack_size);
+    const unitPurchase = n(it?.unit_purchase_price)
+      || (packSize > 0 ? n(it?.pack_purchase_price) / packSize : 0);
+    const nonClaimableRate = (claimable ? 0 : n(it?.gst_rate))
+      + n(it?.further_rate) + n(it?.fed_rate);
+    const previewAvg = unitPurchase
+      * (1 - n(it?.item_discount_percentage) / 100)
+      * (1 - discountPct / 100)
+      * (1 + nonClaimableRate / 100);
+    const advPerUnit = totalUnits > 0
+      ? amounts.adv_tax_amount / totalUnits
+      : unitPurchase * (1 - n(it?.item_discount_percentage) / 100)
+        * (1 - discountPct / 100) * n(it?.adv_tax_rate) / 100;
+    const costForMargin = (totalUnits > 0 ? avgPrice : previewAvg) + advPerUnit;
+    const unitSale = n(it?.unit_sale_price)
+      || (packSize > 0 ? n(it?.pack_sale_price) / packSize : 0);
+    const wholeSaleUnit = n(it?.whole_sale_unit_price)
+      || (packSize > 0 ? n(it?.whole_sale_pack_price) / packSize : 0)
+      || unitSale;
+    const marginOf = (price) => (price > 0 && (totalUnits > 0 || costForMargin > 0)
+      ? r2(((price - costForMargin) / price) * 100)
+      : "");
     return {
       ...it,
       ...amounts,
@@ -310,11 +340,9 @@ export function recalcFooter(form, changedField = null) {
       tax_base: base,
       sub_total: goodsNets[idx] === 0 && !it?.product_id ? "" : r2(base + amounts.gst_amount + amounts.further_amount
         + amounts.adv_tax_amount + amounts.fed_amount - amounts.wht_amount),
-      avg_price: totalUnits > 0 ? r2(avgPrice) : (it?.avg_price ?? ""),
+      avg_price: r2(totalUnits > 0 ? avgPrice : previewAvg),
       margin: marginOf(unitSale),
-      whole_sale_margin: wholeSaleUnit > 0 && avgPrice > 0
-        ? r2(((wholeSaleUnit - avgPrice) / wholeSaleUnit) * 100)
-        : (it?.whole_sale_margin ?? ""),
+      whole_sale_margin: marginOf(wholeSaleUnit),
     };
   });
 
@@ -330,7 +358,7 @@ export function recalcFooter(form, changedField = null) {
   if (taxAmt < 0) taxAmt = 0;
 
   // Advance tax u/s 236H: part of what we pay the supplier, tracked as a
-  // receivable — never stock cost. Row Adv% sum wins when present.
+  // receivable — never Avg Cost, deducted once in margin. Row sum wins.
   const advanceTaxAmt = hasRowAdv
     ? taxTotals.adv
     : Math.max(0, n(form.advance_tax_amount));

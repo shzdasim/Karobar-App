@@ -37,7 +37,7 @@ test('mock rows: goods/tax split and TOTAL match the mock', () => {
   assert.equal(footer.total_amount, 90841.38);
 });
 
-test('claimable GST, Adv and WHT stay out of avg cost and margin', () => {
+test('claimable GST/WHT stay out of avg+margin; Adv out of avg, deducted in margin', () => {
   const base = {
     pack_size: 10, pack_quantity: 10, unit_quantity: 100,
     pack_purchase_price: 1000, unit_purchase_price: 100,
@@ -48,7 +48,8 @@ test('claimable GST, Adv and WHT stay out of avg cost and margin', () => {
   const notClaimable = recalcItem({ ...base, gst_claimable: 0 });
   // landed = 10000 + 1800 + 400 + 1000 = 13200 over 100 units
   assert.equal(notClaimable.avg_price, 132);
-  assert.equal(notClaimable.margin, 34);
+  // Margin cost = Avg 132 + Adv 50/100 units = 132.50.
+  assert.equal(notClaimable.margin, 33.75);
   // payable = 10000 + 1800 + 400 + 50 + 1000 - 200
   assert.equal(notClaimable.sub_total, 13050);
   assert.equal(notClaimable.wht_amount, 200);
@@ -56,8 +57,66 @@ test('claimable GST, Adv and WHT stay out of avg cost and margin', () => {
   const claimable = recalcItem({ ...base, gst_claimable: 1 });
   // claimable GST leaves cost: landed = 10000 + 400 + 1000
   assert.equal(claimable.avg_price, 114);
-  assert.equal(claimable.margin, 43);
+  assert.equal(claimable.margin, 42.75);
   assert.equal(claimable.sub_total, 13050); // payable unchanged
+});
+
+test('margin audit: cost taxes + Adv reduce retail+WS margin; WHT/claimable GST do not', () => {
+  const base = {
+    product_id: 1, pack_size: 1, pack_quantity: 10, unit_quantity: 10,
+    pack_purchase_price: 100, unit_purchase_price: 100,
+    pack_sale_price: 200, unit_sale_price: 200,
+    whole_sale_pack_price: 160, whole_sale_unit_price: 160,
+    ...blankItemTax(),
+  };
+  const cases = [
+    // [patch, avg, retail margin, WS margin, row payable]
+    [{}, 100, 50, 37.5, 1000],
+    [{ gst_rate: 18 }, 118, 41, 26.25, 1180],
+    [{ gst_rate: 18, gst_claimable: 1 }, 100, 50, 37.5, 1180],
+    [{ further_rate: 4 }, 104, 48, 35, 1040],
+    [{ fed_rate: 20 }, 120, 40, 25, 1200],
+    // Adv 0.5% of 100 = 0.50/unit deducted from margin once; Avg stays 100.
+    [{ adv_tax_rate: 0.5 }, 100, 49.75, 37.19, 1005],
+    [{ wht_rate: 2 }, 100, 50, 37.5, 980],
+    // All together: landed Avg 100+18+4+20=142 (Adv not in Avg);
+    // margin cost 142.50; payable 1000+180+40+5+200-20=1405 once.
+    [{ gst_rate: 18, further_rate: 4, fed_rate: 20, adv_tax_rate: 0.5, wht_rate: 2 },
+      142, 28.75, 10.94, 1405],
+  ];
+  for (const [patch, avg, margin, wsMargin, payable] of cases) {
+    const footer = recalcFooter({ items: [recalcItem({ ...base, ...patch })] });
+    assert.equal(footer.items[0].avg_price, avg, JSON.stringify(patch));
+    assert.equal(footer.items[0].margin, margin, JSON.stringify(patch));
+    assert.equal(footer.items[0].whole_sale_margin, wsMargin, JSON.stringify(patch));
+    assert.equal(footer.items[0].sub_total, payable, JSON.stringify(patch));
+    assert.equal(footer.total_amount, payable, JSON.stringify(patch));
+  }
+
+  // No quantity yet: margin previews from discounted unit cost + cost
+  // taxes and never keeps a stale saved margin.
+  const preview = recalcFooter({
+    items: [{
+      ...base, pack_quantity: 0, unit_quantity: 0, quantity: 0,
+      item_discount_percentage: 10, gst_rate: 18,
+      margin: 99, whole_sale_margin: 99, avg_price: 1,
+    }],
+    discount_percentage: 10,
+  });
+  // 100 less 10% item disc less 10% bill disc = 81; +18% GST = 95.58.
+  assert.equal(preview.items[0].avg_price, 95.58);
+  assert.equal(preview.items[0].margin, 52.21);
+  assert.equal(preview.items[0].whole_sale_margin, 40.26);
+
+  // Preview Adv: Avg unchanged, margin deducts Adv on discounted base
+  // (81 x 0.5% = 0.405/unit): (200-95.985)/200, (160-95.985)/160.
+  const advPreview = recalcFooter({
+    items: [{ ...preview.items[0], adv_tax_rate: 0.5 }],
+    discount_percentage: 10,
+  });
+  assert.equal(advPreview.items[0].avg_price, 95.58);
+  assert.equal(advPreview.items[0].margin, 52.01);
+  assert.equal(advPreview.items[0].whole_sale_margin, 40.01);
 });
 
 test('legacy invoice tax still totals when no per-item tax, never double-counts', () => {
@@ -303,4 +362,78 @@ test('bottom Adv % all applies to every row once, exceptions editable', async ()
   assert.match(form, /taxProfile\.adv_tax_rate = advAllAppliedRef\.current/);
   assert.match(form, /Number\(advAllRate\) !== advAllAppliedRef\.current/);
   assert.match(form, /charged once/);
+});
+
+test('tax column ticks are big visible custom checkboxes in both themes', () => {
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  const css = read('resources/css/app.css');
+  assert.match(form, /className="purchase-tax-toggle"/);
+  assert.doesNotMatch(form, /h-3 w-3 accent-amber-600/);
+  assert.match(css, /input\.purchase-tax-toggle \{[\s\S]*?width: 16px; height: 16px/);
+  assert.match(css, /input\.purchase-tax-toggle:checked \{ background: #b45309 !important/);
+  assert.match(css, /input\.purchase-tax-toggle:checked::before \{ transform: scale\(1\)/);
+  assert.match(css, /\.dark .*input\.purchase-tax-toggle:checked/);
+});
+
+test('Down key: same field below, last row new row + product search', () => {
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  const start = form.indexOf('Last row: Down creates a new row'); const down = form.slice(start - 200, form.indexOf('e.key === "ArrowUp"', start));
+  assert.match(down, /adjacentRow\(rowIndex, 1\)/);
+  assert.match(down, /focusOnField\(field, next\)/);
+  assert.match(down, /addRowAndFocusProduct\(\)/);
+  assert.doesNotMatch(down, /focusOnField\(field, newIndex\)/);
+});
+
+
+test('Settings Adv rate = row Adv% = bottom Adv % all, interchangeable + exceptions', async () => {
+  const {
+    settingsPurchaseAdvRate, syncAdvAfterRowEdit, markAdvExceptions,
+    applyAdvRateToRows: applyAll,
+  } = await import('../../resources/js/utils/purchaseTax.js');
+  const settings = { enabled: true, purchaseRecord: true, shopAtl: true, atlRate: 0.5, nonAtlRate: 2.5 };
+  assert.equal(settingsPurchaseAdvRate(settings, { atl_status: 'unknown' }), 0.5);
+  assert.equal(settingsPurchaseAdvRate({ ...settings, shopAtl: false }, null), 2.5);
+  assert.equal(settingsPurchaseAdvRate(settings, { atl_status: 'exempt' }), 0);
+  assert.equal(settingsPurchaseAdvRate({ ...settings, enabled: false }, null), null);
+  assert.equal(settingsPurchaseAdvRate({ ...settings, purchaseRecord: false }, null), null);
+
+  const rows = [
+    { product_id: 1, ...blankItemTax(), _tax_profile: blankItemTax() },
+    { product_id: 2, ...blankItemTax(), _tax_profile: blankItemTax() },
+  ];
+  // Settings populates every row (bottom shows the same 0.5).
+  const auto = applyAll(rows, settingsPurchaseAdvRate(settings, null), { preserveExceptions: true });
+  assert.deepEqual(auto.map((r) => r.adv_tax_rate), [0.5, 0.5]);
+
+  // Editing one of several rows = exception; bottom baseline stays 0.5,
+  // and a later Settings/supplier auto-sync preserves the exception.
+  const edited = auto.map((r, i) => (i === 1 ? { ...r, adv_tax_rate: 0 } : r));
+  const synced = syncAdvAfterRowEdit(edited, 1, 0.5);
+  assert.equal(synced.baselineRate, 0.5);
+  assert.deepEqual(synced.items.map((r) => [r.adv_tax_rate, r._adv_exception]),
+    [[0.5, false], [0, true]]);
+  const resynced = applyAll(synced.items, 2.5, { preserveExceptions: true });
+  assert.deepEqual(resynced.map((r) => r.adv_tax_rate), [2.5, 0]);
+  // Explicit bottom apply-to-all clears the exception.
+  assert.deepEqual(applyAll(synced.items, 0.5).map((r) => [r.adv_tax_rate, r._adv_exception]),
+    [[0.5, false], [0.5, false]]);
+
+  // Only row edited: bottom syncs to the row rate (interchangeable).
+  const single = syncAdvAfterRowEdit([{ ...auto[0], adv_tax_rate: 1.5 }], 0, 0.5);
+  assert.equal(single.baselineRate, 1.5);
+  assert.equal(single.items[0]._adv_exception, false);
+  // Edit making all rows share a rate: bottom syncs too.
+  const allSame = syncAdvAfterRowEdit(
+    synced.items.map((r, i) => (i === 0 ? { ...r, adv_tax_rate: 0 } : r)), 0, 0.5);
+  assert.equal(allSame.baselineRate, 0);
+  // Loaded differing rows: saved baseline marks the exception.
+  assert.deepEqual(markAdvExceptions(edited, 0.5).map((r) => r._adv_exception), [false, true]);
+
+  // Form wiring: Settings effect, row-edit sync, product precedence.
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  assert.match(form, /settingsPurchaseAdvRate\(advanceTaxSettings, selectedSupplier\)/);
+  assert.match(form, /applyAdvAll\(settingsAdvRate, \{ source: "settings", preserveExceptions: true \}\)/);
+  assert.match(form, /syncAdvAfterRowEdit\(newForm\.items, index, advAllAppliedRef\.current\)/);
+  assert.match(form, /initializeAdvFromRows/);
+  assert.doesNotMatch(form, /previewPurchaseAdvanceTax/);
 });
