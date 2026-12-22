@@ -517,6 +517,28 @@ async function calculateAndValidatePurchase(data, user) {
   // non-claimable GST + Further + FED only. See services/purchaseTax.
   const itemTax = applyPurchaseItemTaxes(calculatedItems, rowsTotal, billDiscAmt);
 
+  // Margin is server-authoritative, never client-sent: retail and
+  // wholesale margin derive from landed avg_price (goods after item +
+  // bill discount, plus non-claimable GST/Further/FED over paid+bonus)
+  // PLUS Advance tax per unit, deducted once per Malik's margin rule.
+  // Avg_price itself excludes Advance tax (a receivable, not stock
+  // cost, so inventory/COGS is not double-counted); claimable GST and
+  // WHT change neither Avg Cost nor margin.
+  for (const it of calculatedItems) {
+    const packSize = Number(it.pack_size) || 0;
+    const unitSale = Number(it.unit_sale_price)
+      || (packSize > 0 ? Number(it.pack_sale_price || 0) / packSize : 0);
+    const wholeSaleUnit = Number(it.whole_sale_unit_price)
+      || (packSize > 0 ? Number(it.whole_sale_pack_price || 0) / packSize : 0)
+      || unitSale;
+    const avg = Number(it.avg_price) || 0;
+    const units = Number(it.quantity) || 0;
+    const marginCost = avg + (units > 0 ? (Number(it.adv_tax_amount) || 0) / units : 0);
+    it.margin = unitSale > 0 ? r2(((unitSale - marginCost) / unitSale) * 100) : 0;
+    it.whole_sale_margin = wholeSaleUnit > 0
+      ? r2(((wholeSaleUnit - marginCost) / wholeSaleUnit) * 100) : 0;
+  }
+
   // Legacy invoice-level tax: only when NO per-item tax is present.
   // With per-item taxes the legacy amount/percentage is dropped (not
   // stored, not added) so GST is never counted twice. All-zero/absent

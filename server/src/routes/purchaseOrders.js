@@ -822,6 +822,24 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
       if (Object.keys(errors).length) vfail(errors);
       if (!invoiceItems.length) vfail({ items: ['At least one item with a quantity to receive is required.'] });
 
+      // Settings auto advance withholding tax: no Adv% sent on any row
+      // and no invoice amount -> Settings rate populates every row, so
+      // row Adv% and the invoice Adv total are the same rate/sum.
+      // Explicit row rates (0/exceptions) or amount win.
+      if ((body.advance_tax_amount === undefined || body.advance_tax_amount === null
+          || body.advance_tax_amount === '')
+        && invoiceItems.every((it) => it.adv_tax_rate === undefined
+          && it.adv_tax_amount === undefined)) {
+        const autoSettings = await advanceTax.loadAdvanceTaxSettings(conn);
+        const [autoSup] = await conn.query(
+          'SELECT id, atl_status FROM suppliers WHERE id = ? LIMIT 1',
+          [order.supplier_id]).catch(() => [[]]);
+        const autoRate = advanceTax.purchaseAdvRate(autoSettings, autoSup[0] || null);
+        if (autoRate !== null && autoRate > 0) {
+          for (const it of invoiceItems) it.adv_tax_rate = autoRate;
+        }
+      }
+
       // Server-authoritative purchase totals (same calc as purchase invoices).
       const calc = await calculateAndValidatePurchase({
         items: invoiceItems,

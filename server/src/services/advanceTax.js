@@ -240,6 +240,15 @@ function computeSaleAdvanceTax({ settings, saleType, customer, baseAmount, reque
   return { rate, amount, mode, base_amount: base, atl_status: status, unknown_atl: unknown, section: SECTION };
 }
 
+// Settings auto rate for purchase rows/bottom (same interchangeable
+// invoice rate). Null = option off; 0 = exempt supplier.
+function purchaseAdvRate(settings, supplier) {
+  if (!settings.advance_tax_enabled || !settings.advance_tax_purchase_record) return null;
+  if (normalizeAtlStatus(supplier?.atl_status) === 'exempt') return 0;
+  return settings.advance_tax_shop_atl
+    ? settings.advance_tax_atl_rate : settings.advance_tax_non_atl_rate;
+}
+
 // Purchase computation: the supplier invoice is the truth — an explicit
 // client amount (what the distributor actually charged) wins; otherwise
 // compute from the shop's own ATL status. Explicit 0 = not charged.
@@ -400,6 +409,7 @@ module.exports = {
   rateForAtl,
   computeSaleAdvanceTax,
   computePurchaseAdvanceTax,
+  purchaseAdvRate,
   proportionalReduction,
   syncAdvanceTaxEntry,
   entryForInvoice,

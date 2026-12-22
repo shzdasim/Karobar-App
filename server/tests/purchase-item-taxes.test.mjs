@@ -177,6 +177,11 @@ test('mixed rates exact paisa: bill-discount allocation, claimable split, bonus 
   assert.equal(Number(ib.gst_amount), 16.2);
   // Landed B = 89.99 + 16.20 (non-claimable GST) = 106.19 / 3.
   assert.equal(Number(ib.avg_price), 35.3967);
+  // Server margin = landed avg + Adv/unit once (client sent margin 0):
+  // A cost 72.9008 + 4.05/12=0.3375 -> (200-73.2383)/200=63.38.
+  // Avg_price itself excludes Adv. B has no Adv: (200-35.3967)/200.
+  assert.equal(Number(ia.margin), 63.38);
+  assert.equal(Number(ib.margin), 82.3);
   assert.deepEqual(prodRow(a), { quantity: 12, avg_price: 72.9 });
   assert.deepEqual(prodRow(b), { quantity: 3, avg_price: 35.4 });
 
@@ -195,18 +200,24 @@ test('claimable GST excluded from cost, non-claimable in cost; WHT/Advance payab
   const claim = makeProduct('PITAX-CLAIM');
   const nonClaim = makeProduct('PITAX-NONCLAIM');
   const whtAdv = makeProduct('PITAX-WHTADV');
-  for (const [pid, extra, total] of [
-    [claim, { gst_rate: 18, gst_claimable: true }, 1180],
-    [nonClaim, { gst_rate: 18, gst_claimable: false }, 1180],
-    // 1000 + Adv25 - WHT50 = 975 payable, avg stays 100.
-    [whtAdv, { adv_tax_rate: 2.5, wht_rate: 5 }, 975],
+  for (const [pid, extra, total, avg, margin] of [
+    [claim, { gst_rate: 18, gst_claimable: true }, 1180, 100, 50],
+    [nonClaim, { gst_rate: 18, gst_claimable: false }, 1180, 118, 41],
+    // 1000 + Adv25 - WHT50 = 975 payable. Avg stays 100 (Adv is a
+    // receivable, WHT withheld — neither stock cost) but margin
+    // deducts Adv 2.50/unit once: (200-102.50)/200 = 48.75.
+    [whtAdv, { adv_tax_rate: 2.5, wht_rate: 5 }, 975, 100, 48.75],
   ]) {
     const r = await api('/api/purchase-invoices', {
       method: 'POST',
-      body: purchaseBody([item(pid, 10, 100, extra)], { total_amount: total, total_paid: total }),
+      // Deliberately wrong client margin: server must overwrite it.
+      body: purchaseBody([item(pid, 10, 100, { ...extra, margin: 99, whole_sale_margin: 99 })],
+        { total_amount: total, total_paid: total }),
     });
     assert.equal(r.status, 201, JSON.stringify(r.json).slice(0, 400));
     assert.equal(Number(r.json.total_amount), total);
+    assert.equal(Number(r.json.items[0].avg_price), avg);
+    assert.equal(Number(r.json.items[0].margin), margin);
   }
   assert.deepEqual(prodRow(claim), { quantity: 10, avg_price: 100 });
   assert.deepEqual(prodRow(nonClaim), { quantity: 10, avg_price: 118 });
@@ -532,4 +543,43 @@ test('remember_tax_profile: flag updates product profile, no flag leaves it', as
   });
   assert.equal(flagged.status, 201, JSON.stringify(flagged.json).slice(0, 400));
   assert.equal(profile(), '18|0|0.5|20|2|1');
+});
+
+
+test('Settings auto Adv populates rows when absent; explicit 0/exception wins', async () => {
+  dbq(`UPDATE settings SET advance_tax_enabled=1, advance_tax_shop_atl=1,
+       advance_tax_atl_rate=0.5, advance_tax_non_atl_rate=2.5,
+       advance_tax_purchase_record=1 WHERE id=1;`);
+  try {
+    const p = makeProduct('PITAX-SETTINGS-ADV');
+    // No Adv fields at all: Settings 0.5% lands on the row, the invoice
+    // total/bottom amount is the same sum once, margin deducts it.
+    const auto = await api('/api/purchase-invoices', {
+      method: 'POST', body: purchaseBody([item(p, 10, 100)]),
+    });
+    assert.equal(auto.status, 201, JSON.stringify(auto.json).slice(0, 400));
+    assert.equal(Number(auto.json.items[0].adv_tax_rate), 0.5);
+    assert.equal(Number(auto.json.items[0].adv_tax_amount), 5);
+    assert.equal(Number(auto.json.advance_tax_rate), 0.5);
+    assert.equal(Number(auto.json.advance_tax_amount), 5);
+    assert.equal(Number(auto.json.total_amount), 1005);
+    assert.equal(Number(auto.json.items[0].avg_price), 100);
+    assert.equal(Number(auto.json.items[0].margin), 49.75);
+    assert.equal(Number(auto.json.items[0].whole_sale_margin), 49.75);
+    assert.deepEqual(advEntries(auto.json.id), ['paid|5|1000|0.5|236H|']);
+
+    // Explicit row 0 (bottom cleared / exception) is never overwritten.
+    const cleared = await api('/api/purchase-invoices', {
+      method: 'POST',
+      body: purchaseBody([item(p, 10, 100, { adv_tax_rate: 0 })],
+        { advance_tax_amount: 0 }),
+    });
+    assert.equal(cleared.status, 201, JSON.stringify(cleared.json).slice(0, 400));
+    assert.equal(Number(cleared.json.items[0].adv_tax_rate), 0);
+    assert.equal(Number(cleared.json.advance_tax_amount), 0);
+    assert.equal(Number(cleared.json.total_amount), 1000);
+    assert.equal(Number(cleared.json.items[0].margin), 50);
+  } finally {
+    dbq('UPDATE settings SET advance_tax_enabled=0 WHERE id=1;');
+  }
 });

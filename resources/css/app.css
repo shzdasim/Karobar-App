@@ -1981,6 +1981,27 @@ input[type="checkbox"], input[type="radio"] {
    cells, pack value big on top, unit value small grey italic auto under
    it in the same cell. Headers wrap, never clip. Scoped to
    .purchase-design-b so other purchase-entry-items pages are untouched. */
+
+/* Tax column ticks: big visible box + tick in both themes (native 12px
+   accent checkbox tick was invisible on shop screens). */
+.purchase-entry input.purchase-tax-toggle {
+  appearance: none; -webkit-appearance: none;
+  width: 16px; height: 16px; flex: none; margin: 0; cursor: pointer;
+  border: 2px solid #92400e !important; border-radius: 4px; background: #fff !important; box-shadow: none !important;
+  display: inline-grid; place-content: center; vertical-align: middle;
+}
+.purchase-entry input.purchase-tax-toggle::before {
+  content: ""; width: 10px; height: 10px; transform: scale(0);
+  clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
+  background: #fff;
+}
+.purchase-entry input.purchase-tax-toggle:checked { background: #b45309 !important; border-color: #92400e !important; }
+.purchase-entry input.purchase-tax-toggle:checked::before { transform: scale(1); }
+.purchase-entry input.purchase-tax-toggle:focus-visible { outline: 2px solid #b45309 !important; outline-offset: 2px; }
+.dark .purchase-entry input.purchase-tax-toggle { background: #1e293b !important; border-color: #f59e0b !important; }
+.dark .purchase-entry input.purchase-tax-toggle:checked { background: #d97706 !important; border-color: #fbbf24 !important; }
+.dark .purchase-entry input.purchase-tax-toggle::before { background: #fff; }
+
 .purchase-entry .purchase-entry-items.purchase-design-b { padding-inline: 6px; }
 .purchase-entry .purchase-entry-items.purchase-design-b thead th {
   white-space: normal; overflow-wrap: break-word; line-height: 1.15;

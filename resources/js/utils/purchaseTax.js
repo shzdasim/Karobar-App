@@ -124,19 +124,81 @@ export function taxedChipLabel(source) {
  * added once, never a second charge. Blank rows are untouched.
  * Exception rows stay editable afterwards via the tax zone (F6).
  */
-export function applyAdvRateToRows(items, rate) {
+export function applyAdvRateToRows(items, rate, { preserveExceptions = false } = {}) {
   const r = Math.max(0, num(rate));
   return (items || []).map((item) => {
     if (!item?.product_id) return item;
+    // Settings/supplier auto-sync preserves deliberate exception rows;
+    // an explicit bottom "Adv % all" apply clears them (apply to ALL).
+    if (preserveExceptions && item._adv_exception) return item;
     // Invoice rate becomes the row baseline: applying it is not a
     // per-product Custom edit (no remember-profile prompt for every
     // row); an exception edited afterwards differs and shows Custom.
-    const next = { ...item, adv_tax_rate: r };
+    const next = { ...item, adv_tax_rate: r, _adv_exception: false };
     if (item._tax_profile) {
       next._tax_profile = { ...item._tax_profile, adv_tax_rate: r };
     }
     return next;
   });
+}
+
+/**
+ * Settings auto advance withholding tax (236H) rate for purchases.
+ * The row Adv% and the bottom "Adv % all" are the SAME invoice rate:
+ * Settings populates both, editing either syncs the other, and only a
+ * deliberately edited row stays an exception. Returns null when the
+ * Settings option is off (no auto rate), 0 for an exempt supplier.
+ */
+export function settingsPurchaseAdvRate(settings, supplier) {
+  if (!settings?.enabled || settings.purchaseRecord === false) return null;
+  if (String(supplier?.atl_status || "").toLowerCase() === "exempt") return 0;
+  return Math.max(0, num(settings.shopAtl ? settings.atlRate : settings.nonAtlRate));
+}
+
+/** Mark rows whose Adv% differs from the invoice baseline as exceptions. */
+export function markAdvExceptions(items, baselineRate) {
+  if (baselineRate === null || baselineRate === undefined) return items || [];
+  const baseline = Math.max(0, num(baselineRate));
+  return (items || []).map((item) => {
+    if (!item?.product_id) return item;
+    const exception = !sameRate(item.adv_tax_rate, baseline);
+    const next = { ...item, _adv_exception: exception };
+    if (item._tax_profile) {
+      next._tax_profile = { ...item._tax_profile, adv_tax_rate: baseline };
+    }
+    return next;
+  });
+}
+
+/**
+ * Row Adv% edited: keep row and bottom interchangeable.
+ * - The only product row, or an edit that makes every row share one
+ *   rate: that rate becomes the invoice baseline (bottom syncs).
+ * - Otherwise the edited row is an exception and the bottom keeps the
+ *   baseline the other rows share (inferred when not yet known).
+ */
+export function syncAdvAfterRowEdit(items, editedIndex, baselineRate) {
+  const rows = (items || []).filter((item) => item?.product_id);
+  const edited = items?.[editedIndex];
+  if (!edited?.product_id) return { items, baselineRate: baselineRate ?? null };
+  const editedRate = Math.max(0, num(edited.adv_tax_rate));
+  const allSame = rows.length <= 1
+    || rows.every((item) => sameRate(item.adv_tax_rate, editedRate));
+  if (allSame) {
+    return {
+      items: applyAdvRateToRows(items, editedRate),
+      baselineRate: editedRate,
+    };
+  }
+  let baseline = baselineRate === null || baselineRate === undefined
+    ? null : Math.max(0, num(baselineRate));
+  if (baseline === null) {
+    const others = rows.filter((item) => item !== edited);
+    if (others.length && others.every((item) => sameRate(item.adv_tax_rate, others[0].adv_tax_rate))) {
+      baseline = Math.max(0, num(others[0].adv_tax_rate));
+    }
+  }
+  return { items: markAdvExceptions(items, baseline), baselineRate: baseline };
 }
 
 /** The single Adv% shared by every product row, or null when rows
