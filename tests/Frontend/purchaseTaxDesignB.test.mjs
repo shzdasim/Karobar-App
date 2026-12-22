@@ -253,3 +253,54 @@ test('product form profile fields and sale chip are present', () => {
   assert.match(retail, /TaxedItemChip/);
   assert.match(wholesale, /TaxedItemChip/);
 });
+
+test('bottom Adv % all applies to every row once, exceptions editable', async () => {
+  const { applyAdvRateToRows, commonAdvRate } = await import('../../resources/js/utils/purchaseTax.js');
+  const rows = [
+    { product_id: 1, pack_size: 1, pack_quantity: 1, unit_quantity: 1, pack_purchase_price: 10000, unit_purchase_price: 10000, pack_sale_price: 12000, unit_sale_price: 12000, ...blankItemTax(), _tax_profile: { ...blankItemTax(), adv_tax_rate: 0 } },
+    { product_id: 2, pack_size: 1, pack_quantity: 2, unit_quantity: 2, pack_purchase_price: 5000, unit_purchase_price: 5000, pack_sale_price: 6000, unit_sale_price: 6000, ...blankItemTax(), gst_rate: 18, _tax_profile: { ...blankItemTax(), gst_rate: 18 } },
+    { product_id: '', ...blankItemTax() },
+  ];
+  // One bottom entry: 0.5% on all product rows, blank row untouched.
+  const applied = applyAdvRateToRows(rows, 0.5);
+  assert.deepEqual(applied.map((r) => r.adv_tax_rate), [0.5, 0.5, 0]);
+  assert.equal(commonAdvRate(applied), 0.5);
+  // Invoice rate is the baseline — not a Custom edit on every row.
+  assert.equal(isCustomTaxRow(applied[0], null), false);
+  assert.equal(isCustomTaxRow(applied[1], null), false);
+
+  const items = applied.filter((r) => r.product_id).map((r) => recalcItem(r));
+  const footer = recalcFooter({ items, discount_percentage: 0, advance_tax_amount: 999 });
+  // Goods 20000, GST 1800, Adv = 0.5% x 20000 = 100 exactly once
+  // (the stale invoice-level 999 is never added on top).
+  assert.equal(footer.adv_tax_total, 100);
+  assert.equal(footer.advance_tax_amount, 100);
+  assert.equal(footer.total_amount, 21900);
+
+  // Exception row edited to 0 afterwards: only that row changes,
+  // footer total follows, common rate no longer single.
+  const exception = applyAdvRateToRows(rows, 0.5);
+  exception[1] = { ...exception[1], adv_tax_rate: 0 };
+  assert.equal(commonAdvRate(exception), null);
+  assert.equal(isCustomTaxRow(exception[1], null), true);
+  const exFooter = recalcFooter({
+    items: exception.filter((r) => r.product_id).map((r) => recalcItem(r)),
+    discount_percentage: 0,
+  });
+  assert.equal(exFooter.advance_tax_amount, 50);
+  assert.equal(exFooter.total_amount, 21850);
+
+  // Clearing with 0 removes Adv from all rows.
+  assert.equal(commonAdvRate(applyAdvRateToRows(applied, 0)), 0);
+
+  // Form wiring: bottom field, Enter/Apply, new rows inherit, no
+  // re-apply over exceptions on blur.
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  assert.match(form, /Adv % all/);
+  assert.match(form, /name="adv_all_rate"/);
+  assert.match(form, /applyAdvAll\(advAllRate\)/);
+  assert.match(form, /Apply\n/);
+  assert.match(form, /taxProfile\.adv_tax_rate = advAllAppliedRef\.current/);
+  assert.match(form, /Number\(advAllRate\) !== advAllAppliedRef\.current/);
+  assert.match(form, /charged once/);
+});
