@@ -209,7 +209,7 @@ test('Design B Enter path: 9 pack-only stops, units and tax skipped', () => {
   // Header stop hints run 1..9 only.
   for (let n = 1; n <= 9; n++) assert.match(form, new RegExp(`⏎ ${n}`));
   assert.doesNotMatch(form, /⏎ 1[0-9]/);
-  assert.match(form, /Enter = pack only \(9 stops\)/);
+  assert.match(form, /Enter = pack → taxes/);
 });
 
 test('Design B Tab path: pack -> unit inside each block, Disc% single', () => {
@@ -249,7 +249,7 @@ test('Design B Alt+U unit mode, Esc exit, F6/Alt+1-5 tax zone', () => {
   assert.match(form, /e\.key === "Escape" && unitModeRow === rowIndex/);
   assert.match(form, /unit_quantity: "pack_quantity"/);
   assert.match(form, /whole_sale_unit_price: "whole_sale_pack_price"/);
-  assert.match(form, /handleItemChange\(i, "unit_purchase_price", e\.target\.value\)/);
+  assert.match(form, /priceChange\(i, "unit_purchase_price", e\.target\.value\)/);
   assert.match(form, /e\.key === "F6"/);
   assert.match(form, /\["1", "2", "3", "4", "5"\]/);
 });
@@ -436,4 +436,132 @@ test('Settings Adv rate = row Adv% = bottom Adv % all, interchangeable + excepti
   assert.match(form, /syncAdvAfterRowEdit\(newForm\.items, index, advAllAppliedRef\.current\)/);
   assert.match(form, /initializeAdvFromRows/);
   assert.doesNotMatch(form, /previewPurchaseAdvanceTax/);
+});
+
+test('prices display max 2 decimals, exact value kept until edited, bigger bold text', async () => {
+  const { formatPriceDisplay } = await import('../../resources/js/utils/purchaseTax.js');
+  assert.equal(formatPriceDisplay(24.69047619047619), '24.69');
+  assert.equal(formatPriceDisplay(395.0000000006), '395.00');
+  assert.equal(formatPriceDisplay(609.9999999999), '610.00');
+  assert.equal(formatPriceDisplay(518.5), '518.50');
+  assert.equal(formatPriceDisplay(''), '');
+  assert.equal(formatPriceDisplay(0, { blankZero: true }), '');
+  assert.equal(formatPriceDisplay(0), '0.00');
+
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  const css = read('resources/css/app.css');
+  // All six pack/unit price fields go through the 2dp display + draft.
+  for (const f of ['pack_purchase_price','unit_purchase_price','pack_sale_price',
+    'unit_sale_price','whole_sale_pack_price','whole_sale_unit_price']) {
+    assert.ok(form.includes(`priceValue(i, "${f}"`), f);
+    assert.ok(form.includes(`priceChange(i, "${f}"`), f);
+    assert.ok(form.includes(`priceBlur(i, "${f}")`), f);
+  }
+  assert.doesNotMatch(form, /value=\{item\.(pack|unit|whole_sale)_[a-z_]*price/);
+  // Draft keeps typing sane ("12."), blur returns to 2dp display.
+  assert.match(form, /const \[priceDraft, setPriceDraft\] = useState\(null\)/);
+  assert.match(form, /priceDraft\?\.key === `\$\{index\}:\$\{field\}`/);
+  // Avg/subtotal/margin already 2dp via formatResult.
+  assert.match(form, /value=\{formatResult\(item\.avg_price\)\}/);
+  assert.match(form, /value=\{formatResult\(item\.sub_total\)\}/);
+  // Product column wider than the old 212 (214 after tax Rs columns),
+  // total colgroup still fits 1280.
+  assert.match(form, /<col style=\{\{ width: 214 \}\} \/>/);
+  // Bigger, bolder, readable.
+  assert.match(css, /\.purchase-pack-input \{\s*height: 24px; font-size: 14px; font-weight: 800;/);
+  assert.match(css, /\.product-search-trigger input \{\s*height: 24px; font-size: 14px; font-weight: 800;/);
+  assert.match(css, /\.purchase-unit-input \{\s*height: 18px; font-size: 11\.5px; font-style: italic; font-weight: 700;/);
+  assert.match(css, /\.purchase-subtotal-input \{\s*font-size: 14px; font-weight: 800;/);
+});
+
+test('tax cell % top Rs bottom interchangeable, totals/margin paisa-exact', async () => {
+  const { taxRateFromAmount, formatTaxRateDisplay } =
+    await import('../../resources/js/utils/purchaseTax.js');
+  assert.equal(formatTaxRateDisplay(0.5), '0.5');
+  assert.equal(formatTaxRateDisplay(18), '18');
+  assert.equal(formatTaxRateDisplay(taxRateFromAmount(100, 7777.5)), '1.2858');
+  assert.equal(taxRateFromAmount(50, 0), 0);
+
+  // Edit Rs amount -> % derives -> recalc reproduces amount exactly.
+  const base = {
+    product_id: 1, pack_size: 1, pack_quantity: 15, unit_quantity: 15,
+    pack_purchase_price: 518.5, unit_purchase_price: 518.5,
+    pack_sale_price: 610, unit_sale_price: 610,
+    whole_sale_pack_price: 610, whole_sale_unit_price: 610,
+    ...blankItemTax(),
+  }; // goods net = 7777.50
+  const gstRate = taxRateFromAmount(100, 7777.5);
+  const advRate = taxRateFromAmount(38.89, 7777.5);
+  const footer = recalcFooter({
+    items: [recalcItem({ ...base, gst_rate: gstRate, adv_tax_rate: advRate })],
+    discount_percentage: 0,
+  });
+  assert.equal(footer.items[0].gst_amount, 100);
+  assert.equal(footer.items[0].adv_tax_amount, 38.89);
+  assert.equal(footer.gst_total, 100);
+  assert.equal(footer.advance_tax_amount, 38.89);
+  assert.equal(footer.total_amount, 7916.39); // 7777.50+100+38.89 once
+  // Avg = (7777.50+100)/15 = 525.166.. -> 525.17; margin deducts
+  // Adv/unit 38.89/15: (610-(525.1667+2.5927))/610 = 13.48%.
+  assert.equal(footer.items[0].avg_price, 525.17);
+  assert.equal(footer.items[0].margin, 13.48);
+
+  // Edit % -> Rs calculates (existing path, amount bottom follows).
+  const pct = recalcFooter({
+    items: [recalcItem({ ...base, gst_rate: 18 })], discount_percentage: 0,
+  });
+  assert.equal(pct.items[0].gst_amount, 1399.95);
+
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  const css = read('resources/css/app.css');
+  // % top, Rs bottom in every tax cell; both editable drafts.
+  assert.match(form, /purchase-tax-amount-line/);
+  assert.match(form, /curBefore && curSym && <span aria-hidden="true">\{curSym\}<\/span>/);
+  assert.match(form, /value=\{taxAmountValue\(i, def\.amountField/);
+  assert.match(form, /value=\{taxRateValue\(i, def\.rateField/);
+  // Amount edit converts via tax base and flags amount-authoritative;
+  // save omits the rate so the server keeps the Rs amount exact.
+  assert.match(form, /taxRateFromAmount\(value, base\)/);
+  assert.match(form, /_tax_amount_edited/);
+  assert.match(form, /delete item\[def\.rateField\]/);
+  // Keyboard: Enter % -> next % (amount skipped), Enter Rs -> next %,
+  // Shift+Enter Rs -> own %; Tab DOM order % -> Rs -> next %.
+  assert.match(form, /TAX_AMOUNT_FIELDS\.includes\(field\)/);
+  assert.match(form, /Enter on a Rs amount resumes the % path/);
+  const dom = [...form.matchAll(/data-field=(?:"([a-z_]+)"|\{def\.(rateField|amountField)\})/g)]
+    .map((m) => m[1] || `def.${m[2]}`);
+  const taxDom = dom.filter((f) => f.startsWith('def.'));
+  assert.deepEqual(taxDom, ['def.rateField', 'def.amountField']);
+  assert.match(css, /\.purchase-tax-amount-input \{/);
+});
+
+test('Enter Wholesale Pack -> tax % chain -> last tax new row product', () => {
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  // Last main stop (Wholesale Pack) Enter lands on first VISIBLE tax %.
+  assert.match(form, /Wholesale Pack Enter -> first visible tax %/);
+  assert.match(form, /else if \(taxes\.length\) focusOnField\(taxes\[0\], rowIndex\)/);
+  assert.match(form, /else goToNextRowProduct\(rowIndex\);/);
+  // Each tax % Enter -> next tax %; last tax Enter -> next/new row product.
+  assert.match(form, /if \(pos >= 0 && pos < taxes\.length - 1\) focusOnField\(taxes\[pos \+ 1\], rowIndex\);\s*else goToNextRowProduct\(rowIndex\);/);
+  // Shift+Enter first tax -> back to Wholesale Pack (last main stop).
+  assert.match(form, /focusOnField\(mains\[mains\.length - 1\], rowIndex\); \/\/ back out of the zone/);
+  // Tab tax % -> Rs amount -> next tax % is DOM order in the cell.
+  const cell = form.slice(form.indexOf('purchase-tax-cell'), form.indexOf('Margin % with W.S. Margin'));
+  assert.ok(cell.indexOf('def.rateField') < cell.indexOf('def.amountField'));
+});
+
+
+test('tax amount prefix comes from Settings currency, never hardcoded Rs', () => {
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  assert.match(form, /import \{ useCurrency \} from "@\/context\/CurrencyContext\.jsx";/);
+  assert.match(form, /const \{ currencySymbol, currencyPosition \} = useCurrency\(\);/);
+  // No visible hardcoded Rs/Rs. left in the form (comments aside).
+  const visible = form.split('\n').filter((l) => !/^\s*(\/\/|\{\/\*|\*)/.test(l)).join('\n');
+  assert.doesNotMatch(visible, />Rs<|Rs\. \{|Rs ↓|% \/ Rs/);
+  // Prefix before amount, suffix when Settings placement is "after".
+  assert.match(form, /curBefore && curSym && <span aria-hidden="true">\{curSym\}<\/span>/);
+  assert.match(form, /!curBefore && curSym && <span aria-hidden="true">\{curSym\}<\/span>/);
+  // Header chip, titles and footer TOTAL follow the same symbol.
+  assert.match(form, /\{curSym \|\| "Amt"\} ↓/);
+  assert.match(form, /TOTAL \{curBefore && curSym/);
 });

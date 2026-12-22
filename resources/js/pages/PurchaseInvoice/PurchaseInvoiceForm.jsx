@@ -14,6 +14,7 @@ import { recalcItem, recalcFooter } from "../../Formula/PurchaseInvoice.js";
 import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
+import { useCurrency } from "@/context/CurrencyContext.jsx";
 import SupplierSearch from "../../components/SupplierSearch.jsx";
 import useRowDragAndDrop from "./useRowDragAndDrop.jsx";
 import { useInvoiceDraft } from "@/hooks/useInvoiceDraft.js";
@@ -29,7 +30,8 @@ import {
   PURCHASE_TAX_DEFS, blankItemTax, taxProfileFromProduct, productHasTaxProfile,
   taxProfileDiff, isCustomTaxRow, isClaimable, formatRate,
   applyAdvRateToRows, commonAdvRate, settingsPurchaseAdvRate,
-  syncAdvAfterRowEdit, markAdvExceptions,
+  syncAdvAfterRowEdit, markAdvExceptions, formatPriceDisplay,
+  formatTaxRateDisplay, taxRateFromAmount,
 } from "@/utils/purchaseTax.js";
 
 // Design B keyboard (Malik): Enter = 9 pack-only stops, skipping every
@@ -58,6 +60,10 @@ const PACK_TO_UNIT = {
   item_discount: "unit_bonus", // Disc% has no unit partner; Alt+U goes to the next block
 };
 const TAX_FIELDS = PURCHASE_TAX_DEFS.map((d) => d.rateField);
+// Tax cell: % on top, Rs amount under it — interchangeable like
+// pack/unit. Enter walks % -> next % skipping amounts; Tab walks
+// % -> Rs -> next % -> Rs (DOM order).
+const TAX_AMOUNT_FIELDS = PURCHASE_TAX_DEFS.map((d) => d.amountField);
 // Short tax names for the product meta line (full labels in the tax zone).
 const META_TAX_LABEL = { gst: "GST", further: "Fur", adv: "Adv", fed: "FED", wht: "WHT" };
 // Display-only 2dp for read-only result cells (stored values untouched).
@@ -182,6 +188,12 @@ function showAxiosError(err) {
 export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, initialData }) {
   const formArrowRef = useFormArrowNavigation(); // header fields only; grid/pickers keep their arrows
   const { hasWholesale, loading: saleSystemLoading, advanceTax: advanceTaxSettings } = useSaleSystem();
+  // Currency prefix from Settings (General > Currency Symbol), never
+  // hardcoded: tax amount cells, footer TOTAL and supplier-credit
+  // amounts all follow it, including before/after placement.
+  const { currencySymbol, currencyPosition } = useCurrency();
+  const curSym = (currencySymbol || "").trim();
+  const curBefore = currencyPosition !== "after";
   const [drawerPrompt, setDrawerPrompt] = useState(null);
   const originalInvoiceMetaRef = useRef(null);
   const nextRowKeyRef = useRef(1);
@@ -303,6 +315,30 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
   // (Unit Qty -> Unit Price -> Unit Bonus -> Unit Sale -> W.S. Unit);
   // Esc, Alt+U again, or Enter past the last unit leaves the mode.
   const [unitModeRow, setUnitModeRow] = useState(null);
+
+  // Price fields display max 2 decimals; while a price field is being
+  // edited it shows the operator's raw draft (so typing "12." works),
+  // and the exact stored value is only replaced when they type.
+  const [priceDraft, setPriceDraft] = useState(null); // { key, text }
+  const priceValue = (index, field, value, blankZero) =>
+    priceDraft?.key === `${index}:${field}`
+      ? priceDraft.text
+      : formatPriceDisplay(value, { blankZero });
+  // Focus only selects (no state change, so the selection survives);
+  // the draft starts on the first keystroke via priceChange.
+  const priceFocus = (e) => e.target.select();
+  const priceChange = (index, field, text) => {
+    if (!/^\d*\.?\d*$/.test(text)) return;
+    setPriceDraft({ key: `${index}:${field}`, text });
+    handleItemChange(index, field, text);
+  };
+  const priceBlur = (index, field) =>
+    setPriceDraft((prev) => (prev?.key === `${index}:${field}` ? null : prev));
+  const taxRateValue = (index, field, value) =>
+    priceDraft?.key === `${index}:${field}` ? priceDraft.text : formatTaxRateDisplay(value);
+  const taxAmountValue = (index, field, value) =>
+    priceDraft?.key === `${index}:${field}` ? priceDraft.text : formatPriceDisplay(value);
+  const taxFocus = (e) => e.target.select();
 
   // Remember-on-save prompt (row taxes differ from product profile).
   const [rememberPrompt, setRememberPrompt] = useState(null);
@@ -509,6 +545,7 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
   const unitBonusRefs = useRef([]);
   const unitSalePriceRefs = useRef([]);
   const taxRefs = useRef(Object.fromEntries(TAX_FIELDS.map((f) => [f, []])));
+  const taxAmountRefs = useRef(Object.fromEntries(TAX_AMOUNT_FIELDS.map((f) => [f, []])));
 
   const [batchesByProduct, setBatchesByProduct] = useState({});
 
@@ -772,6 +809,7 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
       "pack_quantity",
       "pack_bonus",
       ...TAX_FIELDS,
+      ...TAX_AMOUNT_FIELDS,
     ];
 
     // integer-only fields
@@ -787,8 +825,24 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
     }
 
     const newItems = [...form.items];
+    // Tax Rs amount edited: derive the % from the row tax base (goods
+    // after item + bill discount) at full precision so the amount
+    // reproduces to the paisa, and flag the tax amount-edited so save
+    // sends the amount as authoritative (server amount-only path).
+    // Editing the % again clears the flag (rate authoritative).
+    const taxAmountDef = PURCHASE_TAX_DEFS.find((d) => d.amountField === field);
+    const taxRateDef = PURCHASE_TAX_DEFS.find((d) => d.rateField === field);
+    let amountEdited = { ...(newItems[index]._tax_amount_edited || {}) };
+    if (taxAmountDef) {
+      const base = Number(newItems[index].tax_base ?? newItems[index].goods_net) || 0;
+      value = taxRateFromAmount(value, base);
+      field = taxAmountDef.rateField;
+      amountEdited[taxAmountDef.key] = true;
+    } else if (taxRateDef) {
+      delete amountEdited[taxRateDef.key];
+    }
     // Base item with only the edited field applied
-    let nextItem = { ...newItems[index], [field]: value };
+    let nextItem = { ...newItems[index], [field]: value, _tax_amount_edited: amountEdited };
 
     // Keep wholesale pack price in sync with the retail pack sale price so users
     // in retail mode get sensible default wholesale prices when they later switch
@@ -1113,6 +1167,7 @@ const contRect = container.getBoundingClientRect();
       whole_sale_unit_price: wholeSaleUnitPriceRefs,
     };
     if (TAX_FIELDS.includes(field)) return taxRefs.current[field]?.[rowIndex];
+    if (TAX_AMOUNT_FIELDS.includes(field)) return taxAmountRefs.current[field]?.[rowIndex];
     return refs[field]?.current?.[rowIndex];
   };
 
@@ -1153,6 +1208,19 @@ const contRect = container.getBoundingClientRect();
     if (!UNIT_FIELDS.includes(field) && unitModeRow === rowIndex) setUnitModeRow(null);
     const mains = mainFields();
     const taxes = visibleTaxFields();
+    if (TAX_AMOUNT_FIELDS.includes(field)) {
+      // Enter on a Rs amount resumes the % path at the next tax;
+      // Shift+Enter returns to its own %.
+      const def = PURCHASE_TAX_DEFS.find((d) => d.amountField === field);
+      const pos = taxes.indexOf(def.rateField);
+      if (direction > 0) {
+        if (pos >= 0 && pos < taxes.length - 1) focusOnField(taxes[pos + 1], rowIndex);
+        else goToNextRowProduct(rowIndex);
+      } else {
+        focusOnField(def.rateField, rowIndex);
+      }
+      return;
+    }
     if (TAX_FIELDS.includes(field)) {
       const pos = taxes.indexOf(field);
       if (direction > 0) {
@@ -1194,7 +1262,11 @@ const contRect = container.getBoundingClientRect();
     if (pos === -1) return;
     if (direction > 0) {
       if (pos < mains.length - 1) focusOnField(mains[pos + 1], rowIndex);
-      else goToNextRowProduct(rowIndex); // last main stop: tax zone skipped
+      // Wholesale Pack Enter -> first visible tax % -> each tax % ->
+      // last tax Enter -> new row product search (goToNextRowProduct
+      // in the tax branch above). No visible tax column: next row.
+      else if (taxes.length) focusOnField(taxes[0], rowIndex);
+      else goToNextRowProduct(rowIndex);
     } else if (pos > 0) {
       focusOnField(mains[pos - 1], rowIndex);
     } else {
@@ -1578,11 +1650,20 @@ const contRect = container.getBoundingClientRect();
         // also write them back to the product tax profiles.
         remember_tax_profile: rememberChoiceRef.current === true,
         advance_tax_rate: advAllAppliedRef.current,
-        items: effectiveRows.map(({ item: { _rowKey, _tax_profile, _adv_exception, ...restItem } }) => ({
-          ...restItem,
-          batch: restItem.batch ? String(restItem.batch).trim() : null,
-          expiry: restItem.expiry ? String(restItem.expiry).trim() : null,
-        })),
+        items: effectiveRows.map(({ item: { _rowKey, _tax_profile, _adv_exception, _tax_amount_edited, ...restItem } }) => {
+          // Amount-edited tax: send Rs amount only (no rate key) so
+          // the server keeps the entered amount exact and derives
+          // the snapshot rate — totals/margin stay paisa-exact.
+          const item = { ...restItem };
+          for (const def of PURCHASE_TAX_DEFS) {
+            if (_tax_amount_edited?.[def.key]) delete item[def.rateField];
+          }
+          return {
+            ...item,
+            batch: item.batch ? String(item.batch).trim() : null,
+            expiry: item.expiry ? String(item.expiry).trim() : null,
+          };
+        }),
       };
       // A loaded invoice's keys are never this save's idempotency key:
       // the interceptor mints a managed header key per save action.
@@ -2099,21 +2180,21 @@ const contRect = container.getBoundingClientRect();
                   Credit Terms: <strong>{(supplierCreditSummary?.credit_days ?? selectedSupplier?.credit_days) ? `${supplierCreditSummary?.credit_days ?? selectedSupplier?.credit_days} days` : 'Immediate'}</strong>
                 </span>
                 <span className="text-gray-600 dark:text-gray-300">
-                  Credit Limit: <strong>{Number(supplierCreditSummary?.credit_limit ?? selectedSupplier?.credit_limit) > 0 ? `Rs. ${Number(supplierCreditSummary?.credit_limit ?? selectedSupplier?.credit_limit).toLocaleString()}` : 'Unlimited'}</strong>
+                  Credit Limit: <strong>{Number(supplierCreditSummary?.credit_limit ?? selectedSupplier?.credit_limit) > 0 ? `${curBefore ? `${curSym} ` : ""}${Number(supplierCreditSummary?.credit_limit ?? selectedSupplier?.credit_limit).toLocaleString()}${curBefore ? "" : ` ${curSym}`}` : 'Unlimited'}</strong>
                 </span>
                 {supplierCreditSummary && (
                   <>
                     <span className="text-gray-600 dark:text-gray-300">
-                      Current Payable: <strong className="font-mono">Rs. {Number(supplierCreditSummary.current_balance || 0).toLocaleString()}</strong>
+                      Current Payable: <strong className="font-mono">{curBefore && curSym ? `${curSym} ` : ""}{Number(supplierCreditSummary.current_balance || 0).toLocaleString()}{!curBefore && curSym ? ` ${curSym}` : ""}</strong>
                     </span>
                     {supplierCreditSummary.available_credit !== null && supplierCreditSummary.available_credit !== undefined && (
                       <span className="text-emerald-700 dark:text-emerald-400">
-                        Available Credit: <strong className="font-mono">Rs. {Number(supplierCreditSummary.available_credit).toLocaleString()}</strong>
+                        Available Credit: <strong className="font-mono">{curBefore && curSym ? `${curSym} ` : ""}{Number(supplierCreditSummary.available_credit).toLocaleString()}{!curBefore && curSym ? ` ${curSym}` : ""}</strong>
                       </span>
                     )}
                     {Number(supplierCreditSummary.total_overdue || 0) > 0 && (
                       <span className="px-1.5 py-0.2 rounded bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300 font-semibold">
-                        Overdue: Rs. {Number(supplierCreditSummary.total_overdue).toLocaleString()} ({supplierCreditSummary.overdue_invoices_count} bill{supplierCreditSummary.overdue_invoices_count === 1 ? "" : "s"})
+                        Overdue: {curBefore && curSym ? `${curSym} ` : ""}{Number(supplierCreditSummary.total_overdue).toLocaleString()}{!curBefore && curSym ? ` ${curSym}` : ""} ({supplierCreditSummary.overdue_invoices_count} bill{supplierCreditSummary.overdue_invoices_count === 1 ? "" : "s"})
                       </span>
                     )}
                     {(supplierCreditSummary.is_limit_exceeded ||
@@ -2155,7 +2236,7 @@ const contRect = container.getBoundingClientRect();
             <kbd className="rounded border border-white/40 dark:border-slate-400 px-1 text-[9px] font-semibold leading-4">Insert</kbd>
           </button>
           <span className="text-gray-500 dark:text-slate-400 truncate hidden xl:inline">
-            Enter = pack only (9 stops) · Tab = pack → unit · Alt+U units · F6 taxes
+            Enter = pack → taxes · Tab = pack → unit · Alt+U units · F6 taxes
             {remembersSupplierOrder && ` · Order remembered for ${selectedSupplier?.name || 'supplier'}`}
           </span>
           {unitModeRow !== null && (
@@ -2217,22 +2298,22 @@ const contRect = container.getBoundingClientRect();
       <div ref={itemsScrollRef} className="purchase-entry-items purchase-design-b flex-1 min-h-0 overflow-auto pt-1 px-2 pb-4" autoComplete="off">
         <table className="invoice-repeater-table w-full lg:table-fixed border-collapse text-[11px]">
           <colgroup>
-            <col style={{ width: 30 }} />
-            <col style={{ width: 212 }} />
-            <col style={{ width: 52 }} />
-            <col style={{ width: 78 }} />
-            <col style={{ width: 74 }} />
-            <col style={{ width: 78 }} />
-            <col style={{ width: 38 }} />
+            <col style={{ width: 28 }} />
+            <col style={{ width: 214 }} />
+            <col style={{ width: 44 }} />
+            <col style={{ width: 76 }} />
             <col style={{ width: 66 }} />
             <col style={{ width: 74 }} />
-            <col style={{ width: hasWholesale ? 80 : 0 }} className={!hasWholesale ? 'hidden' : ''} />
+            <col style={{ width: 32 }} />
+            <col style={{ width: 50 }} />
+            <col style={{ width: 74 }} />
+            <col style={{ width: hasWholesale ? 76 : 0 }} className={!hasWholesale ? 'hidden' : ''} />
             {visibleTaxDefs.map((def) => (
               <col key={def.key} style={{ width: def.width }} />
             ))}
-            <col style={{ width: 74 }} />
-            <col style={{ width: 72 }} />
-            <col style={{ width: 84 }} />
+            <col style={{ width: 62 }} />
+            <col style={{ width: 60 }} />
+            <col style={{ width: 76 }} />
           </colgroup>
           <thead className="sticky top-0 bg-gray-100 dark:bg-slate-700 z-5">
             <tr>
@@ -2248,7 +2329,7 @@ const contRect = container.getBoundingClientRect();
               <th className={`border purchase-th-editable ${!hasWholesale ? 'hidden' : ''}`} title="Wholesale pack price on top (Enter stop 9); wholesale unit auto under it — Tab or Alt+U edits the unit">Wholesale P/U<span className="purchase-stop">⏎ 9 pack</span><span className="purchase-stop">unit · Alt+U</span></th>
               {visibleTaxDefs.map((def) => (
                 <th key={def.key} className="border purchase-th-tax" title={`Tax % — this product: ${def.label} % from its profile, editable with F6 / Alt+${PURCHASE_TAX_DEFS.indexOf(def) + 1}`}>
-                  {def.header}<span className="purchase-stop purchase-stop-tax">F6</span>
+                  {def.header}<span className="purchase-stop purchase-stop-tax">F6</span><span className="purchase-stop purchase-stop-tax">{curSym || "Amt"} ↓</span>
                 </th>
               ))}
               <th className="border purchase-th-readonly" title="Retail Margin % on top, Wholesale Margin % under it. Margin cost = Avg Cost + Advance tax per unit (Adv deducted once). Avg Cost itself = goods + non-claimable GST + Further + FED; claimable GST and WHT enter neither">Margin/W.S.<span className="purchase-stop">auto</span></th>
@@ -2549,10 +2630,11 @@ const contRect = container.getBoundingClientRect();
                     placeholder="0.00"
                     data-field="pack_purchase_price"
                     aria-label="Purchase P/U pack, row {i + 1}"
-                    value={item.pack_purchase_price === 0 ? "" : item.pack_purchase_price}
-                    onChange={(e) => handleItemChange(i, "pack_purchase_price", e.target.value)}
+                    value={priceValue(i, "pack_purchase_price", item.pack_purchase_price, true)}
+                    onChange={(e) => priceChange(i, "pack_purchase_price", e.target.value)}
                     onKeyDown={(e) => handleKeyDown(e, "pack_purchase_price", i)}
-                    onFocus={(e) => e.target.select()}
+                    onFocus={(e) => priceFocus(e, i, "pack_purchase_price", item.pack_purchase_price, true)}
+                    onBlur={() => priceBlur(i, "pack_purchase_price")}
                     className="purchase-pack-input text-right"
                     {...antiFill}
                   />
@@ -2566,10 +2648,11 @@ const contRect = container.getBoundingClientRect();
                       data-field="unit_purchase_price"
                       aria-label="Purchase P/U unit, row {i + 1}"
                       title="Unit value — auto from pack; edit here (Tab / Alt+U) and the pack value back-calculates"
-                      value={item.unit_purchase_price ?? ""}
-                      onChange={(e) => handleItemChange(i, "unit_purchase_price", e.target.value)}
+                      value={priceValue(i, "unit_purchase_price", item.unit_purchase_price, false)}
+                      onChange={(e) => priceChange(i, "unit_purchase_price", e.target.value)}
                       onKeyDown={(e) => handleKeyDown(e, "unit_purchase_price", i)}
-                      onFocus={(e) => e.target.select()}
+                      onFocus={(e) => priceFocus(e, i, "unit_purchase_price", item.unit_purchase_price, false)}
+                    onBlur={() => priceBlur(i, "unit_purchase_price")}
                       className="purchase-unit-input text-right"
                       {...antiFill}
                     />
@@ -2643,10 +2726,11 @@ const contRect = container.getBoundingClientRect();
                     placeholder="0.00"
                     data-field="pack_sale_price"
                     aria-label="Sale P/U pack, row {i + 1}"
-                    value={item.pack_sale_price === 0 ? "" : item.pack_sale_price}
-                    onChange={(e) => handleItemChange(i, "pack_sale_price", e.target.value)}
+                    value={priceValue(i, "pack_sale_price", item.pack_sale_price, true)}
+                    onChange={(e) => priceChange(i, "pack_sale_price", e.target.value)}
                     onKeyDown={(e) => handleKeyDown(e, "pack_sale_price", i)}
-                    onFocus={(e) => e.target.select()}
+                    onFocus={(e) => priceFocus(e, i, "pack_sale_price", item.pack_sale_price, true)}
+                    onBlur={() => priceBlur(i, "pack_sale_price")}
                     className="purchase-pack-input text-right"
                     {...antiFill}
                   />
@@ -2660,10 +2744,11 @@ const contRect = container.getBoundingClientRect();
                       data-field="unit_sale_price"
                       aria-label="Sale P/U unit, row {i + 1}"
                       title="Unit value — auto from pack; edit here (Tab / Alt+U) and the pack value back-calculates"
-                      value={item.unit_sale_price ?? ""}
-                      onChange={(e) => handleItemChange(i, "unit_sale_price", e.target.value)}
+                      value={priceValue(i, "unit_sale_price", item.unit_sale_price, false)}
+                      onChange={(e) => priceChange(i, "unit_sale_price", e.target.value)}
                       onKeyDown={(e) => handleKeyDown(e, "unit_sale_price", i)}
-                      onFocus={(e) => e.target.select()}
+                      onFocus={(e) => priceFocus(e, i, "unit_sale_price", item.unit_sale_price, false)}
+                    onBlur={() => priceBlur(i, "unit_sale_price")}
                       className="purchase-unit-input text-right"
                       {...antiFill}
                     />
@@ -2680,10 +2765,11 @@ const contRect = container.getBoundingClientRect();
                     placeholder="0.00"
                     data-field="whole_sale_pack_price"
                     aria-label="Wholesale P/U pack, row {i + 1}"
-                    value={item.whole_sale_pack_price === 0 ? "" : item.whole_sale_pack_price}
-                    onChange={(e) => handleItemChange(i, "whole_sale_pack_price", e.target.value)}
+                    value={priceValue(i, "whole_sale_pack_price", item.whole_sale_pack_price, true)}
+                    onChange={(e) => priceChange(i, "whole_sale_pack_price", e.target.value)}
                     onKeyDown={(e) => handleKeyDown(e, "whole_sale_pack_price", i)}
-                    onFocus={(e) => e.target.select()}
+                    onFocus={(e) => priceFocus(e, i, "whole_sale_pack_price", item.whole_sale_pack_price, true)}
+                    onBlur={() => priceBlur(i, "whole_sale_pack_price")}
                     className="purchase-pack-input text-right"
                     {...antiFill}
                   />
@@ -2697,20 +2783,24 @@ const contRect = container.getBoundingClientRect();
                       data-field="whole_sale_unit_price"
                       aria-label="Wholesale P/U unit, row {i + 1}"
                       title="Unit value — auto from pack; edit here (Tab / Alt+U) and the pack value back-calculates"
-                      value={item.whole_sale_unit_price ?? ""}
-                      onChange={(e) => handleItemChange(i, "whole_sale_unit_price", e.target.value)}
+                      value={priceValue(i, "whole_sale_unit_price", item.whole_sale_unit_price, false)}
+                      onChange={(e) => priceChange(i, "whole_sale_unit_price", e.target.value)}
                       onKeyDown={(e) => handleKeyDown(e, "whole_sale_unit_price", i)}
-                      onFocus={(e) => e.target.select()}
+                      onFocus={(e) => priceFocus(e, i, "whole_sale_unit_price", item.whole_sale_unit_price, false)}
+                    onBlur={() => priceBlur(i, "whole_sale_unit_price")}
                       className="purchase-unit-input text-right"
                       {...antiFill}
                     />
                   </div>
                 </td>
 
-                {/* Tax zone (Design B): per-product rates, Enter skips them,
-                    F6 / Alt+1–5 edit. Amounts show in the tooltip + footer. */}
+                {/* Tax zone (Design B): % on top, Rs amount under it —
+                    interchangeable like pack/unit. Edit % and the Rs
+                    calculates; edit Rs and the % calculates. Enter
+                    walks % -> next % skipping amounts (F6 / Alt+1-5
+                    enter the zone); Tab walks % -> Rs -> next %. */}
                 {visibleTaxDefs.map((def) => (
-                  <td key={def.key} data-label={`${def.label} %`} className="border purchase-tax-cell">
+                  <td key={def.key} data-label={`${def.label} % / ${curSym || "amount"}`} className="border purchase-tax-cell">
                     <div className="flex items-center gap-0.5">
                       <input
                         ref={(el) => (taxRefs.current[def.rateField][i] = el)}
@@ -2719,11 +2809,12 @@ const contRect = container.getBoundingClientRect();
                         placeholder="0"
                         data-field={def.rateField}
                         aria-label={`${def.label} percent for row ${i + 1}`}
-                        title={`${def.label} ${formatRate(item[def.rateField])}% = Rs. ${to2(item[def.amountField] || 0).toFixed(2)}${def.key === "gst" ? (isClaimable(item.gst_claimable) ? " (claimable — receivable, not in Avg Cost/margin)" : " (not claimable — in Avg Cost, reduces margin)") : def.key === "adv" ? " (advance withholding tax — same rate as Adv % all below; added to payable once, deducted from margin once, not in Avg Cost)" : def.key === "wht" ? " (withheld from supplier — deducted from payable once, not in Avg Cost/margin)" : " (in Avg Cost, reduces margin)"}`}
-                        value={item[def.rateField] ?? 0}
-                        onChange={(e) => handleItemChange(i, def.rateField, e.target.value)}
+                        title={`${def.label} ${formatTaxRateDisplay(item[def.rateField])}% = ${curBefore && curSym ? `${curSym} ` : ""}${formatPriceDisplay(item[def.amountField] || 0)}${!curBefore && curSym ? ` ${curSym}` : ""}${def.key === "gst" ? (isClaimable(item.gst_claimable) ? " (claimable — receivable, not in Avg Cost/margin)" : " (not claimable — in Avg Cost, reduces margin)") : def.key === "adv" ? " (advance withholding tax — same rate as Adv % all below; added to payable once, deducted from margin once, not in Avg Cost)" : def.key === "wht" ? " (withheld from supplier — deducted from payable once, not in Avg Cost/margin)" : " (in Avg Cost, reduces margin)"} — edit % or the ${curSym || "currency"} amount below, the other calculates`}
+                        value={taxRateValue(i, def.rateField, item[def.rateField] ?? 0)}
+                        onChange={(e) => priceChange(i, def.rateField, e.target.value)}
                         onKeyDown={(e) => handleKeyDown(e, def.rateField, i)}
-                        onFocus={(e) => e.target.select()}
+                        onFocus={(e) => taxFocus(e, i, def.rateField, formatTaxRateDisplay(item[def.rateField] ?? 0))}
+                        onBlur={() => priceBlur(i, def.rateField)}
                         className={`purchase-tax-input ${taxCustom ? "is-custom" : ""}`}
                         {...antiFill}
                       />
@@ -2744,6 +2835,26 @@ const contRect = container.getBoundingClientRect();
                           {isClaimable(item.gst_claimable) ? "✓" : "—"}
                         </button>
                       )}
+                    </div>
+                    <div className="purchase-tax-amount-line">
+                      {curBefore && curSym && <span aria-hidden="true">{curSym}</span>}
+                      <input
+                        ref={(el) => (taxAmountRefs.current[def.amountField][i] = el)}
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="0.00"
+                        data-field={def.amountField}
+                        aria-label={`${def.label} amount${curSym ? ` in ${curSym}` : ""} for row ${i + 1}`}
+                        title={`${def.label} ${curSym || "currency"} amount — type the supplier-bill amount and the % above calculates`}
+                        value={taxAmountValue(i, def.amountField, item[def.amountField] ?? 0)}
+                        onChange={(e) => priceChange(i, def.amountField, e.target.value)}
+                        onKeyDown={(e) => handleKeyDown(e, def.amountField, i)}
+                        onFocus={(e) => taxFocus(e, i, def.amountField, formatPriceDisplay(item[def.amountField] ?? 0))}
+                        onBlur={() => priceBlur(i, def.amountField)}
+                        className={`purchase-tax-amount-input ${item._tax_amount_edited?.[def.key] ? "is-amount-edited" : ""}`}
+                        {...antiFill}
+                      />
+                      {!curBefore && curSym && <span aria-hidden="true">{curSym}</span>}
                     </div>
                   </td>
                 ))}
@@ -2971,7 +3082,7 @@ const contRect = container.getBoundingClientRect();
                   borderColor: `${themeColors.primary}40`,
                 }}
               >
-                TOTAL {to2(form.total_amount || 0).toFixed(2)}
+                TOTAL {curBefore && curSym ? `${curSym} ` : ""}{to2(form.total_amount || 0).toFixed(2)}{!curBefore && curSym ? ` ${curSym}` : ""}
               </span>
             </div>
           </div>
