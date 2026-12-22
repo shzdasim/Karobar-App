@@ -362,7 +362,9 @@ export function recalcFooter(form, changedField = null) {
 
   // Advance tax u/s 236H: part of what we pay the supplier, tracked as a
   // receivable — never Avg Cost, deducted once in margin. Row sum wins.
-  const advanceTaxAmt = hasRowAdv
+  // Explicit Adv % all (including 0) makes the row sum authoritative:
+  // never fall back to a stale invoice-level amount (15.39 @0% bug).
+  const advanceTaxAmt = hasRowAdv || form.advance_tax_rows_authoritative
     ? taxTotals.adv
     : Math.max(0, n(form.advance_tax_amount));
 

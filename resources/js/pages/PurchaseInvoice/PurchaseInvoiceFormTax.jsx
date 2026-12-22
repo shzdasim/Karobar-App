@@ -1407,7 +1407,8 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
     // now share the rate) or mark this row the exception.
     if (field === "adv_tax_rate") {
       const synced = syncAdvAfterRowEdit(newForm.items, index, advAllAppliedRef.current);
-      newForm = { ...newForm, items: synced.items };
+      newForm = recalcFooter({ ...newForm, items: synced.items,
+        advance_tax_rows_authoritative: true }, "items");
       if (synced.baselineRate !== advAllAppliedRef.current) {
         setAdvBaseline(synced.baselineRate, "manual");
       }
@@ -1432,7 +1433,9 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
     showTaxColumn("adv");
     setForm((prev) => {
       let next = recalcFooter(
-        { ...prev, items: applyAdvRateToRows(prev.items, rate, { preserveExceptions }) },
+        { ...prev, advance_tax_rows_authoritative: true,
+          advance_tax_amount: 0,
+          items: applyAdvRateToRows(prev.items, rate, { preserveExceptions }) },
         "items",
       );
       if (!paidTouched && next.invoice_type !== "credit") {
@@ -2292,6 +2295,7 @@ if (container instanceof HTMLElement) {
         // also write them back to the product tax profiles.
         remember_tax_profile: rememberChoiceRef.current === true,
         advance_tax_rate: advAllAppliedRef.current,
+        ...(advAllAppliedRef.current === 0 ? { advance_tax_amount: 0 } : {}),
         items: effectiveRows.map(({ item: { _rowKey, _tax_profile, _adv_exception, _tax_amount_edited, ...restItem } }) => {
           // Amount-edited tax: send Rs amount only (no rate key) so
           // the server keeps the entered amount exact and derives
@@ -2309,6 +2313,7 @@ if (container instanceof HTMLElement) {
       };
       // A loaded invoice's keys are never this save's idempotency key:
       // the interceptor mints a managed header key per save action.
+      delete payloadToSend.advance_tax_rows_authoritative;
       delete payloadToSend.idempotency_key;
       delete payloadToSend.idempotency_payload_hash;
       if (invoiceId) {

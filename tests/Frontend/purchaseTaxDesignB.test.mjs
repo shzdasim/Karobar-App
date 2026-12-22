@@ -368,6 +368,23 @@ test('bottom Adv % all applies to every row once, exceptions editable', async ()
 
   // Clearing with 0 removes Adv from all rows.
   assert.equal(commonAdvRate(applyAdvRateToRows(applied, 0)), 0);
+  // Exact shop bug: Adv % all 0 + Apply left Adv 236H 15.39 @0%
+  // (stale invoice-level amount resurrecting after rows hit 0).
+  const stale = applied.map((r) => ({ ...r, adv_tax_amount: 7.695,
+    _tax_amount_edited: { adv: true } }));
+  const clearedRows = applyAdvRateToRows(stale, 0);
+  assert.deepEqual(clearedRows.filter((r) => r.product_id)
+    .map((r) => [r.adv_tax_rate, r.adv_tax_amount, r._tax_amount_edited.adv]),
+    [[0, 0, undefined], [0, 0, undefined]]);
+  const clearedFooter = recalcFooter({
+    items: clearedRows.filter((r) => r.product_id).map((r) => recalcItem(r)),
+    discount_percentage: 0, advance_tax_amount: 15.39,
+    advance_tax_rows_authoritative: true,
+  });
+  assert.equal(clearedFooter.advance_tax_amount, 0);
+  assert.equal(clearedFooter.adv_tax_total, 0);
+  assert.equal(clearedFooter.total_amount, 21800); // goods 20000 + GST 1800, no Adv
+  assert.equal(clearedFooter.items[0].margin, 16.67);
 
   // Form wiring: bottom field, Enter/Apply, new rows inherit, no
   // re-apply over exceptions on blur.
