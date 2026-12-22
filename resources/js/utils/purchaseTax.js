@@ -115,3 +115,35 @@ export function taxedChipLabel(source) {
   if (fed > 0) parts.push(`FED ${formatRate(fed)}%`);
   return parts.join(" · ");
 }
+
+/**
+ * Bottom "Adv % all": one invoice-level advance-tax rate applied to
+ * every product row at once (e.g. 236H 0.5% on the whole supplier
+ * bill). Only adv_tax_rate changes — each row amount is recomputed by
+ * recalcFooter and the footer Adv Tax 236H box stays the row sum,
+ * added once, never a second charge. Blank rows are untouched.
+ * Exception rows stay editable afterwards via the tax zone (F6).
+ */
+export function applyAdvRateToRows(items, rate) {
+  const r = Math.max(0, num(rate));
+  return (items || []).map((item) => {
+    if (!item?.product_id) return item;
+    // Invoice rate becomes the row baseline: applying it is not a
+    // per-product Custom edit (no remember-profile prompt for every
+    // row); an exception edited afterwards differs and shows Custom.
+    const next = { ...item, adv_tax_rate: r };
+    if (item._tax_profile) {
+      next._tax_profile = { ...item._tax_profile, adv_tax_rate: r };
+    }
+    return next;
+  });
+}
+
+/** The single Adv% shared by every product row, or null when rows
+ *  differ (exceptions present) or there are no product rows. */
+export function commonAdvRate(items) {
+  const rows = (items || []).filter((item) => item?.product_id);
+  if (!rows.length) return null;
+  const first = num(rows[0].adv_tax_rate);
+  return rows.every((item) => sameRate(item.adv_tax_rate, first)) ? first : null;
+}

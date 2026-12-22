@@ -360,7 +360,7 @@ export default function RoamingCubeCompanion({ onOpen, screenTitle }) {
   return createPortal(
     <div
       data-roaming-cube="true"
-      className="hidden md:block fixed inset-x-0 bottom-0 h-32 z-40 pointer-events-none overflow-hidden select-none"
+      className="guidebot-companion hidden md:block fixed inset-x-0 bottom-0 h-32 z-40 pointer-events-none overflow-hidden select-none"
     >
       <div
         className="absolute bottom-0 left-0 pointer-events-none"

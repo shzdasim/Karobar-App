@@ -9,7 +9,9 @@ const n = (v) => (v === "" || v === null || v === undefined ? 0 : Number(v) || 0
 /**
  * Round safely to 2 decimals.
  */
-const r2 = (v) => (Number.isFinite(v) ? Number(v.toFixed(2)) : 0);
+// Match server r2 (Math.round) exactly: toFixed rounds 27.075 -> 27.07
+// while the server stores 27.08, a 1-paisa footer/total split.
+const r2 = (v) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : 0);
 
 /**
  * Recalculate a single invoice row.

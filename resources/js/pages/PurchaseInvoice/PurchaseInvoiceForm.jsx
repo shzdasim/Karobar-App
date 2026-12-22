@@ -28,6 +28,7 @@ import { normalizeAtlStatus, previewPurchaseAdvanceTax } from "@/utils/advanceTa
 import {
   PURCHASE_TAX_DEFS, blankItemTax, taxProfileFromProduct, productHasTaxProfile,
   taxProfileDiff, isCustomTaxRow, isClaimable, formatRate,
+  applyAdvRateToRows, commonAdvRate,
 } from "@/utils/purchaseTax.js";
 
 // Design B keyboard (Malik): Enter = 9 pack-only stops, skipping every
@@ -310,6 +311,14 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
   const [supplierSearchOpen, setSupplierSearchOpen] = useState(false);
   const [selectedSupplier, setSelectedSupplier] = useState(null);
   const [advanceTaxTouched, setAdvanceTaxTouched] = useState(false);
+  // Bottom "Adv % all": type the invoice rate once (e.g. 0.5) and it
+  // applies to every product row; exception rows stay editable via F6.
+  // advAllAppliedRef = last rate actually applied, so tabbing through
+  // the footer never re-applies over exceptions, and rows added later
+  // inherit the invoice rate instead of the product profile Adv%.
+  const [advAllRate, setAdvAllRate] = useState("");
+  const advAllAppliedRef = useRef(null);
+  const advAllInitRef = useRef(false);
   const [supplierCreditSummary, setSupplierCreditSummary] = useState(null);
 
   useEffect(() => {
@@ -442,6 +451,7 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
   const invoiceNumberRef = useRef(null);
   const invoiceAmountRef = useRef(null);
   const advanceTaxRef = useRef(null);
+  const advAllRef = useRef(null);
   const discountPercentageRef = useRef(null);
   const saveButtonRef = useRef(null);
 
@@ -793,6 +803,28 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
 
     setForm(newForm);
   }
+
+  // Bottom Adv % all -> every product row's Adv% in one go. The footer
+  // Adv Tax 236H amount stays the row sum (recalcFooter), added once.
+  const applyAdvAll = (rawRate) => {
+    if (rawRate === "" || rawRate === null || rawRate === undefined) return false;
+    const rate = Math.max(0, Number(rawRate) || 0);
+    advAllAppliedRef.current = rate;
+    setAdvAllRate(String(rate));
+    setAdvanceTaxTouched(true);
+    showTaxColumn("adv");
+    setForm((prev) => {
+      let next = recalcFooter(
+        { ...prev, items: applyAdvRateToRows(prev.items, rate) },
+        "items",
+      );
+      if (!paidTouched && next.invoice_type !== "credit") {
+        next.total_paid = next.total_amount ?? "";
+      }
+      return next;
+    });
+    return true;
+  };
 
   // GST claimable tick beside the GST% input: claimable GST is not cost.
   const toggleGstClaimable = (index) => {
@@ -1660,6 +1692,20 @@ const contRect = container.getBoundingClientRect();
   const hasRowAdvTax = (form.items || []).some(
     (it) => Number(it?.adv_tax_rate || 0) > 0 || Number(it?.adv_tax_amount || 0) > 0,
   );
+  // Loaded invoice whose rows share one Adv%: show it in Adv % all
+  // (once), so exceptions/new rows behave and blur never re-applies.
+  useEffect(() => {
+    if (advAllInitRef.current) return;
+    const common = commonAdvRate(form.items);
+    if (common === null) return;
+    advAllInitRef.current = true;
+    if (common > 0) {
+      advAllAppliedRef.current = common;
+      setAdvAllRate(String(common));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form.items]);
+
   const advancePreview = previewPurchaseAdvanceTax({
     settings: advanceTaxSettings,
     supplier: selectedSupplier,
@@ -2141,22 +2187,22 @@ const contRect = container.getBoundingClientRect();
       <div ref={itemsScrollRef} className="purchase-entry-items purchase-design-b flex-1 min-h-0 overflow-auto pt-1 px-2 pb-4" autoComplete="off">
         <table className="invoice-repeater-table w-full lg:table-fixed border-collapse text-[11px]">
           <colgroup>
-            <col style={{ width: 32 }} />
-            <col style={{ width: 238 }} />
-            <col style={{ width: 56 }} />
-            <col style={{ width: 86 }} />
-            <col style={{ width: 64 }} />
-            <col style={{ width: 80 }} />
+            <col style={{ width: 30 }} />
+            <col style={{ width: 212 }} />
+            <col style={{ width: 52 }} />
+            <col style={{ width: 78 }} />
+            <col style={{ width: 74 }} />
+            <col style={{ width: 78 }} />
             <col style={{ width: 38 }} />
-            <col style={{ width: 62 }} />
-            <col style={{ width: 76 }} />
-            <col style={{ width: hasWholesale ? 86 : 0 }} className={!hasWholesale ? 'hidden' : ''} />
+            <col style={{ width: 66 }} />
+            <col style={{ width: 74 }} />
+            <col style={{ width: hasWholesale ? 80 : 0 }} className={!hasWholesale ? 'hidden' : ''} />
             {visibleTaxDefs.map((def) => (
               <col key={def.key} style={{ width: def.width }} />
             ))}
-            <col style={{ width: 64 }} />
-            <col style={{ width: 58 }} />
-            <col style={{ width: 76 }} />
+            <col style={{ width: 74 }} />
+            <col style={{ width: 72 }} />
+            <col style={{ width: 84 }} />
           </colgroup>
           <thead className="sticky top-0 bg-gray-100 dark:bg-slate-700 z-5">
             <tr>
@@ -2309,6 +2355,11 @@ const contRect = container.getBoundingClientRect();
                         // (0 when it has none); the row stays editable and
                         // turns Custom when it differs from the profile.
                         const taxProfile = taxProfileFromProduct(selectedProduct);
+                        // Invoice Adv % all already applied: new rows take
+                        // that rate, not the product profile Adv%.
+                        if (advAllAppliedRef.current !== null) {
+                          taxProfile.adv_tax_rate = advAllAppliedRef.current;
+                        }
                         const prepared = {
                           ...newItems[i],
                           ...taxProfile,
@@ -2733,8 +2784,8 @@ const contRect = container.getBoundingClientRect();
       <div className="purchase-entry-footer mt-auto lg:sticky lg:bottom-0 z-10 border-t shadow-[0_-2px_10px_-4px_rgba(0,0,0,0.12)]" autoComplete="off">
         <div className="px-3 py-1.5 space-y-1">
           {/* ---- Row 1: Disc + Adv/CPR (left) · split totals (right) ---- */}
-          <div className="flex flex-wrap lg:flex-nowrap items-center justify-between gap-x-3 gap-y-1">
-            <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex flex-wrap lg:flex-nowrap items-center justify-between gap-x-2 gap-y-1">
+            <div className="flex items-center gap-1.5 flex-wrap">
               <div className="flex items-center gap-1">
                 <label className="text-[10px] font-semibold uppercase tracking-wide text-[var(--color-text-secondary)] whitespace-nowrap">Disc %</label>
                 <input
@@ -2748,7 +2799,7 @@ const contRect = container.getBoundingClientRect();
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
-                      (advanceTaxRef.current || saveButtonRef.current)?.focus();
+                      (advAllRef.current || advanceTaxRef.current || saveButtonRef.current)?.focus();
                     }
                   }}
                   className="border border-[var(--color-border-default)] rounded-[6px] w-12 px-1.5 h-7 text-xs text-right tabular-nums bg-[var(--input-bg)] text-[var(--color-text-primary)] focus:outline-hidden focus:border-[var(--color-border-focus)]"
@@ -2765,16 +2816,61 @@ const contRect = container.getBoundingClientRect();
                   name="discount_amount"
                   value={form.discount_amount ?? ""}
                   onChange={handleChange}
-                  className="border border-[var(--color-border-default)] rounded-[6px] w-[72px] px-1.5 h-7 text-xs text-right tabular-nums bg-[var(--input-bg)] text-[var(--color-text-primary)] focus:outline-hidden focus:border-[var(--color-border-focus)]"
+                  className="border border-[var(--color-border-default)] rounded-[6px] w-[60px] px-1.5 h-7 text-xs text-right tabular-nums bg-[var(--input-bg)] text-[var(--color-text-primary)] focus:outline-hidden focus:border-[var(--color-border-focus)]"
                   {...antiFill}
                 onFocus={(e) => e.target.select()}
                 />
               </div>
-              {(advanceTaxSettings?.enabled || Number(form.advance_tax_amount || 0) > 0 || hasRowAdvTax) && (
+              {(advanceTaxSettings?.enabled || Number(form.advance_tax_amount || 0) > 0 || hasRowAdvTax || taxColumns.adv) && (
                 <>
                   <div className="flex items-center gap-1">
                     <label className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
-                      Adv Tax 236H{advancePreview && !advanceTaxTouched && !hasRowAdvTax ? ` @${advancePreview.rate}%` : ""}
+                      Adv % all
+                    </label>
+                    <input
+                      ref={advAllRef}
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="0.5"
+                      name="adv_all_rate"
+                      aria-label="Advance tax percent for all rows"
+                      title="Type the invoice Adv% once (e.g. 0.5) and press Enter — it applies to every row. Change exception rows in the tax zone (F6). The Adv Tax 236H box is the total, charged once."
+                      value={advAllRate}
+                      onChange={(e) => setAdvAllRate(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          if (applyAdvAll(advAllRate)) {
+                            (saveButtonRef.current)?.focus();
+                          }
+                        }
+                      }}
+                      onBlur={() => {
+                        // Apply a changed rate when leaving the field,
+                        // but never re-apply the same rate over
+                        // exception rows edited since.
+                        if (advAllRate !== ""
+                          && Number(advAllRate) !== advAllAppliedRef.current) {
+                          applyAdvAll(advAllRate);
+                        }
+                      }}
+                      className="border border-emerald-600/50 rounded-[6px] w-11 px-1.5 h-7 text-xs text-right tabular-nums bg-[var(--input-bg)] text-[var(--color-text-primary)] focus:outline-hidden focus:border-[var(--color-border-focus)]"
+                      {...antiFill}
+                    onFocus={(e) => e.target.select()}
+                    />
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      title="Apply this Adv% to every row"
+                      onClick={() => applyAdvAll(advAllRate)}
+                      className="h-7 px-1.5 rounded-[6px] border border-emerald-600/50 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 whitespace-nowrap"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <label className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+                      Adv 236H{advancePreview && !advanceTaxTouched && !hasRowAdvTax ? ` @${advancePreview.rate}%` : ""}
                     </label>
                     <input
                       ref={advanceTaxRef}
@@ -2783,12 +2879,12 @@ const contRect = container.getBoundingClientRect();
                       placeholder="0.00"
                       name="advance_tax_amount"
                       aria-label="Advance tax 236H amount"
-                      title={hasRowAdvTax ? "Sum of the Adv% rows — edit Adv% in the tax zone (F6)" : undefined}
+                      title={hasRowAdvTax ? "Total of the Adv% rows — charged once. Set Adv % all for the whole invoice, or edit exception rows in the tax zone (F6)" : undefined}
                       readOnly={hasRowAdvTax}
                       tabIndex={hasRowAdvTax ? -1 : undefined}
                       value={form.advance_tax_amount ?? ""}
                       onChange={handleChange}
-                      className="border border-emerald-600/50 rounded-[6px] w-[72px] px-1.5 h-7 text-xs text-right tabular-nums bg-[var(--input-bg)] text-[var(--color-text-primary)] focus:outline-hidden"
+                      className="border border-emerald-600/50 rounded-[6px] w-[64px] px-1.5 h-7 text-xs text-right tabular-nums bg-[var(--input-bg)] text-[var(--color-text-primary)] focus:outline-hidden"
                       {...antiFill}
                     onFocus={(e) => e.target.select()}
                     />
@@ -2802,7 +2898,7 @@ const contRect = container.getBoundingClientRect();
                       aria-label="Advance tax CPR number"
                       value={form.advance_tax_cpr_no ?? ""}
                       onChange={handleChange}
-                      className="border border-[var(--color-border-default)] rounded-[6px] w-[84px] px-1.5 h-7 text-xs bg-[var(--input-bg)] text-[var(--color-text-primary)] focus:outline-hidden"
+                      className="border border-[var(--color-border-default)] rounded-[6px] w-[54px] px-1.5 h-7 text-xs bg-[var(--input-bg)] text-[var(--color-text-primary)] focus:outline-hidden"
                       {...antiFill}
                     />
                   </div>
@@ -2817,13 +2913,13 @@ const contRect = container.getBoundingClientRect();
 
             {/* Split totals: Goods + GST + Further + Adv + FED − WHT = TOTAL
                 (bill Disc above is already taken off Goods in TOTAL). */}
-            <div className="flex items-center gap-x-3 gap-y-1 flex-wrap ml-auto text-[11px] tabular-nums whitespace-nowrap" aria-label="Invoice totals">
+            <div className="flex items-center gap-x-1.5 gap-y-1 flex-wrap ml-auto text-[10.5px] tabular-nums whitespace-nowrap" aria-label="Invoice totals">
               <span>Goods <b className="font-mono">{to2(form.goods_total ?? form.rows_total ?? 0).toFixed(2)}</b></span>
               {Number(form.discount_amount || 0) > 0 && (
                 <span className="text-[var(--color-danger-fg)]">− Disc <b className="font-mono">{to2(form.discount_amount || 0).toFixed(2)}</b></span>
               )}
               <span>+ GST <b className="font-mono">{to2(form.gst_total || 0).toFixed(2)}</b></span>
-              <span>+ Further <b className="font-mono">{to2(form.further_total || 0).toFixed(2)}</b></span>
+              <span>+ Fur <b className="font-mono">{to2(form.further_total || 0).toFixed(2)}</b></span>
               <span>+ Adv <b className="font-mono">{to2(form.advance_tax_amount || 0).toFixed(2)}</b></span>
               <span>+ FED <b className="font-mono">{to2(form.fed_total || 0).toFixed(2)}</b></span>
               <span>− WHT <b className="font-mono">{to2(form.wht_total || 0).toFixed(2)}</b></span>
