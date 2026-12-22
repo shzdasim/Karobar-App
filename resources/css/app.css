@@ -2003,6 +2003,13 @@ input[type="checkbox"], input[type="radio"] {
 .dark .purchase-entry input.purchase-tax-toggle::before { background: #fff; }
 
 .purchase-entry .purchase-entry-items.purchase-design-b { padding-inline: 6px; }
+/* 60-row invoices: skip layout/paint of off-screen rows. Intrinsic
+   size matches the real row height so the scrollbar stays honest;
+   sticky thead and drag (elementFromPoint) are unaffected. */
+.purchase-entry .purchase-entry-items.purchase-design-b tbody tr.invoice-repeater-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
+}
 .purchase-entry .purchase-entry-items.purchase-design-b thead th {
   white-space: normal; overflow-wrap: break-word; line-height: 1.15;
   padding: 4px 2px; font-size: 10px; font-weight: 800; text-transform: uppercase;
@@ -7020,3 +7027,37 @@ html[data-theme] body .karobar-tab.po-delivery-filter-active > span {
 .purchase-entry .purchase-entry-items.purchase-design-b .purchase-result-cell .purchase-unit-input { font-size: 10.5px !important; }
 .purchase-entry .purchase-entry-items.purchase-design-b .purchase-unit-input { letter-spacing: -0.2px; }
 .purchase-entry .purchase-entry-items.purchase-design-b .purchase-subtotal-input { font-size: 13px !important; padding-right: 4px; }
+
+/* Malik 2026-12-22: purchase form + Show text bolder/bigger/readable.
+   Overrides Design B sizes above; widths unchanged so 1280 still fits. */
+.purchase-entry .purchase-entry-items.purchase-design-b thead th { font-size: 11px !important; font-weight: 900 !important; }
+.purchase-entry .purchase-entry-items.purchase-design-b thead th .purchase-stop { font-size: 10px; font-weight: 800 !important; }
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-pack-input { font-size: 15px !important; font-weight: 900 !important; letter-spacing: -0.3px; }
+.purchase-entry .purchase-entry-items.purchase-design-b .product-search-trigger input { font-size: 14px !important; font-weight: 900 !important; letter-spacing: -0.2px; }
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-product-meta { font-size: 10.5px; font-weight: 800 !important; }
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-unit-line { font-size: 9.5px; font-weight: 800 !important; }
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-unit-input { font-size: 12px !important; font-weight: 800 !important; letter-spacing: -0.6px; padding-right: 1px; }
+.purchase-entry .purchase-entry-items.purchase-design-b .batch-search-trigger input { font-size: 12px !important; font-weight: 800 !important; }
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-expiry-input { font-size: 12px !important; letter-spacing: -0.4px; font-weight: 800 !important; }
+.purchase-entry .purchase-entry-items.purchase-design-b td.purchase-tax-cell input.purchase-tax-input { font-size: 13.5px !important; font-weight: 900 !important; }
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-tax-amount-line { font-size: 8.5px; letter-spacing: -0.5px; font-weight: 800 !important; }
+.purchase-entry .purchase-entry-items.purchase-design-b td.purchase-tax-cell input.purchase-tax-amount-input { font-size: 9.5px !important; letter-spacing: -0.6px; font-weight: 800 !important; }
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-margin-input { font-size: 15px !important; font-weight: 900 !important; letter-spacing: -0.3px; }
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-result-input { font-size: 14px !important; font-weight: 800 !important; letter-spacing: -0.3px; }
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-subtotal-input { font-size: 14.5px !important; font-weight: 900 !important; letter-spacing: -0.7px; padding-right: 2px; }
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-result-cell .purchase-unit-input { font-size: 11px !important; letter-spacing: -0.7px; }
+.purchase-entry .purchase-entry-items.purchase-design-b .purchase-row-number { font-size: 12px; font-weight: 800 !important; }
+.purchase-entry .purchase-entry-items.purchase-design-b tr.purchase-invoice-brand-heading th { font-size: 12.5px; font-weight: 900 !important; }
+/* Form header/details/footer + Show chrome: labels and values bold. */
+.purchase-entry:not(.purchase-show) .purchase-entry-title { font-size: 17px !important; font-weight: 900 !important; }
+.purchase-entry:not(.purchase-show) .purchase-entry-details label { font-size: 10.5px !important; font-weight: 800 !important; }
+.purchase-entry:not(.purchase-show) .purchase-entry-details :is(input, button, select) { font-size: 13px !important; font-weight: 800 !important; }
+.purchase-entry:not(.purchase-show) .purchase-entry-footer { font-size: 12px; }
+.purchase-entry:not(.purchase-show) .purchase-entry-footer :is(label, span, div) { font-weight: 800 !important; }
+.purchase-entry:not(.purchase-show) .purchase-entry-footer input { font-size: 12.5px !important; font-weight: 900 !important; }
+.purchase-show .purchase-show-title { font-size: 18px !important; font-weight: 900 !important; }
+.purchase-show button { font-size: 12.5px !important; font-weight: 800 !important; }
+.purchase-show .purchase-show-details table { font-size: 13px !important; font-weight: 700 !important; }
+.purchase-show .purchase-show-details thead th { font-size: 10.5px !important; font-weight: 900 !important; }
+.purchase-show .purchase-show-details tbody td { font-weight: 800 !important; }
+.purchase-show .purchase-show-footer :is(span, div, b) { font-weight: 800 !important; }

@@ -4,7 +4,7 @@ import ModernDatePicker, { KeyboardDateInput } from "@/components/ModernDatePick
 import { useInvoiceErrors, InvoiceErrorSummary, InvoiceRowError } from "../../components/InvoiceErrors";
 import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 // /src/pages/purchases/PurchaseInvoiceForm.jsx
-import { Fragment, lazy, Suspense, useState, useEffect, useRef, useMemo } from "react";
+import { Fragment, lazy, Suspense, memo, useCallback, useState, useEffect, useRef, useMemo } from "react";
 import axios from "axios";
 import Select from "react-select";
 import toast from "react-hot-toast";
@@ -24,7 +24,8 @@ import { invoiceBaseline, invoiceFormDirty } from "@/utils/dirtyFormGuardCore.js
 import { mergeProducts, productIndex, createProductSearchCache } from "@/utils/productSearchCore.js";
 
 import InvoiceDraftIndicator from "@/components/InvoiceDraftIndicator.jsx";
-import PaymentAccountSelector from "../../components/PaymentAccountSelector.jsx";
+import PaymentAccountSelectorBase from "../../components/PaymentAccountSelector.jsx";
+const PaymentAccountSelector = memo(PaymentAccountSelectorBase);
 import { normalizeAtlStatus } from "@/utils/advanceTax.js";
 import {
   PURCHASE_TAX_DEFS, blankItemTax, taxProfileFromProduct, productHasTaxProfile,
@@ -34,14 +35,18 @@ import {
   formatTaxRateDisplay, taxRateFromAmount,
 } from "@/utils/purchaseTax.js";
 
-// Design B keyboard (Malik): Enter = 9 pack-only stops, skipping every
-// unit field and the tax zone. Tab = pack -> unit inside each block ->
-// next pack field -> its unit (the DOM order of the stacked cells).
+// Design B keyboard (Malik): Enter = pack fields -> tax % fields ->
+// Sale/Wholesale pack -> next row Product, skipping every unit field
+// and tax amount. Tax columns sit BEFORE Sale/Wholesale so the
+// workflow reads purchase -> taxes -> sale price (margin reacts live).
+// Tab = pack -> unit inside each block -> tax % -> tax amount -> next
+// tax -> sale pack -> sale unit (the DOM order of the stacked cells).
 // Alt+U = unit mode for the row, F6 / Alt+1..5 = tax zone.
-const MAIN_FIELDS = [
+const ENTER_BEFORE_TAX = [
   "product", "batch", "expiry", "pack_quantity", "pack_purchase_price",
-  "item_discount", "pack_bonus", "pack_sale_price", "whole_sale_pack_price",
+  "item_discount", "pack_bonus",
 ];
+const ENTER_AFTER_TAX = ["pack_sale_price", "whole_sale_pack_price"];
 const UNIT_FIELDS = [
   "unit_quantity", "unit_purchase_price", "unit_bonus",
   "unit_sale_price", "whole_sale_unit_price",
@@ -71,6 +76,14 @@ const formatResult = (v) => (v === "" || v === null || v === undefined
   ? ""
   : Number.isFinite(Number(v)) ? Number(v).toFixed(2) : v);
 const TAX_COLUMNS_KEY = "karobar_purchase_tax_columns";
+const EMPTY_LIST = [];
+// Common anti-autofill props to spread on inputs.
+const ANTI_FILL = {
+  autoComplete: "off",
+  autoCorrect: "off",
+  autoCapitalize: "off",
+  spellCheck: false,
+};
 
 const blankPurchaseItem = (rowKey) => ({
   _rowKey: rowKey,
@@ -185,6 +198,521 @@ function showAxiosError(err) {
   toast.error(data?.message || "Unable to save invoice");
 }
 
+
+// One invoice row, memoized: typing in one row of a 60-row invoice
+// must not re-render the other 59 (each holds ProductSearchInput,
+// BatchSearchInput and ~28 inputs). Handlers go through apiRef
+// (latest form, no stale closures); the custom compare below lists
+// every prop the row actually reads. Identity-preserving
+// recalcFooter keeps unchanged item objects stable, which is what
+// makes this memo hit.
+const sameList = (a, b) => a === b
+  || (Array.isArray(a) && Array.isArray(b) && a.length === b.length
+    && a.every((v, idx) => v === b[idx]));
+function purchaseRowPropsEqual(prev, next) {
+  return prev.item === next.item
+    && prev.i === next.i
+    && prev.rowKey === next.rowKey
+    && prev.brand_name === next.brand_name
+    && prev.product_name === next.product_name
+    && prev.rowProduct === next.rowProduct
+    && prev.taxCustom === next.taxCustom
+    && prev.groupPos === next.groupPos
+    && prev.groupCount === next.groupCount
+    && prev.showGroupDrag === next.showGroupDrag
+    && prev.headingClass === next.headingClass
+    && prev.headingDragging === next.headingDragging
+    && prev.rowId === next.rowId
+    && sameList(prev.rowErrors, next.rowErrors)
+    && prev.unitMode === next.unitMode
+    && prev.hasWholesale === next.hasWholesale
+    && sameList(prev.visibleTaxDefs, next.visibleTaxDefs)
+    && prev.curSym === next.curSym
+    && prev.curBefore === next.curBefore
+    && prev.draft === next.draft
+    && prev.products === next.products
+    && sameList(prev.batches, next.batches)
+    && sameList(prev.usedBatches, next.usedBatches)
+    && prev.rowDropClass === next.rowDropClass
+    && prev.isDragging === next.isDragging;
+}
+const PurchaseInvoiceRow = memo(function PurchaseInvoiceRow({
+  item, i, rowKey, brand_name, product_name, rowProduct, taxCustom,
+  groupPos, groupCount, showGroupDrag, headingClass, headingDragging,
+  rowId, rowErrors, unitMode, hasWholesale, visibleTaxDefs,
+  curSym, curBefore, draft, products, batches, usedBatches,
+  rowDropClass, isDragging, apiRef,
+}) {
+  const api = apiRef.current;
+  const brandLabel = brand_name || 'No Brand';
+  // Product meta line: brand · pack size · tax summary.
+  const metaBrand = brand_name || rowProduct?.brand?.name || rowProduct?.brand_name || "";
+  const packSizeNum = Number(item.pack_size) || 0;
+  const metaPack = packSizeNum > 1 ? `Pack ${packSizeNum}` : packSizeNum === 1 ? "Single" : "";
+  const metaTaxParts = PURCHASE_TAX_DEFS
+    .filter((def) => Number(item[def.rateField]) > 0)
+    .map((def) => `${META_TAX_LABEL[def.key]} ${formatRate(item[def.rateField])}%`);
+  const metaTax = taxCustom
+    ? "CUSTOM tax"
+    : metaTaxParts.length
+      ? metaTaxParts.join(" + ")
+      : item.product_id ? "Tax exempt" : "";
+  const productMeta = [metaBrand, metaPack, metaTax].filter(Boolean).join(" · ");
+  // Price/tax display: raw draft while this row's field is edited,
+  // else max-2dp display (exact stored value untouched until typed).
+  const priceValue = (index, field, value, blankZero) =>
+    draft?.key === `${index}:${field}` ? draft.text : formatPriceDisplay(value, { blankZero });
+  const taxRateValue = (index, field, value) =>
+    draft?.key === `${index}:${field}` ? draft.text : formatTaxRateDisplay(value);
+  const taxAmountValue = (index, field, value) =>
+    draft?.key === `${index}:${field}` ? draft.text : formatPriceDisplay(value);
+  return (
+      <Fragment key={rowKey}>
+        {groupPos !== null && (
+        <tr key={`brand-heading-${rowKey}`} className={`purchase-invoice-brand-heading ${headingClass} ${headingDragging ? 'dnd-dragging' : ''}`} data-dnd-group={groupPos}>
+          <th colSpan={12 + (hasWholesale ? 1 : 0) + visibleTaxDefs.length} scope="rowgroup">
+            <span className="inline-flex items-center gap-2">
+              {showGroupDrag && (
+                <button type="button" className="invoice-drag-handle" onPointerDown={e => apiRef.current.startGroupDrag(e, groupPos, brandLabel)} onKeyDown={e => apiRef.current.keyMoveGroup(e, groupPos)} aria-label={`Move brand ${brandLabel}. Drag, or use arrow up and down keys.`} title="Drag to move this whole brand">
+                  <DragGripIcon />
+                </button>
+              )}
+              {brandLabel}
+              <span className="font-normal opacity-60">· {groupCount}</span>
+            </span>
+          </th>
+        </tr>
+      )}
+      <tr key={rowKey} id={rowId} data-dnd-row={item.product_id ? i : undefined} aria-invalid={rowErrors.length > 0 || undefined} className={`invoice-repeater-row text-center ${unitMode ? "purchase-unit-mode-row" : ""} ${taxCustom ? "purchase-tax-custom-row" : ""} ${rowErrors.length ? "invoice-row-invalid" : ""} ${rowDropClass} ${isDragging ? "dnd-dragging" : ""}`}>
+        {/* Row number / drag / delete — tabIndex -1 keeps the
+            Tab path pack -> unit -> next pack with no stops here. */}
+        <td className="invoice-cell-index-actions border">
+          <div className="purchase-row-index">
+            <span className="lg:hidden text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Item #{i + 1}</span>
+            <span className="purchase-row-number" aria-hidden="true">{i + 1}</span>
+            <span className="purchase-row-actions">
+              {item.product_id && (
+                <button type="button" tabIndex={-1} className="invoice-drag-handle" onPointerDown={e => apiRef.current.startRowDrag(e, i, product_name || `Item ${i + 1}`)} onKeyDown={e => apiRef.current.keyMoveRow(e, i)} aria-label={`Move ${product_name || `item ${i + 1}`}. Drag, or use arrow up and down keys.`} title="Drag to reorder">
+                  <DragGripIcon />
+                </button>
+              )}
+              <button
+                type="button"
+                tabIndex={-1}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => apiRef.current.removeItem(i)}
+                className="products-row-action products-row-delete"
+                aria-label={`Remove item ${i + 1}`}
+                title="Remove item"
+              >
+                <TrashIcon aria-hidden="true" className="w-3.5 h-3.5" />
+              </button>
+            </span>
+          </div>
+        </td>
+
+        {/* Product Search Input */}
+        <td data-label="Product *" className="invoice-cell-product purchase-cell-product border text-left">
+          <InvoiceRowError messages={rowErrors} />
+          <div className="flex items-center gap-1">
+          <div className="flex-1 min-w-0" ref={(el) => (api.refs.productSearchRefs.current[i] = el)}>
+            <ProductSearchInput
+              value={rowProduct || item.product || (item.product_name ? { id: item.product_id, name: item.product_name } : item.product_id)}
+              onChange={(val) => apiRef.current.handleProductSelect(i, val)}
+              onKeyDown={(e) => apiRef.current.handleProductKeyDown(e, i)}
+              products={products}
+              onRefreshProducts={(...args) => apiRef.current.fetchProducts(...args)}
+            />
+          </div>
+          </div>
+          <div
+            className={`purchase-product-meta ${taxCustom ? "is-custom" : ""}`}
+            title={taxCustom ? "Taxes edited on this invoice — they differ from the product profile" : productMeta || undefined}
+          >
+            {productMeta || "type name or scan barcode"}
+          </div>
+        </td>
+
+        {/* Batch (Enter stop 2) */}
+        <td data-label="Batch" className="border purchase-single-cell">
+          <BatchSearchInput
+            ref={(el) => (api.refs.batchRefs.current[i] = el)}
+            mode="purchase"
+            allowNew={true}
+            value={
+              item.batch
+                ? item.batch
+                : item.is_unbatched && item.product_id
+                ? "[Unassigned Stock]"
+                : ""
+            }
+            batches={batches}
+            usedBatches={usedBatches}
+            onChange={(val, batchObj) => apiRef.current.handleBatchSelect(i, val, batchObj)}
+            onKeyDown={(e) => apiRef.current.handleKeyDown(e, "batch", i)}
+            placeholder="Batch..."
+          />
+        </td>
+
+        {/* Expiry (Enter stop 3) */}
+        <td data-label="Expiry" className="border purchase-single-cell">
+          <input
+            ref={(el) => (api.refs.expiryRefs.current[i] = el)}
+            type="date"
+            lang="en-GB"
+            data-field="expiry"
+            aria-label={`Expiry, row ${i + 1}`}
+            value={item.expiry ?? ""}
+            title={item.expiry || undefined}
+            onChange={(e) => apiRef.current.handleItemChange(i, "expiry", e.target.value)}
+            onKeyDown={(e) => apiRef.current.handleKeyDown(e, "expiry", i)}
+            className="purchase-expiry-input"
+            {...ANTI_FILL}
+          />
+        </td>
+
+        {/* Qty P/U: pack big on top, unit small grey auto under it.
+            Enter hits the pack only; Tab pack -> unit; Alt+U unit mode. */}
+        <td data-label="Qty P/U" className="border purchase-pack-unit-cell">
+          <input
+            ref={(el) => (api.refs.packQuantityRefs.current[i] = el)}
+            type="text"
+            inputMode="decimal"
+            placeholder="0"
+            data-field="pack_quantity"
+            aria-label="Qty P/U pack, row {i + 1}"
+            value={item.pack_quantity === 0 ? "" : item.pack_quantity}
+            onChange={(e) => apiRef.current.handleItemChange(i, "pack_quantity", e.target.value)}
+            onKeyDown={(e) => apiRef.current.handleKeyDown(e, "pack_quantity", i)}
+            onFocus={(e) => e.target.select()}
+            className="purchase-pack-input text-right"
+            {...ANTI_FILL}
+          />
+          <div className="purchase-unit-line">
+            <span aria-hidden="true">unit</span>
+            <input
+              ref={(el) => (api.refs.unitQuantityRefs.current[i] = el)}
+              type="text"
+              inputMode="decimal"
+              placeholder="0"
+              data-field="unit_quantity"
+              aria-label="Qty P/U unit, row {i + 1}"
+              title="Unit value — auto from pack; edit here (Tab / Alt+U) and the pack value back-calculates"
+              value={item.unit_quantity === 0 ? "" : item.unit_quantity}
+              onChange={(e) => apiRef.current.handleItemChange(i, "unit_quantity", e.target.value)}
+              onKeyDown={(e) => apiRef.current.handleKeyDown(e, "unit_quantity", i)}
+              onFocus={(e) => e.target.select()}
+              className="purchase-unit-input text-right"
+              {...ANTI_FILL}
+            />
+          </div>
+        </td>
+
+        {/* Purchase P/U: pack big on top, unit small grey auto under it.
+            Enter hits the pack only; Tab pack -> unit; Alt+U unit mode. */}
+        <td data-label="Purchase P/U" className="border purchase-pack-unit-cell">
+          <input
+            ref={(el) => (api.refs.packPurchasePriceRefs.current[i] = el)}
+            type="text"
+            inputMode="decimal"
+            placeholder="0.00"
+            data-field="pack_purchase_price"
+            aria-label="Purchase P/U pack, row {i + 1}"
+            value={priceValue(i, "pack_purchase_price", item.pack_purchase_price, true)}
+            onChange={(e) => apiRef.current.priceChange(i, "pack_purchase_price", e.target.value)}
+            onKeyDown={(e) => apiRef.current.handleKeyDown(e, "pack_purchase_price", i)}
+            onFocus={(e) => e.target.select()}
+            onBlur={() => apiRef.current.priceBlur(i, "pack_purchase_price")}
+            className="purchase-pack-input text-right"
+            {...ANTI_FILL}
+          />
+          <div className="purchase-unit-line">
+            <span aria-hidden="true">unit</span>
+            <input
+              ref={(el) => (api.refs.unitPurchasePriceRefs.current[i] = el)}
+              type="text"
+              inputMode="decimal"
+              placeholder="0.00"
+              data-field="unit_purchase_price"
+              aria-label="Purchase P/U unit, row {i + 1}"
+              title="Unit value — auto from pack; edit here (Tab / Alt+U) and the pack value back-calculates"
+              value={priceValue(i, "unit_purchase_price", item.unit_purchase_price, false)}
+              onChange={(e) => apiRef.current.priceChange(i, "unit_purchase_price", e.target.value)}
+              onKeyDown={(e) => apiRef.current.handleKeyDown(e, "unit_purchase_price", i)}
+              onFocus={(e) => e.target.select()}
+            onBlur={() => apiRef.current.priceBlur(i, "unit_purchase_price")}
+              className="purchase-unit-input text-right"
+              {...ANTI_FILL}
+            />
+          </div>
+        </td>
+
+        {/* Disc % (Enter stop 6, single — no unit partner) */}
+        <td data-label="Disc %" className="border purchase-single-cell">
+          <input
+            ref={(el) => (api.refs.itemDiscountRefs.current[i] = el)}
+            type="text"
+            inputMode="decimal"
+            placeholder="0"
+            data-field="item_discount"
+            aria-label={`Discount percent, row ${i + 1}`}
+            value={item.item_discount_percentage ?? ""}
+            onChange={(e) =>
+              apiRef.current.handleItemChange(i, "item_discount_percentage", e.target.value)
+            }
+            onKeyDown={(e) => apiRef.current.handleKeyDown(e, "item_discount", i)}
+            onFocus={(e) => e.target.select()}
+            className="purchase-pack-input text-center"
+            {...ANTI_FILL}
+          />
+        </td>
+
+        {/* Bonus P/U: pack big on top, unit small grey auto under it.
+            Enter hits the pack only; Tab pack -> unit; Alt+U unit mode. */}
+        <td data-label="Bonus P/U" className="border purchase-pack-unit-cell">
+          <input
+            ref={(el) => (api.refs.packBonusRefs.current[i] = el)}
+            type="text"
+            inputMode="decimal"
+            placeholder="0"
+            data-field="pack_bonus"
+            aria-label="Bonus P/U pack, row {i + 1}"
+            value={item.pack_bonus === 0 ? "" : item.pack_bonus}
+            onChange={(e) => apiRef.current.handleItemChange(i, "pack_bonus", e.target.value)}
+            onKeyDown={(e) => apiRef.current.handleKeyDown(e, "pack_bonus", i)}
+            onFocus={(e) => e.target.select()}
+            className="purchase-pack-input text-right"
+            {...ANTI_FILL}
+          />
+          <div className="purchase-unit-line">
+            <span aria-hidden="true">unit</span>
+            <input
+              ref={(el) => (api.refs.unitBonusRefs.current[i] = el)}
+              type="text"
+              inputMode="decimal"
+              placeholder="0"
+              data-field="unit_bonus"
+              aria-label="Bonus P/U unit, row {i + 1}"
+              title="Unit value — auto from pack; edit here (Tab / Alt+U) and the pack value back-calculates"
+              value={item.unit_bonus === 0 ? "" : item.unit_bonus}
+              onChange={(e) => apiRef.current.handleItemChange(i, "unit_bonus", e.target.value)}
+              onKeyDown={(e) => apiRef.current.handleKeyDown(e, "unit_bonus", i)}
+              onFocus={(e) => e.target.select()}
+              className="purchase-unit-input text-right"
+              {...ANTI_FILL}
+            />
+          </div>
+        </td>
+
+        {/* Tax zone BEFORE Sale (Design B): % on top, Rs amount under it —
+            interchangeable like pack/unit. Edit % and the Rs
+            calculates; edit Rs and the % calculates. Enter
+            walks % -> next % skipping amounts (F6 / Alt+1-5
+            enter the zone); Tab walks % -> Rs -> next %. */}
+        {visibleTaxDefs.map((def) => (
+          <td key={def.key} data-label={`${def.label} % / ${curSym || "amount"}`} className="border purchase-tax-cell">
+            <div className="flex items-center gap-0.5">
+              <input
+                ref={(el) => (api.refs.taxRefs.current[def.rateField][i] = el)}
+                type="text"
+                inputMode="decimal"
+                placeholder="0"
+                data-field={def.rateField}
+                aria-label={`${def.label} percent for row ${i + 1}`}
+                title={`${def.label} ${formatTaxRateDisplay(item[def.rateField])}% = ${curBefore && curSym ? `${curSym} ` : ""}${formatPriceDisplay(item[def.amountField] || 0)}${!curBefore && curSym ? ` ${curSym}` : ""}${def.key === "gst" ? (isClaimable(item.gst_claimable) ? " (claimable — receivable, not in Avg Cost/margin)" : " (not claimable — in Avg Cost, reduces margin)") : def.key === "adv" ? " (advance withholding tax — same rate as Adv % all below; added to payable once, deducted from margin once, not in Avg Cost)" : def.key === "wht" ? " (withheld from supplier — deducted from payable once, not in Avg Cost/margin)" : " (in Avg Cost, reduces margin)"} — edit % or the ${curSym || "currency"} amount below, the other calculates`}
+                value={taxRateValue(i, def.rateField, item[def.rateField] ?? 0)}
+                onChange={(e) => apiRef.current.priceChange(i, def.rateField, e.target.value)}
+                onKeyDown={(e) => apiRef.current.handleKeyDown(e, def.rateField, i)}
+                onFocus={(e) => e.target.select()}
+                onBlur={() => apiRef.current.priceBlur(i, def.rateField)}
+                className={`purchase-tax-input ${taxCustom ? "is-custom" : ""}`}
+                {...ANTI_FILL}
+              />
+              {def.key === "gst" && (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => apiRef.current.toggleGstClaimable(i)}
+                  aria-pressed={isClaimable(item.gst_claimable)}
+                  aria-label={`GST claimable for row ${i + 1}`}
+                  title={isClaimable(item.gst_claimable)
+                    ? "GST claimable (input tax — not in cost). Click if not claimable."
+                    : "GST not claimable (in cost). Click if claimable."}
+                  className={`shrink-0 h-6 w-4 rounded text-[10px] font-bold leading-none ${isClaimable(item.gst_claimable)
+                    ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300"
+                    : "bg-gray-100 text-gray-400 dark:bg-slate-700 dark:text-slate-500"}`}
+                >
+                  {isClaimable(item.gst_claimable) ? "✓" : "—"}
+                </button>
+              )}
+            </div>
+            <div className="purchase-tax-amount-line">
+              {curBefore && curSym && <span aria-hidden="true">{curSym}</span>}
+              <input
+                ref={(el) => (api.refs.taxAmountRefs.current[def.amountField][i] = el)}
+                type="text"
+                inputMode="decimal"
+                placeholder="0.00"
+                data-field={def.amountField}
+                aria-label={`${def.label} amount${curSym ? ` in ${curSym}` : ""} for row ${i + 1}`}
+                title={`${def.label} ${curSym || "currency"} amount — type the supplier-bill amount and the % above calculates`}
+                value={taxAmountValue(i, def.amountField, item[def.amountField] ?? 0)}
+                onChange={(e) => apiRef.current.priceChange(i, def.amountField, e.target.value)}
+                onKeyDown={(e) => apiRef.current.handleKeyDown(e, def.amountField, i)}
+                onFocus={(e) => e.target.select()}
+                onBlur={() => apiRef.current.priceBlur(i, def.amountField)}
+                className={`purchase-tax-amount-input ${item._tax_amount_edited?.[def.key] ? "is-amount-edited" : ""}`}
+                {...ANTI_FILL}
+              />
+              {!curBefore && curSym && <span aria-hidden="true">{curSym}</span>}
+            </div>
+          </td>
+        ))}
+
+        {/* Sale P/U: pack big on top, unit small grey auto under it.
+            Enter hits the pack only; Tab pack -> unit; Alt+U unit mode. */}
+        <td data-label="Sale P/U" className="border purchase-pack-unit-cell">
+          <input
+            ref={(el) => (api.refs.packSalePriceRefs.current[i] = el)}
+            type="text"
+            inputMode="decimal"
+            placeholder="0.00"
+            data-field="pack_sale_price"
+            aria-label="Sale P/U pack, row {i + 1}"
+            value={priceValue(i, "pack_sale_price", item.pack_sale_price, true)}
+            onChange={(e) => apiRef.current.priceChange(i, "pack_sale_price", e.target.value)}
+            onKeyDown={(e) => apiRef.current.handleKeyDown(e, "pack_sale_price", i)}
+            onFocus={(e) => e.target.select()}
+            onBlur={() => apiRef.current.priceBlur(i, "pack_sale_price")}
+            className="purchase-pack-input text-right"
+            {...ANTI_FILL}
+          />
+          <div className="purchase-unit-line">
+            <span aria-hidden="true">unit</span>
+            <input
+              ref={(el) => (api.refs.unitSalePriceRefs.current[i] = el)}
+              type="text"
+              inputMode="decimal"
+              placeholder="0.00"
+              data-field="unit_sale_price"
+              aria-label="Sale P/U unit, row {i + 1}"
+              title="Unit value — auto from pack; edit here (Tab / Alt+U) and the pack value back-calculates"
+              value={priceValue(i, "unit_sale_price", item.unit_sale_price, false)}
+              onChange={(e) => apiRef.current.priceChange(i, "unit_sale_price", e.target.value)}
+              onKeyDown={(e) => apiRef.current.handleKeyDown(e, "unit_sale_price", i)}
+              onFocus={(e) => e.target.select()}
+            onBlur={() => apiRef.current.priceBlur(i, "unit_sale_price")}
+              className="purchase-unit-input text-right"
+              {...ANTI_FILL}
+            />
+          </div>
+        </td>
+
+        {/* Wholesale P/U: pack big on top, unit small grey auto under it.
+            Enter hits the pack only; Tab pack -> unit; Alt+U unit mode. */}
+        <td data-label="Wholesale P/U" className={`border purchase-pack-unit-cell ${!hasWholesale ? 'hidden' : ''}`}>
+          <input
+            ref={(el) => (api.refs.wholeSalePackPriceRefs.current[i] = el)}
+            type="text"
+            inputMode="decimal"
+            placeholder="0.00"
+            data-field="whole_sale_pack_price"
+            aria-label="Wholesale P/U pack, row {i + 1}"
+            value={priceValue(i, "whole_sale_pack_price", item.whole_sale_pack_price, true)}
+            onChange={(e) => apiRef.current.priceChange(i, "whole_sale_pack_price", e.target.value)}
+            onKeyDown={(e) => apiRef.current.handleKeyDown(e, "whole_sale_pack_price", i)}
+            onFocus={(e) => e.target.select()}
+            onBlur={() => apiRef.current.priceBlur(i, "whole_sale_pack_price")}
+            className="purchase-pack-input text-right"
+            {...ANTI_FILL}
+          />
+          <div className="purchase-unit-line">
+            <span aria-hidden="true">unit</span>
+            <input
+              ref={(el) => (api.refs.wholeSaleUnitPriceRefs.current[i] = el)}
+              type="text"
+              inputMode="decimal"
+              placeholder="0.00"
+              data-field="whole_sale_unit_price"
+              aria-label="Wholesale P/U unit, row {i + 1}"
+              title="Unit value — auto from pack; edit here (Tab / Alt+U) and the pack value back-calculates"
+              value={priceValue(i, "whole_sale_unit_price", item.whole_sale_unit_price, false)}
+              onChange={(e) => apiRef.current.priceChange(i, "whole_sale_unit_price", e.target.value)}
+              onKeyDown={(e) => apiRef.current.handleKeyDown(e, "whole_sale_unit_price", i)}
+              onFocus={(e) => e.target.select()}
+            onBlur={() => apiRef.current.priceBlur(i, "whole_sale_unit_price")}
+              className="purchase-unit-input text-right"
+              {...ANTI_FILL}
+            />
+          </div>
+        </td>
+
+        {/* Margin % with W.S. Margin under it (Read-only) */}
+        <td data-label="Margin %" className="border purchase-result-cell">
+          <input
+            type="text"
+            readOnly
+            tabIndex={-1}
+            placeholder="—"
+            data-field="margin"
+            aria-label={`Margin percent, row ${i + 1}`}
+            value={formatResult(item.margin)}
+            className={`purchase-margin-input ${Number(item.margin) < 0 ? "is-negative" : ""}`}
+            {...ANTI_FILL}
+          />
+          {hasWholesale && (
+            <div className="purchase-unit-line">
+              <span aria-hidden="true">ws</span>
+              <input
+                type="text"
+                readOnly
+                tabIndex={-1}
+                placeholder="—"
+                data-field="whole_sale_margin"
+                aria-label={`Wholesale margin percent, row ${i + 1}`}
+                value={formatResult(item.whole_sale_margin)}
+                className="purchase-unit-input text-right"
+                {...ANTI_FILL}
+              />
+            </div>
+          )}
+        </td>
+
+        {/* Avg Cost (Read-only) */}
+        <td data-label="Avg Cost" className="border purchase-result-cell">
+          <input
+            type="text"
+            value={formatResult(item.avg_price)}
+            readOnly
+            tabIndex={-1}
+            placeholder="—"
+            data-field="avg_price"
+            aria-label={`Average cost, row ${i + 1}`}
+            className="purchase-result-input text-right"
+            {...ANTI_FILL}
+          />
+        </td>
+
+        {/* Sub Total (Read-only) */}
+        <td data-label="Sub Total" className="invoice-cell-subtotal border purchase-result-cell">
+          <input
+            type="text"
+            value={formatResult(item.sub_total)}
+            readOnly
+            tabIndex={-1}
+            placeholder="0.00"
+            data-field="sub_total"
+            aria-label={`Sub total, row ${i + 1}`}
+            className="purchase-result-input purchase-subtotal-input text-right"
+            {...ANTI_FILL}
+          />
+        </td>
+
+      </tr>
+      </Fragment>
+  );
+}, purchaseRowPropsEqual);
+
 export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, initialData }) {
   const formArrowRef = useFormArrowNavigation(); // header fields only; grid/pickers keep their arrows
   const { hasWholesale, loading: saleSystemLoading, advanceTax: advanceTaxSettings } = useSaleSystem();
@@ -258,6 +786,7 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
   // Keep original/saved order by default so saving or editing an invoice preserves its product sorting unless explicitly re-sorted.
   const [arrangement, setArrangement] = useState('original');
   const [displayOrder, setDisplayOrder] = useState([]);
+  const productsById = useMemo(() => productIndex(products), [products]);
   const arrangedRows = useMemo(() => {
     const rows = arrangePurchaseInvoiceRows(form.items, products, 'original');
     const rank = new Map(displayOrder.map((index, position) => [index, position]));
@@ -280,8 +809,10 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
   };
   const remembersSupplierOrder = Boolean(form.purchase_order_id || initialData?.purchase_order_id);
 
-  const [currentField, setCurrentField] = useState("supplier");
-  const [currentRowIndex, setCurrentRowIndex] = useState(0);
+  // Focus tracking only (never rendered): refs, so focusing a field
+  // does not re-render the whole 60-row grid.
+  const currentFieldRef = useRef("supplier");
+  const currentRowIndexRef = useRef(0);
 
   // Tax-zone column ticks (GST/Further/Adv/FED/WHT), remembered per browser.
   const [taxColumns, setTaxColumns] = useState(() => {
@@ -309,7 +840,8 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
       return next;
     });
   };
-  const visibleTaxDefs = PURCHASE_TAX_DEFS.filter((d) => taxColumns[d.key]);
+  const visibleTaxDefs = useMemo(
+    () => PURCHASE_TAX_DEFS.filter((d) => taxColumns[d.key]), [taxColumns]);
 
   // Design B unit mode: Alt+U pins Enter to this row's unit fields
   // (Unit Qty -> Unit Price -> Unit Bonus -> Unit Sale -> W.S. Unit);
@@ -320,13 +852,9 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
   // edited it shows the operator's raw draft (so typing "12." works),
   // and the exact stored value is only replaced when they type.
   const [priceDraft, setPriceDraft] = useState(null); // { key, text }
-  const priceValue = (index, field, value, blankZero) =>
-    priceDraft?.key === `${index}:${field}`
-      ? priceDraft.text
-      : formatPriceDisplay(value, { blankZero });
   // Focus only selects (no state change, so the selection survives);
-  // the draft starts on the first keystroke via priceChange.
-  const priceFocus = (e) => e.target.select();
+  // the draft starts on the first keystroke via priceChange. Display
+  // values live in the memoized row (draft prop for that row only).
   const priceChange = (index, field, text) => {
     if (!/^\d*\.?\d*$/.test(text)) return;
     setPriceDraft({ key: `${index}:${field}`, text });
@@ -334,11 +862,6 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
   };
   const priceBlur = (index, field) =>
     setPriceDraft((prev) => (prev?.key === `${index}:${field}` ? null : prev));
-  const taxRateValue = (index, field, value) =>
-    priceDraft?.key === `${index}:${field}` ? priceDraft.text : formatTaxRateDisplay(value);
-  const taxAmountValue = (index, field, value) =>
-    priceDraft?.key === `${index}:${field}` ? priceDraft.text : formatPriceDisplay(value);
-  const taxFocus = (e) => e.target.select();
 
   // Remember-on-save prompt (row taxes differ from product profile).
   const [rememberPrompt, setRememberPrompt] = useState(null);
@@ -494,8 +1017,8 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
           el.focus();
           el.select?.();
           el.scrollIntoView?.({ block: "nearest" });
-          setCurrentField("pack_quantity");
-          setCurrentRowIndex(lastIdx);
+          currentFieldRef.current = "pack_quantity";
+          currentRowIndexRef.current = lastIdx;
         } else if (retries < 10) {
           retries++;
           setTimeout(tryFocus, 50);
@@ -546,6 +1069,10 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
   const unitSalePriceRefs = useRef([]);
   const taxRefs = useRef(Object.fromEntries(TAX_FIELDS.map((f) => [f, []])));
   const taxAmountRefs = useRef(Object.fromEntries(TAX_AMOUNT_FIELDS.map((f) => [f, []])));
+  // Latest handlers/refs for memoized rows: updated every render, so a
+  // row that skipped re-rendering still calls handlers closing over
+  // the newest form (no stale closures, no per-row handler props).
+  const apiRef = useRef(null);
 
   const [batchesByProduct, setBatchesByProduct] = useState({});
 
@@ -947,14 +1474,14 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
         items: [...prev.items, blankPurchaseItem(`pi-row-${nextRowKeyRef.current++}`)],
       };
     });
-    setCurrentRowIndex(form.items.length);
+    currentRowIndexRef.current = form.items.length;
   };
 
   // Add Row button / Insert key: new row at the end, focus its Product.
   const addRowAndFocusProduct = () => {
     const newIndex = form.items.length;
     addItem();
-    setTimeout(() => focusProductSearch(newIndex), 60);
+    focusProductSearch(newIndex);
   };
 
   const removeItem = (index) => {
@@ -979,8 +1506,8 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
       nextForm.total_paid = nextForm.total_amount ?? "";
     }
     setForm(nextForm);
-    if (currentRowIndex >= newItems.length) {
-      setCurrentRowIndex(newItems.length - 1);
+    if (currentRowIndexRef.current >= newItems.length) {
+      currentRowIndexRef.current = newItems.length - 1;
     }
 
     if (savedScrollTop !== null) {
@@ -1007,18 +1534,18 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
 if (container instanceof HTMLElement) {
         const input = container.querySelector('input, button, [contenteditable="true"]');
         if (input && typeof input.focus === "function") {
-          input.focus();
+          input.focus({ preventScroll: true });
           if (typeof input.select === "function") input.select();
-          setCurrentField("product");
-          setCurrentRowIndex(rowIndex);
+          currentFieldRef.current = "product";
+          currentRowIndexRef.current = rowIndex;
           return true;
         }
       }
 
       if (container && typeof container.focus === "function") {
         container.focus();
-        setCurrentField("product");
-        setCurrentRowIndex(rowIndex);
+        currentFieldRef.current = "product";
+        currentRowIndexRef.current = rowIndex;
         return true;
       }
 
@@ -1037,42 +1564,27 @@ if (container instanceof HTMLElement) {
     setTimeout(retry, 30);
   };
 
-// Scroll the items container so a specific row is visible.
-  // Computes the delta between the row and the container's visible box and nudges
-  // the container's scrollTop by exactly that delta — moving the scrollbar row by
-  // row (both up and down) without ever scrolling the outer page.
+// Scroll the items container so a specific row is visible. Instant
+  // (no smooth animation on the Enter/arrow path) and only when the
+  // row is actually out of view; never scrolls the outer page.
   const scrollItemsTo = (rowIndex = null) => {
     const container = itemsScrollRef.current;
     if (!container) return;
-    requestAnimationFrame(() => {
-      if (rowIndex !== null && rowIndex !== undefined) {
-        const el = productSearchRefs.current[rowIndex]?.closest?.("tr") || productSearchRefs.current[rowIndex];
-        if (el) {
-const contRect = container.getBoundingClientRect();
-          const elRect = el.getBoundingClientRect();
-          // Space reserved in the container's viewport (header + breathing room)
-          const headerPad = 8;
-
-          // Scroll DOWN: row is below the visible bottom → scroll just enough to show it
-          if (elRect.bottom > contRect.bottom) {
-            container.scrollTo({
-              top: container.scrollTop + (elRect.bottom - contRect.bottom + headerPad),
-              behavior: "smooth",
-            });
-          }
-          // Scroll UP: row is above the visible top → scroll just enough to show it
-          else if (elRect.top < contRect.top) {
-            container.scrollTo({
-              top: container.scrollTop - (contRect.top - elRect.top + headerPad),
-              behavior: "smooth",
-            });
-          }
-          // Otherwise the row is already fully visible — no scroll needed
-          return;
+    if (rowIndex !== null && rowIndex !== undefined) {
+      const el = productSearchRefs.current[rowIndex]?.closest?.("tr") || productSearchRefs.current[rowIndex];
+      if (el) {
+        const contRect = container.getBoundingClientRect();
+        const elRect = el.getBoundingClientRect();
+        const headerPad = 8;
+        if (elRect.bottom > contRect.bottom) {
+          container.scrollTop += elRect.bottom - contRect.bottom + headerPad;
+        } else if (elRect.top < contRect.top) {
+          container.scrollTop -= contRect.top - elRect.top + headerPad;
         }
+        return;
       }
-      container.scrollTo({ top: container.scrollHeight, behavior: "smooth" });
-    });
+    }
+    container.scrollTop = container.scrollHeight;
   };
 
   // Merge new products into state (by id, dedup). Capped + identity-
@@ -1142,19 +1654,25 @@ const contRect = container.getBoundingClientRect();
   const adjacentRow = (index, direction) => arrangedRows[displayedPosition(index) + direction]?.index;
 
   // ---- Design B keyboard ----
-  // Enter walks the 9 pack-only stops and skips units + tax zone; Tab
-  // walks pack -> unit -> next pack through every block (DOM order of
-  // the stacked pack+unit cells, Shift+Tab exact reverse). Alt+U enters
-  // unit mode for the row, F6 enters the tax zone (GST -> Further ->
-  // Adv -> FED -> WHT), Alt+1..5 jump to one tax, Shift+Enter goes
-  // back, arrows move row to row, Insert adds a row.
-  const mainFields = () => (hasWholesale
-    ? MAIN_FIELDS
-    : MAIN_FIELDS.filter((f) => f !== "whole_sale_pack_price"));
+  // Enter walks pack fields -> visible tax % fields -> Sale pack ->
+  // Wholesale pack -> next row Product (units and tax amounts
+  // skipped); Shift+Enter is the exact reverse. Tab walks pack ->
+  // unit -> next pack, bonus unit -> tax % -> tax amount -> next tax
+  // -> sale pack -> sale unit (DOM order, Shift+Tab exact reverse).
+  // Alt+U enters unit mode for the row, F6 enters the tax zone
+  // (GST -> Further -> Adv -> FED -> WHT), Alt+1..5 jump to one tax,
+  // arrows move row to row, Insert adds a row.
+  const visibleTaxFields = () => visibleTaxDefs.map((d) => d.rateField);
+  // Full Enter path for one row (visible taxes only, wholesale only
+  // when the sale system has it).
+  const enterFields = () => [
+    ...ENTER_BEFORE_TAX,
+    ...visibleTaxFields(),
+    ...(hasWholesale ? ENTER_AFTER_TAX : ["pack_sale_price"]),
+  ];
   const unitFields = () => (hasWholesale
     ? UNIT_FIELDS
     : UNIT_FIELDS.filter((f) => f !== "whole_sale_unit_price"));
-  const visibleTaxFields = () => PURCHASE_TAX_DEFS.filter((d) => taxColumns[d.key]).map((d) => d.rateField);
 
   const fieldRef = (field, rowIndex) => {
     const refs = {
@@ -1171,27 +1689,39 @@ const contRect = container.getBoundingClientRect();
     return refs[field]?.current?.[rowIndex];
   };
 
+  // Synchronous focus + select (no 50ms timer, no smooth scroll):
+  // Enter/arrow feels instant even on a 60-row invoice. Only when the
+  // target is not in the DOM yet (just-unhidden tax column, just-added
+  // row) do we retry on the next frame.
   const focusOnField = (field, rowIndex) => {
-    scrollItemsTo(rowIndex);
-    setTimeout(() => {
-      if (field === "product") {
-        focusProductSearch(rowIndex);
-        return;
+    if (field === "product") {
+      focusProductSearch(rowIndex);
+      return;
+    }
+    const el = fieldRef(field, rowIndex);
+    if (el) {
+      focusAndSelect(el);
+      currentFieldRef.current = field;
+      currentRowIndexRef.current = rowIndex;
+      scrollItemsTo(rowIndex);
+      return;
+    }
+    requestAnimationFrame(() => {
+      const retry = fieldRef(field, rowIndex);
+      if (retry) {
+        focusAndSelect(retry);
+        currentFieldRef.current = field;
+        currentRowIndexRef.current = rowIndex;
+        scrollItemsTo(rowIndex);
       }
-      const el = fieldRef(field, rowIndex);
-      if (el) {
-        focusAndSelect(el);
-        setCurrentField(field);
-        setCurrentRowIndex(rowIndex);
-      }
-    }, 50);
+    });
   };
 
   const focusTaxField = (field, rowIndex) => {
     const def = PURCHASE_TAX_DEFS.find((d) => d.rateField === field);
     if (def && !taxColumns[def.key]) showTaxColumn(def.key); // explicit jump un-hides
-    // Wait a tick so a just-unhidden column exists before focusing.
-    setTimeout(() => focusOnField(field, rowIndex), def && !taxColumns[def.key] ? 80 : 0);
+    // focusOnField retries next frame if the column was just unhidden.
+    focusOnField(field, rowIndex);
   };
 
   const goToNextRowProduct = (rowIndex) => {
@@ -1206,99 +1736,99 @@ const contRect = container.getBoundingClientRect();
   const navigateField = (field, rowIndex, direction = 1) => {
     // Enter on a pack/tax field ends any stale unit mode for the row.
     if (!UNIT_FIELDS.includes(field) && unitModeRow === rowIndex) setUnitModeRow(null);
-    const mains = mainFields();
-    const taxes = visibleTaxFields();
+    const path = enterFields();
     if (TAX_AMOUNT_FIELDS.includes(field)) {
-      // Enter on a Rs amount resumes the % path at the next tax;
-      // Shift+Enter returns to its own %.
+      // Enter on a tax amount resumes the % path at the next tax, or
+      // Sale after the last tax; Shift+Enter returns to its own %.
       const def = PURCHASE_TAX_DEFS.find((d) => d.amountField === field);
-      const pos = taxes.indexOf(def.rateField);
       if (direction > 0) {
-        if (pos >= 0 && pos < taxes.length - 1) focusOnField(taxes[pos + 1], rowIndex);
-        else goToNextRowProduct(rowIndex);
+        const pos = path.indexOf(def.rateField);
+        if (pos >= 0 && pos < path.length - 1) focusOnField(path[pos + 1], rowIndex);
+        else focusOnField("pack_sale_price", rowIndex);
       } else {
         focusOnField(def.rateField, rowIndex);
       }
       return;
     }
-    if (TAX_FIELDS.includes(field)) {
-      const pos = taxes.indexOf(field);
-      if (direction > 0) {
-        if (pos >= 0 && pos < taxes.length - 1) focusOnField(taxes[pos + 1], rowIndex);
-        else goToNextRowProduct(rowIndex);
-      } else if (pos > 0) {
-        focusOnField(taxes[pos - 1], rowIndex);
-      } else {
-        focusOnField(mains[mains.length - 1], rowIndex); // back out of the zone
-      }
-      return;
-    }
     if (UNIT_FIELDS.includes(field)) {
-      const units = unitFields();
-      const unitPos = units.indexOf(field);
       if (unitModeRow === rowIndex) {
-        // Unit mode: Enter stays in the unit fields, then next row.
+        // Unit mode: unit qty -> unit purchase -> unit bonus, then
+        // exit to the tax zone / Sale. Sale unit -> wholesale unit
+        // (when present), then next row. Shift+Enter reverses.
         if (direction > 0) {
-          if (unitPos >= 0 && unitPos < units.length - 1) focusOnField(units[unitPos + 1], rowIndex);
-          else { setUnitModeRow(null); goToNextRowProduct(rowIndex); }
-        } else if (unitPos > 0) {
-          focusOnField(units[unitPos - 1], rowIndex);
+          if (field === "unit_quantity") focusOnField("unit_purchase_price", rowIndex);
+          else if (field === "unit_purchase_price") focusOnField("unit_bonus", rowIndex);
+          else if (field === "unit_bonus") {
+            setUnitModeRow(null);
+            const taxes = visibleTaxFields();
+            focusOnField(taxes[0] || "pack_sale_price", rowIndex);
+          } else if (field === "unit_sale_price" && hasWholesale) {
+            focusOnField("whole_sale_unit_price", rowIndex);
+          } else {
+            setUnitModeRow(null);
+            goToNextRowProduct(rowIndex);
+          }
+        } else if (field === "unit_purchase_price") {
+          focusOnField("unit_quantity", rowIndex);
+        } else if (field === "unit_bonus") {
+          focusOnField("unit_purchase_price", rowIndex);
+        } else if (field === "whole_sale_unit_price") {
+          focusOnField("unit_sale_price", rowIndex);
         } else {
+          // unit_quantity / unit_sale_price: back to the pack partner.
           setUnitModeRow(null);
-          focusOnField("pack_quantity", rowIndex);
+          focusOnField(UNIT_TO_PACK[field], rowIndex);
         }
       } else if (direction > 0) {
-        // Tabbed/clicked into a unit field: Enter resumes the pack-only
-        // path at the next pack stop after this block.
-        const packPos = mains.indexOf(UNIT_TO_PACK[field]);
-        if (packPos >= 0 && packPos < mains.length - 1) focusOnField(mains[packPos + 1], rowIndex);
+        // Tabbed/clicked into a unit field: Enter resumes the Enter
+        // path after this block (unit bonus -> first tax / Sale,
+        // unit sale -> Wholesale / next row, wholesale unit -> next).
+        const packPos = path.indexOf(UNIT_TO_PACK[field]);
+        if (packPos >= 0 && packPos < path.length - 1) focusOnField(path[packPos + 1], rowIndex);
         else goToNextRowProduct(rowIndex);
       } else {
         focusOnField(UNIT_TO_PACK[field], rowIndex);
       }
       return;
     }
-    const pos = mains.indexOf(field);
+    const pos = path.indexOf(field);
     if (pos === -1) return;
     if (direction > 0) {
-      if (pos < mains.length - 1) focusOnField(mains[pos + 1], rowIndex);
-      // Wholesale Pack Enter -> first visible tax % -> each tax % ->
-      // last tax Enter -> new row product search (goToNextRowProduct
-      // in the tax branch above). No visible tax column: next row.
-      else if (taxes.length) focusOnField(taxes[0], rowIndex);
+      // Bonus -> first visible tax % -> ... -> last tax -> Sale ->
+      // Wholesale -> next row Product (no wholesale: Sale -> next).
+      if (pos < path.length - 1) focusOnField(path[pos + 1], rowIndex);
       else goToNextRowProduct(rowIndex);
     } else if (pos > 0) {
-      focusOnField(mains[pos - 1], rowIndex);
+      // Exact reverse: Sale -> last tax, first tax -> Bonus, etc.
+      focusOnField(path[pos - 1], rowIndex);
     } else {
       const prev = adjacentRow(rowIndex, -1);
-      if (prev !== undefined) focusOnField(mains[mains.length - 1], prev);
+      if (prev !== undefined) focusOnField(path[path.length - 1], prev);
       else if (invoiceAmountRef.current) focusAndSelect(invoiceAmountRef.current);
     }
   };
 
   const navigateToNextField = (currentFieldName, rowIndex = 0) => {
-    setTimeout(() => {
-      switch (currentFieldName) {
-        case "supplier":
-          if (invoiceNumberRef.current) {
-            focusAndSelect(invoiceNumberRef.current);
-            setCurrentField("invoice_number");
-          }
-          break;
-        case "invoice_number":
-          if (invoiceAmountRef.current) {
-            focusAndSelect(invoiceAmountRef.current);
-            setCurrentField("invoice_amount");
-          }
-          break;
-        case "invoice_amount":
-          focusProductSearch(arrangedRows[0]?.index ?? 0);
-          break;
-        default:
-          navigateField(currentFieldName, rowIndex, 1);
-          break;
-      }
-    }, 50);
+    switch (currentFieldName) {
+      case "supplier":
+        if (invoiceNumberRef.current) {
+          focusAndSelect(invoiceNumberRef.current);
+          currentFieldRef.current = "invoice_number";
+        }
+        break;
+      case "invoice_number":
+        if (invoiceAmountRef.current) {
+          focusAndSelect(invoiceAmountRef.current);
+          currentFieldRef.current = "invoice_amount";
+        }
+        break;
+      case "invoice_amount":
+        focusProductSearch(arrangedRows[0]?.index ?? 0);
+        break;
+      default:
+        navigateField(currentFieldName, rowIndex, 1);
+        break;
+    }
   };
 
   // Shared grid keys for every row field (main stops + tax zone).
@@ -1401,10 +1931,8 @@ const contRect = container.getBoundingClientRect();
   const zeroToEmpty = (v) => (v === 0 || v === "0" ? "" : (v ?? ""));
   const focusAndSelect = (el) => {
     if (!el) return;
-    el.focus();
-    setTimeout(() => {
-      if (typeof el.select === "function") el.select();
-    }, 0);
+    el.focus({ preventScroll: true });
+    if (typeof el.select === "function") el.select();
   };
 
   const handleBatchSelect = (rowIndex, val, batchObj = null) => {
@@ -1427,8 +1955,8 @@ const contRect = container.getBoundingClientRect();
         setTimeout(() => {
           if (packQuantityRefs.current[rowIndex]) {
             packQuantityRefs.current[rowIndex].focus();
-            setCurrentField("pack_quantity");
-            setCurrentRowIndex(rowIndex);
+            currentFieldRef.current = "pack_quantity";
+            currentRowIndexRef.current = rowIndex;
           }
         }, 40);
       }
@@ -1451,8 +1979,8 @@ const contRect = container.getBoundingClientRect();
         setTimeout(() => {
           if (expiryRefs.current[rowIndex]) {
             expiryRefs.current[rowIndex].focus();
-            setCurrentField("expiry");
-            setCurrentRowIndex(rowIndex);
+            currentFieldRef.current = "expiry";
+            currentRowIndexRef.current = rowIndex;
           }
         }, 40);
       }
@@ -1477,11 +2005,133 @@ const contRect = container.getBoundingClientRect();
       setTimeout(() => {
         if (packQuantityRefs.current[rowIndex]) {
           packQuantityRefs.current[rowIndex].focus();
-          setCurrentField("pack_quantity");
-          setCurrentRowIndex(rowIndex);
+          currentFieldRef.current = "pack_quantity";
+          currentRowIndexRef.current = rowIndex;
         }
       }, 40);
     }
+  };
+
+  // Product picked in a row (named handler so memoized rows call it
+  // through apiRef with the latest form — no stale closures).
+  const handleProductSelect = async (index, val) => {
+    const list = Array.isArray(products) ? products : (Array.isArray(products?.data) ? products.data : []);
+    const selectedProduct = (val && typeof val === "object") ? val : list.find((p) => p?.id === val);
+    if (!selectedProduct) return;
+    upsertProducts([selectedProduct]);
+
+    const get = (obj, keys, d="") => {
+      for (const k of keys) {
+        const v = obj?.[k];
+        if (v !== undefined && v !== null && v !== "") return v;
+      }
+      return d;
+    };
+
+    const toNum = (x) => {
+      const n = Number(x);
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const packSize = toNum(get(selectedProduct, ["pack_size","packSize","packsize"]));
+    const packPurchase = toNum(get(selectedProduct, ["pack_purchase_price","packPurchasePrice"]));
+    const unitPurchase = toNum(get(selectedProduct, ["unit_purchase_price","unitPurchasePrice"])) ?? ((packPurchase != null && packSize) ? (packPurchase / packSize) : null);
+    const packSale = toNum(get(selectedProduct, ["pack_sale_price","packSalePrice"]));
+    const unitSale = toNum(get(selectedProduct, ["unit_sale_price","unitSalePrice"])) ?? ((packSale != null && packSize) ? (packSale / packSize) : null);
+    // Get wholesale prices from product
+    const wholeSalePack = toNum(get(selectedProduct, ["whole_sale_pack_price","wholeSalePackPrice"]));
+    const wholeSaleUnit = toNum(get(selectedProduct, ["whole_sale_unit_price","wholeSaleUnitPrice"])) ?? ((wholeSalePack != null && packSize) ? (wholeSalePack / packSize) : null);
+    const margin = get(selectedProduct, ["margin","margin_percentage","marginPercent"], "");
+    const avg = get(selectedProduct, ["avg_price","average_price","avgPrice"], "");
+
+    // Fetch batches for the selected product into batchesByProduct
+    let fetchedBatches = [];
+    if (selectedProduct?.id) {
+      fetchedBatches = await fetchProductBatches(selectedProduct.id);
+    }
+
+    const assignedBatches = (fetchedBatches || []).filter(
+      (b) => !b.is_unbatched && b.batch_number && String(b.batch_number).trim() !== ""
+    );
+    const hasAssignedBatches = assignedBatches.length > 0;
+
+    // Preserve if re-selecting same product; if product has no assigned batches, auto-select unassigned
+    const isSameProduct = String(form.items[index]?.product_id) === String(selectedProduct?.id);
+    const batch = isSameProduct ? form.items[index]?.batch || "" : "";
+    const expiry = isSameProduct ? form.items[index]?.expiry || "" : "";
+    const isUnbatched = isSameProduct
+      ? Boolean(form.items[index]?.is_unbatched)
+      : (!hasAssignedBatches);
+
+    const newItems = [...form.items];
+    // Tax zone auto-fills from this product's profile
+    // (0 when it has none); the row stays editable and
+    // turns Custom when it differs from the profile.
+    const taxProfile = taxProfileFromProduct(selectedProduct);
+    // Row Adv% = bottom Adv % all = Settings auto
+    // rate (one interchangeable invoice rate); the
+    // product profile Adv% only fills when neither
+    // an invoice baseline nor Settings applies.
+    const settingsRate = settingsPurchaseAdvRate(
+      advanceTaxSettings, selectedSupplier);
+    if (advAllAppliedRef.current !== null) {
+      taxProfile.adv_tax_rate = advAllAppliedRef.current;
+    } else if (settingsRate !== null) {
+      taxProfile.adv_tax_rate = settingsRate;
+    }
+    const prepared = {
+      ...newItems[index],
+      ...taxProfile,
+      _adv_exception: false,
+      _tax_profile: taxProfile,
+      purchase_order_item_id: isSameProduct ? (newItems[index]?.purchase_order_item_id ?? null) : null,
+      product_id: selectedProduct?.id || "",
+      product: selectedProduct,
+      pack_size: packSize ?? "",
+      pack_purchase_price: zeroToEmpty(packPurchase),
+      unit_purchase_price: unitPurchase ?? "",
+      pack_sale_price: zeroToEmpty(packSale),
+      unit_sale_price: unitSale ?? "",
+      whole_sale_pack_price: zeroToEmpty(wholeSalePack),
+      whole_sale_unit_price: wholeSaleUnit ?? "",
+      whole_sale_margin: "",
+      batch: batch,
+      expiry: expiry,
+      is_unbatched: isUnbatched,
+      pack_quantity: "",
+      unit_quantity: "",
+      pack_bonus: "",
+      unit_bonus: "",
+      item_discount_percentage: "",
+      margin: margin ?? "",
+      sub_total: "",
+      avg_price: avg ?? "",
+      quantity: "",
+    };
+
+    newItems[index] = recalcItem(prepared, "product");
+    let nextForm = { ...form, items: newItems };
+    nextForm = recalcFooter(nextForm, "items");
+    if (!paidTouched && nextForm.invoice_type !== "credit") nextForm.total_paid = nextForm.total_amount ?? "";
+    setForm(nextForm);
+    
+    // Focus on batch field if product has assigned batches, else shift directly to quantity
+    setTimeout(() => {
+      if (hasAssignedBatches) {
+        if (batchRefs.current[index]) {
+          batchRefs.current[index].focus();
+          batchRefs.current[index].openMenu?.();
+          currentFieldRef.current = "batch";
+          currentRowIndexRef.current = index;
+        }
+      } else {
+        if (packQuantityRefs.current[index]) {
+          packQuantityRefs.current[index].focus();
+          currentFieldRef.current = "pack_quantity";
+          currentRowIndexRef.current = index;
+        }
+      }
+    }, 50);
   };
 
   const handleSubmit = async (e) => {
@@ -1796,13 +2446,7 @@ const contRect = container.getBoundingClientRect();
     }
   };
 
-  // Common anti-autofill props to spread on inputs
-  const antiFill = {
-    autoComplete: "off",
-    autoCorrect: "off",
-    autoCapitalize: "off",
-    spellCheck: false,
-  };
+  const antiFill = ANTI_FILL;
 
   // Get dark mode state and theme colors
   const { isDark, theme } = useTheme();
@@ -1943,6 +2587,63 @@ const contRect = container.getBoundingClientRect();
     }),
   }), [isDark, themeColors]);
 
+  // Dynamic Enter stop numbers: taxes are stops 8..(7+visible), Sale
+  // and Wholesale follow them (hidden tax columns shift the numbers).
+  const saleStop = 8 + visibleTaxDefs.length;
+  const wholesaleStop = saleStop + 1;
+
+  // Stable callbacks so header/footer selectors skip keystroke renders.
+  const handlePaymentAccountChange = useCallback(({ payment_method, account_id }) => {
+    setForm((prev) => ({ ...prev, payment_method, account_id }));
+  }, []);
+  const applyArrangementRef = useRef(applyArrangement);
+  applyArrangementRef.current = applyArrangement;
+  const arrangeSelect = useMemo(() => (
+    <Select
+      aria-label="Purchase invoice arrangement on save"
+      options={[
+        ...(arrangement === 'custom' ? [{ value: 'custom', label: 'Custom order (moved manually)' }] : []),
+        ...[...new Set(purchaseInvoiceArrangements.map(option => option.group))].map(group => ({
+          label: group,
+          options: purchaseInvoiceArrangements
+            .filter(option => option.group === group)
+            .map(option => ({
+              value: option.id,
+              label: option.id === 'original' && remembersSupplierOrder ? 'Saved supplier order' : option.label,
+            })),
+        }))
+      ]}
+      value={
+        arrangement === 'custom'
+          ? { value: 'custom', label: 'Custom order (moved manually)' }
+          : purchaseInvoiceArrangements.map(o => ({
+              value: o.id,
+              label: o.id === 'original' && remembersSupplierOrder ? 'Saved supplier order' : o.label
+            })).find(o => o.value === arrangement)
+      }
+      onChange={opt => applyArrangementRef.current(opt?.value)}
+      styles={paymentSelectStyles}
+      isSearchable={false}
+      menuPlacement="auto"
+    />
+  ), [arrangement, remembersSupplierOrder, paymentSelectStyles]);
+
+  // Latest-api for memoized rows (see apiRef declaration).
+  apiRef.current = {
+    handleItemChange, priceChange, priceBlur, handleKeyDown,
+    handleProductKeyDown, handleProductSelect, handleBatchSelect,
+    toggleGstClaimable, removeItem, fetchProducts,
+    startRowDrag: dnd.startRowDrag, keyMoveRow: dnd.keyMoveRow,
+    startGroupDrag: dnd.startGroupDrag, keyMoveGroup: dnd.keyMoveGroup,
+    refs: {
+      productSearchRefs, batchRefs, expiryRefs, packQuantityRefs,
+      unitQuantityRefs, packPurchasePriceRefs, unitPurchasePriceRefs,
+      itemDiscountRefs, packBonusRefs, unitBonusRefs, packSalePriceRefs,
+      unitSalePriceRefs, wholeSalePackPriceRefs, wholeSaleUnitPriceRefs,
+      taxRefs, taxAmountRefs,
+    },
+  };
+
   return (
     <form
       className="purchase-entry flex flex-col h-auto lg:h-[calc(100dvh-84px)]"
@@ -1984,7 +2685,7 @@ const contRect = container.getBoundingClientRect();
             <div className="flex items-baseline gap-2 min-w-0 truncate">
               <h2 className="purchase-entry-title text-sm font-semibold leading-none">Purchase Invoice</h2>
               <span className="products-subtitle text-[10px] hidden sm:inline truncate">
-                Enter = pack fields · Tab = pack + unit · Alt+U units · F6 taxes · Alt+S save
+                Enter = pack → taxes → sale · Tab = pack + unit · Alt+U units · F6 taxes · Alt+S save
               </span>
             </div>
           </div>
@@ -2236,7 +2937,7 @@ const contRect = container.getBoundingClientRect();
             <kbd className="rounded border border-white/40 dark:border-slate-400 px-1 text-[9px] font-semibold leading-4">Insert</kbd>
           </button>
           <span className="text-gray-500 dark:text-slate-400 truncate hidden xl:inline">
-            Enter = pack → taxes · Tab = pack → unit · Alt+U units · F6 taxes
+            Enter = pack → taxes → sale · Tab = pack → unit · Alt+U units · F6 taxes
             {remembersSupplierOrder && ` · Order remembered for ${selectedSupplier?.name || 'supplier'}`}
           </span>
           {unitModeRow !== null && (
@@ -2263,33 +2964,7 @@ const contRect = container.getBoundingClientRect();
         <label className="flex flex-wrap items-center gap-1.5 text-[11px] w-full sm:w-auto shrink-0">
           <span className="font-medium text-gray-600 dark:text-slate-300">Arrange products</span>
           <div className="w-full sm:w-44 text-left">
-            <Select
-              aria-label="Purchase invoice arrangement on save"
-              options={[
-                ...(arrangement === 'custom' ? [{ value: 'custom', label: 'Custom order (moved manually)' }] : []),
-                ...[...new Set(purchaseInvoiceArrangements.map(option => option.group))].map(group => ({
-                  label: group,
-                  options: purchaseInvoiceArrangements
-                    .filter(option => option.group === group)
-                    .map(option => ({
-                      value: option.id,
-                      label: option.id === 'original' && remembersSupplierOrder ? 'Saved supplier order' : option.label,
-                    })),
-                }))
-              ]}
-              value={
-                arrangement === 'custom'
-                  ? { value: 'custom', label: 'Custom order (moved manually)' }
-                  : purchaseInvoiceArrangements.map(o => ({
-                      value: o.id,
-                      label: o.id === 'original' && remembersSupplierOrder ? 'Saved supplier order' : o.label
-                    })).find(o => o.value === arrangement)
-              }
-              onChange={opt => applyArrangement(opt?.value)}
-              styles={paymentSelectStyles}
-              isSearchable={false}
-              menuPlacement="auto"
-            />
+            {arrangeSelect}
           </div>
           <button type="button" className="g-btn-ghost theme-btn-tertiary px-2 py-0.5 text-[11px] font-semibold" onClick={() => applyArrangement(arrangement)}>Apply Sort</button>
         </label>
@@ -2306,11 +2981,11 @@ const contRect = container.getBoundingClientRect();
             <col style={{ width: 74 }} />
             <col style={{ width: 32 }} />
             <col style={{ width: 50 }} />
-            <col style={{ width: 74 }} />
-            <col style={{ width: hasWholesale ? 76 : 0 }} className={!hasWholesale ? 'hidden' : ''} />
             {visibleTaxDefs.map((def) => (
               <col key={def.key} style={{ width: def.width }} />
             ))}
+            <col style={{ width: 74 }} />
+            <col style={{ width: hasWholesale ? 76 : 0 }} className={!hasWholesale ? 'hidden' : ''} />
             <col style={{ width: 62 }} />
             <col style={{ width: 60 }} />
             <col style={{ width: 76 }} />
@@ -2325,13 +3000,13 @@ const contRect = container.getBoundingClientRect();
               <th className="border purchase-th-editable" title="Pack purchase price on top (Enter stop 5); unit price auto under it — Tab or Alt+U edits the unit">Purchase P/U<span className="purchase-stop">⏎ 5 pack</span><span className="purchase-stop">unit · Alt+U</span></th>
               <th className="border purchase-th-editable">Disc%<span className="purchase-stop">⏎ 6</span></th>
               <th className="border purchase-th-editable" title="Pack bonus on top (Enter stop 7); unit bonus auto under it — Tab or Alt+U edits the unit">Bonus P/U<span className="purchase-stop">⏎ 7 pack</span><span className="purchase-stop">unit · Alt+U</span></th>
-              <th className="border purchase-th-editable" title="Pack sale price on top (Enter stop 8); unit sale auto under it — Tab or Alt+U edits the unit">Sale P/U<span className="purchase-stop">⏎ 8 pack</span><span className="purchase-stop">unit · Alt+U</span></th>
-              <th className={`border purchase-th-editable ${!hasWholesale ? 'hidden' : ''}`} title="Wholesale pack price on top (Enter stop 9); wholesale unit auto under it — Tab or Alt+U edits the unit">Wholesale P/U<span className="purchase-stop">⏎ 9 pack</span><span className="purchase-stop">unit · Alt+U</span></th>
-              {visibleTaxDefs.map((def) => (
-                <th key={def.key} className="border purchase-th-tax" title={`Tax % — this product: ${def.label} % from its profile, editable with F6 / Alt+${PURCHASE_TAX_DEFS.indexOf(def) + 1}`}>
-                  {def.header}<span className="purchase-stop purchase-stop-tax">F6</span><span className="purchase-stop purchase-stop-tax">{curSym || "Amt"} ↓</span>
+              {visibleTaxDefs.map((def, taxIdx) => (
+                <th key={def.key} className="border purchase-th-tax" title={`Tax % — this product: ${def.label} % from its profile (Enter stop ${8 + taxIdx}), editable with F6 / Alt+${PURCHASE_TAX_DEFS.indexOf(def) + 1}`}>
+                  {def.header}<span className="purchase-stop purchase-stop-tax">⏎ {8 + taxIdx}</span><span className="purchase-stop purchase-stop-tax">{curSym || "Amt"} ↓</span>
                 </th>
               ))}
+              <th className="border purchase-th-editable" title={`Pack sale price on top (Enter stop ${saleStop}, after taxes); unit sale auto under it — Tab or Alt+U edits the unit`}>Sale P/U<span className="purchase-stop">⏎ {saleStop} pack</span><span className="purchase-stop">unit · Alt+U</span></th>
+              <th className={`border purchase-th-editable ${!hasWholesale ? 'hidden' : ''}`} title={`Wholesale pack price on top (Enter stop ${wholesaleStop}); wholesale unit auto under it — Tab or Alt+U edits the unit`}>Wholesale P/U<span className="purchase-stop">⏎ {wholesaleStop} pack</span><span className="purchase-stop">unit · Alt+U</span></th>
               <th className="border purchase-th-readonly" title="Retail Margin % on top, Wholesale Margin % under it. Margin cost = Avg Cost + Advance tax per unit (Adv deducted once). Avg Cost itself = goods + non-claimable GST + Further + FED; claimable GST and WHT enter neither">Margin/W.S.<span className="purchase-stop">auto</span></th>
               <th className="border purchase-th-readonly" title="Average landed unit cost: goods after discounts + non-claimable GST/Further/FED, spread over paid + bonus. Claimable GST, Advance tax and WHT are not stock cost">Avg Cost<span className="purchase-stop">auto</span></th>
               <th className="border purchase-th-readonly" title="Row total: goods + taxes − WHT (Auto)">Sub Total<span className="purchase-stop">auto</span></th>
@@ -2341,587 +3016,38 @@ const contRect = container.getBoundingClientRect();
           <tbody>
             {arrangedRows.map(({ item, index: i, brand_name, product_name }) => {
               const rowKey = getRowKey(item);
-              const rowProduct = productIndex(products).get(String(item.product_id)) || item.product;
-              const taxCustom = isCustomTaxRow(item, rowProduct);
-              // Product meta line: brand · pack size · tax summary.
-              const metaBrand = brand_name || rowProduct?.brand?.name || rowProduct?.brand_name || "";
-              const packSizeNum = Number(item.pack_size) || 0;
-              const metaPack = packSizeNum > 1 ? `Pack ${packSizeNum}` : packSizeNum === 1 ? "Single" : "";
-              const metaTaxParts = PURCHASE_TAX_DEFS
-                .filter((def) => Number(item[def.rateField]) > 0)
-                .map((def) => `${META_TAX_LABEL[def.key]} ${formatRate(item[def.rateField])}%`);
-              const metaTax = taxCustom
-                ? "CUSTOM tax"
-                : metaTaxParts.length
-                  ? metaTaxParts.join(" + ")
-                  : item.product_id ? "Tax exempt" : "";
-              const productMeta = [metaBrand, metaPack, metaTax].filter(Boolean).join(" · ");
+              const rowProduct = productsById.get(String(item.product_id)) || item.product;
+              const groupPos = dnd.groupStart.has(i) ? dnd.groupStart.get(i) : null;
               return (
-              <Fragment key={rowKey}>
-                {dnd.groupStart.has(i) && (() => {
-                  const groupPos = dnd.groupStart.get(i);
-                  const brandLabel = brand_name || 'No Brand';
-                  return (
-                    <tr key={`brand-heading-${rowKey}`} className={`purchase-invoice-brand-heading ${dnd.headingDropClass(groupPos)} ${dnd.isDragging(i) ? 'dnd-dragging' : ''}`} data-dnd-group={groupPos}>
-                      <th colSpan={12 + (hasWholesale ? 1 : 0) + visibleTaxDefs.length} scope="rowgroup">
-                        <span className="inline-flex items-center gap-2">
-                          {dnd.groups.length > 1 && (
-                            <button type="button" className="invoice-drag-handle" onPointerDown={e => dnd.startGroupDrag(e, groupPos, brandLabel)} onKeyDown={e => dnd.keyMoveGroup(e, groupPos)} aria-label={`Move brand ${brandLabel}. Drag, or use arrow up and down keys.`} title="Drag to move this whole brand">
-                              <DragGripIcon />
-                            </button>
-                          )}
-                          {brandLabel}
-                          <span className="font-normal opacity-60">· {dnd.groups[groupPos]?.indices.length || 0}</span>
-                        </span>
-                      </th>
-                    </tr>
-                  );
-                })()}
-              <tr key={rowKey} id={invoiceErrors.rowId(i)} data-dnd-row={item.product_id ? i : undefined} aria-invalid={invoiceErrors.rowMessages(i).length > 0 || undefined} className={`invoice-repeater-row text-center ${unitModeRow === i ? "purchase-unit-mode-row" : ""} ${taxCustom ? "purchase-tax-custom-row" : ""} ${invoiceErrors.rowMessages(i).length ? "invoice-row-invalid" : ""} ${item.product_id ? dnd.rowDropClass(i) : ""} ${item.product_id && dnd.isDragging(i) ? "dnd-dragging" : ""}`}>
-                {/* Row number / drag / delete — tabIndex -1 keeps the
-                    Tab path pack -> unit -> next pack with no stops here. */}
-                <td className="invoice-cell-index-actions border">
-                  <div className="purchase-row-index">
-                    <span className="lg:hidden text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Item #{i + 1}</span>
-                    <span className="purchase-row-number" aria-hidden="true">{i + 1}</span>
-                    <span className="purchase-row-actions">
-                      {item.product_id && (
-                        <button type="button" tabIndex={-1} className="invoice-drag-handle" onPointerDown={e => dnd.startRowDrag(e, i, product_name || `Item ${i + 1}`)} onKeyDown={e => dnd.keyMoveRow(e, i)} aria-label={`Move ${product_name || `item ${i + 1}`}. Drag, or use arrow up and down keys.`} title="Drag to reorder">
-                          <DragGripIcon />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => removeItem(i)}
-                        className="products-row-action products-row-delete"
-                        aria-label={`Remove item ${i + 1}`}
-                        title="Remove item"
-                      >
-                        <TrashIcon aria-hidden="true" className="w-3.5 h-3.5" />
-                      </button>
-                    </span>
-                  </div>
-                </td>
-
-                {/* Product Search Input */}
-                <td data-label="Product *" className="invoice-cell-product purchase-cell-product border text-left">
-                  <InvoiceRowError messages={invoiceErrors.rowMessages(i)} />
-                  <div className="flex items-center gap-1">
-                  <div className="flex-1 min-w-0" ref={(el) => (productSearchRefs.current[i] = el)}>
-                    <ProductSearchInput
-                      value={productIndex(products).get(String(item.product_id)) || item.product || (item.product_name ? { id: item.product_id, name: item.product_name } : item.product_id)}
-                      onChange={async (val) => {
-                        const list = Array.isArray(products) ? products : (Array.isArray(products?.data) ? products.data : []);
-                        const selectedProduct = (val && typeof val === "object") ? val : list.find((p) => p?.id === val);
-                        if (!selectedProduct) return;
-                        upsertProducts([selectedProduct]);
-
-                        const get = (obj, keys, d="") => {
-                          for (const k of keys) {
-                            const v = obj?.[k];
-                            if (v !== undefined && v !== null && v !== "") return v;
-                          }
-                          return d;
-                        };
-
-                        const toNum = (x) => {
-                          const n = Number(x);
-                          return Number.isFinite(n) ? n : null;
-                        };
-
-                        const packSize = toNum(get(selectedProduct, ["pack_size","packSize","packsize"]));
-                        const packPurchase = toNum(get(selectedProduct, ["pack_purchase_price","packPurchasePrice"]));
-                        const unitPurchase = toNum(get(selectedProduct, ["unit_purchase_price","unitPurchasePrice"])) ?? ((packPurchase != null && packSize) ? (packPurchase / packSize) : null);
-                        const packSale = toNum(get(selectedProduct, ["pack_sale_price","packSalePrice"]));
-                        const unitSale = toNum(get(selectedProduct, ["unit_sale_price","unitSalePrice"])) ?? ((packSale != null && packSize) ? (packSale / packSize) : null);
-                        // Get wholesale prices from product
-                        const wholeSalePack = toNum(get(selectedProduct, ["whole_sale_pack_price","wholeSalePackPrice"]));
-                        const wholeSaleUnit = toNum(get(selectedProduct, ["whole_sale_unit_price","wholeSaleUnitPrice"])) ?? ((wholeSalePack != null && packSize) ? (wholeSalePack / packSize) : null);
-                        const margin = get(selectedProduct, ["margin","margin_percentage","marginPercent"], "");
-                        const avg = get(selectedProduct, ["avg_price","average_price","avgPrice"], "");
-
-                        // Fetch batches for the selected product into batchesByProduct
-                        let fetchedBatches = [];
-                        if (selectedProduct?.id) {
-                          fetchedBatches = await fetchProductBatches(selectedProduct.id);
-                        }
-
-                        const assignedBatches = (fetchedBatches || []).filter(
-                          (b) => !b.is_unbatched && b.batch_number && String(b.batch_number).trim() !== ""
-                        );
-                        const hasAssignedBatches = assignedBatches.length > 0;
-
-                        // Preserve if re-selecting same product; if product has no assigned batches, auto-select unassigned
-                        const isSameProduct = String(form.items[i]?.product_id) === String(selectedProduct?.id);
-                        const batch = isSameProduct ? form.items[i]?.batch || "" : "";
-                        const expiry = isSameProduct ? form.items[i]?.expiry || "" : "";
-                        const isUnbatched = isSameProduct
-                          ? Boolean(form.items[i]?.is_unbatched)
-                          : (!hasAssignedBatches);
-
-                        const newItems = [...form.items];
-                        // Tax zone auto-fills from this product's profile
-                        // (0 when it has none); the row stays editable and
-                        // turns Custom when it differs from the profile.
-                        const taxProfile = taxProfileFromProduct(selectedProduct);
-                        // Row Adv% = bottom Adv % all = Settings auto
-                        // rate (one interchangeable invoice rate); the
-                        // product profile Adv% only fills when neither
-                        // an invoice baseline nor Settings applies.
-                        const settingsRate = settingsPurchaseAdvRate(
-                          advanceTaxSettings, selectedSupplier);
-                        if (advAllAppliedRef.current !== null) {
-                          taxProfile.adv_tax_rate = advAllAppliedRef.current;
-                        } else if (settingsRate !== null) {
-                          taxProfile.adv_tax_rate = settingsRate;
-                        }
-                        const prepared = {
-                          ...newItems[i],
-                          ...taxProfile,
-                          _adv_exception: false,
-                          _tax_profile: taxProfile,
-                          purchase_order_item_id: isSameProduct ? (newItems[i]?.purchase_order_item_id ?? null) : null,
-                          product_id: selectedProduct?.id || "",
-                          product: selectedProduct,
-                          pack_size: packSize ?? "",
-                          pack_purchase_price: zeroToEmpty(packPurchase),
-                          unit_purchase_price: unitPurchase ?? "",
-                          pack_sale_price: zeroToEmpty(packSale),
-                          unit_sale_price: unitSale ?? "",
-                          whole_sale_pack_price: zeroToEmpty(wholeSalePack),
-                          whole_sale_unit_price: wholeSaleUnit ?? "",
-                          whole_sale_margin: "",
-                          batch: batch,
-                          expiry: expiry,
-                          is_unbatched: isUnbatched,
-                          pack_quantity: "",
-                          unit_quantity: "",
-                          pack_bonus: "",
-                          unit_bonus: "",
-                          item_discount_percentage: "",
-                          margin: margin ?? "",
-                          sub_total: "",
-                          avg_price: avg ?? "",
-                          quantity: "",
-                        };
-
-                        newItems[i] = recalcItem(prepared, "product");
-                        let nextForm = { ...form, items: newItems };
-                        nextForm = recalcFooter(nextForm, "items");
-                        if (!paidTouched && nextForm.invoice_type !== "credit") nextForm.total_paid = nextForm.total_amount ?? "";
-                        setForm(nextForm);
-                        
-                        // Focus on batch field if product has assigned batches, else shift directly to quantity
-                        setTimeout(() => {
-                          if (hasAssignedBatches) {
-                            if (batchRefs.current[i]) {
-                              batchRefs.current[i].focus();
-                              batchRefs.current[i].openMenu?.();
-                              setCurrentField("batch");
-                              setCurrentRowIndex(i);
-                            }
-                          } else {
-                            if (packQuantityRefs.current[i]) {
-                              packQuantityRefs.current[i].focus();
-                              setCurrentField("pack_quantity");
-                              setCurrentRowIndex(i);
-                            }
-                          }
-                        }, 50);
-                      }}
-                      onKeyDown={(e) => handleProductKeyDown(e, i)}
-                      products={products}
-                      onRefreshProducts={fetchProducts}
-                    />
-                  </div>
-                  </div>
-                  <div
-                    className={`purchase-product-meta ${taxCustom ? "is-custom" : ""}`}
-                    title={taxCustom ? "Taxes edited on this invoice — they differ from the product profile" : productMeta || undefined}
-                  >
-                    {productMeta || "type name or scan barcode"}
-                  </div>
-                </td>
-
-                {/* Batch (Enter stop 2) */}
-                <td data-label="Batch" className="border purchase-single-cell">
-                  <BatchSearchInput
-                    ref={(el) => (batchRefs.current[i] = el)}
-                    mode="purchase"
-                    allowNew={true}
-                    value={
-                      item.batch
-                        ? item.batch
-                        : item.is_unbatched && item.product_id
-                        ? "[Unassigned Stock]"
-                        : ""
-                    }
-                    batches={batchesByProduct[item.product_id] || []}
-                    usedBatches={(usedBatchesByProduct.get(String(item.product_id)) || []).filter((entry) => entry.idx !== i).map((entry) => entry.batch)}
-                    onChange={(val, batchObj) => handleBatchSelect(i, val, batchObj)}
-                    onKeyDown={(e) => handleKeyDown(e, "batch", i)}
-                    placeholder="Batch..."
-                  />
-                </td>
-
-                {/* Expiry (Enter stop 3) */}
-                <td data-label="Expiry" className="border purchase-single-cell">
-                  <input
-                    ref={(el) => (expiryRefs.current[i] = el)}
-                    type="date"
-                    lang="en-GB"
-                    data-field="expiry"
-                    aria-label={`Expiry, row ${i + 1}`}
-                    value={item.expiry ?? ""}
-                    title={item.expiry || undefined}
-                    onChange={(e) => handleItemChange(i, "expiry", e.target.value)}
-                    onKeyDown={(e) => handleKeyDown(e, "expiry", i)}
-                    className="purchase-expiry-input"
-                    {...antiFill}
-                  />
-                </td>
-
-                {/* Qty P/U: pack big on top, unit small grey auto under it.
-                    Enter hits the pack only; Tab pack -> unit; Alt+U unit mode. */}
-                <td data-label="Qty P/U" className="border purchase-pack-unit-cell">
-                  <input
-                    ref={(el) => (packQuantityRefs.current[i] = el)}
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="0"
-                    data-field="pack_quantity"
-                    aria-label="Qty P/U pack, row {i + 1}"
-                    value={item.pack_quantity === 0 ? "" : item.pack_quantity}
-                    onChange={(e) => handleItemChange(i, "pack_quantity", e.target.value)}
-                    onKeyDown={(e) => handleKeyDown(e, "pack_quantity", i)}
-                    onFocus={(e) => e.target.select()}
-                    className="purchase-pack-input text-right"
-                    {...antiFill}
-                  />
-                  <div className="purchase-unit-line">
-                    <span aria-hidden="true">unit</span>
-                    <input
-                      ref={(el) => (unitQuantityRefs.current[i] = el)}
-                      type="text"
-                      inputMode="decimal"
-                      placeholder="0"
-                      data-field="unit_quantity"
-                      aria-label="Qty P/U unit, row {i + 1}"
-                      title="Unit value — auto from pack; edit here (Tab / Alt+U) and the pack value back-calculates"
-                      value={item.unit_quantity === 0 ? "" : item.unit_quantity}
-                      onChange={(e) => handleItemChange(i, "unit_quantity", e.target.value)}
-                      onKeyDown={(e) => handleKeyDown(e, "unit_quantity", i)}
-                      onFocus={(e) => e.target.select()}
-                      className="purchase-unit-input text-right"
-                      {...antiFill}
-                    />
-                  </div>
-                </td>
-
-                {/* Purchase P/U: pack big on top, unit small grey auto under it.
-                    Enter hits the pack only; Tab pack -> unit; Alt+U unit mode. */}
-                <td data-label="Purchase P/U" className="border purchase-pack-unit-cell">
-                  <input
-                    ref={(el) => (packPurchasePriceRefs.current[i] = el)}
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="0.00"
-                    data-field="pack_purchase_price"
-                    aria-label="Purchase P/U pack, row {i + 1}"
-                    value={priceValue(i, "pack_purchase_price", item.pack_purchase_price, true)}
-                    onChange={(e) => priceChange(i, "pack_purchase_price", e.target.value)}
-                    onKeyDown={(e) => handleKeyDown(e, "pack_purchase_price", i)}
-                    onFocus={(e) => priceFocus(e, i, "pack_purchase_price", item.pack_purchase_price, true)}
-                    onBlur={() => priceBlur(i, "pack_purchase_price")}
-                    className="purchase-pack-input text-right"
-                    {...antiFill}
-                  />
-                  <div className="purchase-unit-line">
-                    <span aria-hidden="true">unit</span>
-                    <input
-                      ref={(el) => (unitPurchasePriceRefs.current[i] = el)}
-                      type="text"
-                      inputMode="decimal"
-                      placeholder="0.00"
-                      data-field="unit_purchase_price"
-                      aria-label="Purchase P/U unit, row {i + 1}"
-                      title="Unit value — auto from pack; edit here (Tab / Alt+U) and the pack value back-calculates"
-                      value={priceValue(i, "unit_purchase_price", item.unit_purchase_price, false)}
-                      onChange={(e) => priceChange(i, "unit_purchase_price", e.target.value)}
-                      onKeyDown={(e) => handleKeyDown(e, "unit_purchase_price", i)}
-                      onFocus={(e) => priceFocus(e, i, "unit_purchase_price", item.unit_purchase_price, false)}
-                    onBlur={() => priceBlur(i, "unit_purchase_price")}
-                      className="purchase-unit-input text-right"
-                      {...antiFill}
-                    />
-                  </div>
-                </td>
-
-                {/* Disc % (Enter stop 6, single — no unit partner) */}
-                <td data-label="Disc %" className="border purchase-single-cell">
-                  <input
-                    ref={(el) => (itemDiscountRefs.current[i] = el)}
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="0"
-                    data-field="item_discount"
-                    aria-label={`Discount percent, row ${i + 1}`}
-                    value={item.item_discount_percentage ?? ""}
-                    onChange={(e) =>
-                      handleItemChange(i, "item_discount_percentage", e.target.value)
-                    }
-                    onKeyDown={(e) => handleKeyDown(e, "item_discount", i)}
-                    onFocus={(e) => e.target.select()}
-                    className="purchase-pack-input text-center"
-                    {...antiFill}
-                  />
-                </td>
-
-                {/* Bonus P/U: pack big on top, unit small grey auto under it.
-                    Enter hits the pack only; Tab pack -> unit; Alt+U unit mode. */}
-                <td data-label="Bonus P/U" className="border purchase-pack-unit-cell">
-                  <input
-                    ref={(el) => (packBonusRefs.current[i] = el)}
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="0"
-                    data-field="pack_bonus"
-                    aria-label="Bonus P/U pack, row {i + 1}"
-                    value={item.pack_bonus === 0 ? "" : item.pack_bonus}
-                    onChange={(e) => handleItemChange(i, "pack_bonus", e.target.value)}
-                    onKeyDown={(e) => handleKeyDown(e, "pack_bonus", i)}
-                    onFocus={(e) => e.target.select()}
-                    className="purchase-pack-input text-right"
-                    {...antiFill}
-                  />
-                  <div className="purchase-unit-line">
-                    <span aria-hidden="true">unit</span>
-                    <input
-                      ref={(el) => (unitBonusRefs.current[i] = el)}
-                      type="text"
-                      inputMode="decimal"
-                      placeholder="0"
-                      data-field="unit_bonus"
-                      aria-label="Bonus P/U unit, row {i + 1}"
-                      title="Unit value — auto from pack; edit here (Tab / Alt+U) and the pack value back-calculates"
-                      value={item.unit_bonus === 0 ? "" : item.unit_bonus}
-                      onChange={(e) => handleItemChange(i, "unit_bonus", e.target.value)}
-                      onKeyDown={(e) => handleKeyDown(e, "unit_bonus", i)}
-                      onFocus={(e) => e.target.select()}
-                      className="purchase-unit-input text-right"
-                      {...antiFill}
-                    />
-                  </div>
-                </td>
-
-                {/* Sale P/U: pack big on top, unit small grey auto under it.
-                    Enter hits the pack only; Tab pack -> unit; Alt+U unit mode. */}
-                <td data-label="Sale P/U" className="border purchase-pack-unit-cell">
-                  <input
-                    ref={(el) => (packSalePriceRefs.current[i] = el)}
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="0.00"
-                    data-field="pack_sale_price"
-                    aria-label="Sale P/U pack, row {i + 1}"
-                    value={priceValue(i, "pack_sale_price", item.pack_sale_price, true)}
-                    onChange={(e) => priceChange(i, "pack_sale_price", e.target.value)}
-                    onKeyDown={(e) => handleKeyDown(e, "pack_sale_price", i)}
-                    onFocus={(e) => priceFocus(e, i, "pack_sale_price", item.pack_sale_price, true)}
-                    onBlur={() => priceBlur(i, "pack_sale_price")}
-                    className="purchase-pack-input text-right"
-                    {...antiFill}
-                  />
-                  <div className="purchase-unit-line">
-                    <span aria-hidden="true">unit</span>
-                    <input
-                      ref={(el) => (unitSalePriceRefs.current[i] = el)}
-                      type="text"
-                      inputMode="decimal"
-                      placeholder="0.00"
-                      data-field="unit_sale_price"
-                      aria-label="Sale P/U unit, row {i + 1}"
-                      title="Unit value — auto from pack; edit here (Tab / Alt+U) and the pack value back-calculates"
-                      value={priceValue(i, "unit_sale_price", item.unit_sale_price, false)}
-                      onChange={(e) => priceChange(i, "unit_sale_price", e.target.value)}
-                      onKeyDown={(e) => handleKeyDown(e, "unit_sale_price", i)}
-                      onFocus={(e) => priceFocus(e, i, "unit_sale_price", item.unit_sale_price, false)}
-                    onBlur={() => priceBlur(i, "unit_sale_price")}
-                      className="purchase-unit-input text-right"
-                      {...antiFill}
-                    />
-                  </div>
-                </td>
-
-                {/* Wholesale P/U: pack big on top, unit small grey auto under it.
-                    Enter hits the pack only; Tab pack -> unit; Alt+U unit mode. */}
-                <td data-label="Wholesale P/U" className={`border purchase-pack-unit-cell ${!hasWholesale ? 'hidden' : ''}`}>
-                  <input
-                    ref={(el) => (wholeSalePackPriceRefs.current[i] = el)}
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="0.00"
-                    data-field="whole_sale_pack_price"
-                    aria-label="Wholesale P/U pack, row {i + 1}"
-                    value={priceValue(i, "whole_sale_pack_price", item.whole_sale_pack_price, true)}
-                    onChange={(e) => priceChange(i, "whole_sale_pack_price", e.target.value)}
-                    onKeyDown={(e) => handleKeyDown(e, "whole_sale_pack_price", i)}
-                    onFocus={(e) => priceFocus(e, i, "whole_sale_pack_price", item.whole_sale_pack_price, true)}
-                    onBlur={() => priceBlur(i, "whole_sale_pack_price")}
-                    className="purchase-pack-input text-right"
-                    {...antiFill}
-                  />
-                  <div className="purchase-unit-line">
-                    <span aria-hidden="true">unit</span>
-                    <input
-                      ref={(el) => (wholeSaleUnitPriceRefs.current[i] = el)}
-                      type="text"
-                      inputMode="decimal"
-                      placeholder="0.00"
-                      data-field="whole_sale_unit_price"
-                      aria-label="Wholesale P/U unit, row {i + 1}"
-                      title="Unit value — auto from pack; edit here (Tab / Alt+U) and the pack value back-calculates"
-                      value={priceValue(i, "whole_sale_unit_price", item.whole_sale_unit_price, false)}
-                      onChange={(e) => priceChange(i, "whole_sale_unit_price", e.target.value)}
-                      onKeyDown={(e) => handleKeyDown(e, "whole_sale_unit_price", i)}
-                      onFocus={(e) => priceFocus(e, i, "whole_sale_unit_price", item.whole_sale_unit_price, false)}
-                    onBlur={() => priceBlur(i, "whole_sale_unit_price")}
-                      className="purchase-unit-input text-right"
-                      {...antiFill}
-                    />
-                  </div>
-                </td>
-
-                {/* Tax zone (Design B): % on top, Rs amount under it —
-                    interchangeable like pack/unit. Edit % and the Rs
-                    calculates; edit Rs and the % calculates. Enter
-                    walks % -> next % skipping amounts (F6 / Alt+1-5
-                    enter the zone); Tab walks % -> Rs -> next %. */}
-                {visibleTaxDefs.map((def) => (
-                  <td key={def.key} data-label={`${def.label} % / ${curSym || "amount"}`} className="border purchase-tax-cell">
-                    <div className="flex items-center gap-0.5">
-                      <input
-                        ref={(el) => (taxRefs.current[def.rateField][i] = el)}
-                        type="text"
-                        inputMode="decimal"
-                        placeholder="0"
-                        data-field={def.rateField}
-                        aria-label={`${def.label} percent for row ${i + 1}`}
-                        title={`${def.label} ${formatTaxRateDisplay(item[def.rateField])}% = ${curBefore && curSym ? `${curSym} ` : ""}${formatPriceDisplay(item[def.amountField] || 0)}${!curBefore && curSym ? ` ${curSym}` : ""}${def.key === "gst" ? (isClaimable(item.gst_claimable) ? " (claimable — receivable, not in Avg Cost/margin)" : " (not claimable — in Avg Cost, reduces margin)") : def.key === "adv" ? " (advance withholding tax — same rate as Adv % all below; added to payable once, deducted from margin once, not in Avg Cost)" : def.key === "wht" ? " (withheld from supplier — deducted from payable once, not in Avg Cost/margin)" : " (in Avg Cost, reduces margin)"} — edit % or the ${curSym || "currency"} amount below, the other calculates`}
-                        value={taxRateValue(i, def.rateField, item[def.rateField] ?? 0)}
-                        onChange={(e) => priceChange(i, def.rateField, e.target.value)}
-                        onKeyDown={(e) => handleKeyDown(e, def.rateField, i)}
-                        onFocus={(e) => taxFocus(e, i, def.rateField, formatTaxRateDisplay(item[def.rateField] ?? 0))}
-                        onBlur={() => priceBlur(i, def.rateField)}
-                        className={`purchase-tax-input ${taxCustom ? "is-custom" : ""}`}
-                        {...antiFill}
-                      />
-                      {def.key === "gst" && (
-                        <button
-                          type="button"
-                          tabIndex={-1}
-                          onClick={() => toggleGstClaimable(i)}
-                          aria-pressed={isClaimable(item.gst_claimable)}
-                          aria-label={`GST claimable for row ${i + 1}`}
-                          title={isClaimable(item.gst_claimable)
-                            ? "GST claimable (input tax — not in cost). Click if not claimable."
-                            : "GST not claimable (in cost). Click if claimable."}
-                          className={`shrink-0 h-6 w-4 rounded text-[10px] font-bold leading-none ${isClaimable(item.gst_claimable)
-                            ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300"
-                            : "bg-gray-100 text-gray-400 dark:bg-slate-700 dark:text-slate-500"}`}
-                        >
-                          {isClaimable(item.gst_claimable) ? "✓" : "—"}
-                        </button>
-                      )}
-                    </div>
-                    <div className="purchase-tax-amount-line">
-                      {curBefore && curSym && <span aria-hidden="true">{curSym}</span>}
-                      <input
-                        ref={(el) => (taxAmountRefs.current[def.amountField][i] = el)}
-                        type="text"
-                        inputMode="decimal"
-                        placeholder="0.00"
-                        data-field={def.amountField}
-                        aria-label={`${def.label} amount${curSym ? ` in ${curSym}` : ""} for row ${i + 1}`}
-                        title={`${def.label} ${curSym || "currency"} amount — type the supplier-bill amount and the % above calculates`}
-                        value={taxAmountValue(i, def.amountField, item[def.amountField] ?? 0)}
-                        onChange={(e) => priceChange(i, def.amountField, e.target.value)}
-                        onKeyDown={(e) => handleKeyDown(e, def.amountField, i)}
-                        onFocus={(e) => taxFocus(e, i, def.amountField, formatPriceDisplay(item[def.amountField] ?? 0))}
-                        onBlur={() => priceBlur(i, def.amountField)}
-                        className={`purchase-tax-amount-input ${item._tax_amount_edited?.[def.key] ? "is-amount-edited" : ""}`}
-                        {...antiFill}
-                      />
-                      {!curBefore && curSym && <span aria-hidden="true">{curSym}</span>}
-                    </div>
-                  </td>
-                ))}
-
-                {/* Margin % with W.S. Margin under it (Read-only) */}
-                <td data-label="Margin %" className="border purchase-result-cell">
-                  <input
-                    type="text"
-                    readOnly
-                    tabIndex={-1}
-                    placeholder="—"
-                    data-field="margin"
-                    aria-label={`Margin percent, row ${i + 1}`}
-                    value={formatResult(item.margin)}
-                    className={`purchase-margin-input ${Number(item.margin) < 0 ? "is-negative" : ""}`}
-                    {...antiFill}
-                  />
-                  {hasWholesale && (
-                    <div className="purchase-unit-line">
-                      <span aria-hidden="true">ws</span>
-                      <input
-                        type="text"
-                        readOnly
-                        tabIndex={-1}
-                        placeholder="—"
-                        data-field="whole_sale_margin"
-                        aria-label={`Wholesale margin percent, row ${i + 1}`}
-                        value={formatResult(item.whole_sale_margin)}
-                        className="purchase-unit-input text-right"
-                        {...antiFill}
-                      />
-                    </div>
-                  )}
-                </td>
-
-                {/* Avg Cost (Read-only) */}
-                <td data-label="Avg Cost" className="border purchase-result-cell">
-                  <input
-                    type="text"
-                    value={formatResult(item.avg_price)}
-                    readOnly
-                    tabIndex={-1}
-                    placeholder="—"
-                    data-field="avg_price"
-                    aria-label={`Average cost, row ${i + 1}`}
-                    className="purchase-result-input text-right"
-                    {...antiFill}
-                  />
-                </td>
-
-                {/* Sub Total (Read-only) */}
-                <td data-label="Sub Total" className="invoice-cell-subtotal border purchase-result-cell">
-                  <input
-                    type="text"
-                    value={formatResult(item.sub_total)}
-                    readOnly
-                    tabIndex={-1}
-                    placeholder="0.00"
-                    data-field="sub_total"
-                    aria-label={`Sub total, row ${i + 1}`}
-                    className="purchase-result-input purchase-subtotal-input text-right"
-                    {...antiFill}
-                  />
-                </td>
-
-              </tr>
-              </Fragment>
+                <PurchaseInvoiceRow
+                  key={rowKey}
+                  rowKey={rowKey}
+                  item={item}
+                  i={i}
+                  brand_name={brand_name}
+                  product_name={product_name}
+                  rowProduct={rowProduct}
+                  taxCustom={isCustomTaxRow(item, rowProduct)}
+                  groupPos={groupPos}
+                  groupCount={groupPos !== null ? (dnd.groups[groupPos]?.indices.length || 0) : 0}
+                  showGroupDrag={dnd.groups.length > 1}
+                  headingClass={groupPos !== null ? dnd.headingDropClass(groupPos) : ""}
+                  headingDragging={groupPos !== null ? dnd.isDragging(i) : false}
+                  rowId={invoiceErrors.rowId(i)}
+                  rowErrors={invoiceErrors.rowMessages(i)}
+                  unitMode={unitModeRow === i}
+                  hasWholesale={hasWholesale}
+                  visibleTaxDefs={visibleTaxDefs}
+                  curSym={curSym}
+                  curBefore={curBefore}
+                  draft={priceDraft && priceDraft.key.startsWith(`${i}:`) ? priceDraft : null}
+                  products={products}
+                  batches={batchesByProduct[item.product_id] || EMPTY_LIST}
+                  usedBatches={(usedBatchesByProduct.get(String(item.product_id)) || []).filter((entry) => entry.idx !== i).map((entry) => entry.batch)}
+                  rowDropClass={item.product_id ? dnd.rowDropClass(i) : ""}
+                  isDragging={Boolean(item.product_id && dnd.isDragging(i))}
+                  apiRef={apiRef}
+                />
               );
             })}
           </tbody>
@@ -3093,13 +3219,7 @@ const contRect = container.getBoundingClientRect();
               <PaymentAccountSelector
                 paymentMethod={form.payment_method || "cash"}
                 accountId={form.account_id || null}
-                onChange={({ payment_method, account_id }) => {
-                  setForm((prev) => ({
-                    ...prev,
-                    payment_method,
-                    account_id,
-                  }));
-                }}
+                onChange={handlePaymentAccountChange}
                 layout="inline"
                 showBalance={true}
               />
