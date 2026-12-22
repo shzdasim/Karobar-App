@@ -765,17 +765,18 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
         // Malik (2026-12-17): extra product not on the PO is receivable
         // on the same receipt (purchase_order_item_id NULL, entered
         // prices/batch, no remaining cap, PO completion unchanged).
-        // Ordered lines keep their remaining paid-qty cap.
+        // Malik (2026-12-22): paid quantity on an ordered line may
+        // also exceed ordered/remaining (ordered 12, supplier sent
+        // 14) — the row stays linked to its PO line, received shows
+        // the true total, remaining floors at 0, and completion still
+        // requires every ordered line covered (extra never offsets a
+        // short line). Invoice calc/stock/money use entered quantity.
         // Malik (2026-12-18): bonus is NOT capped by the PO — supplier
         // may give bonus that was never ordered (ordered bonus 0), and
         // the user must be able to add it on receive. Bonus stocks in
         // free: sub_total charges paid units only and avg_price spreads
         // the net cost over paid + bonus (invoiceCalc), so cost/stock
         // stay correct. PO completion still only needs ordered bonus.
-        if (line && qty > line.remaining_quantity) {
-          errors[`items.${i}.unit_quantity`] = [`Only ${line.remaining_quantity} units remain to be received for ${line.product_name} (ordered ${line.ordered_quantity}, already received ${line.received_quantity}).`];
-          continue;
-        }
         if (qty + bonus <= 0) continue;
         const [pRows] = await conn.query('SELECT * FROM products WHERE id = ? LIMIT 1', [productId]);
         const p = pRows[0];

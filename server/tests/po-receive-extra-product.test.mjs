@@ -2,7 +2,8 @@
 // receivable on the same purchase invoice / PO receipt (supplier sent
 // extra). Extra rows stock in at entered prices/batch, count in totals,
 // purchase_order_item_id NULL, and never change PO completion (ordered
-// lines only). Ordered-line caps and stale PO-item links still 422.
+// lines only). Paid qty over ordered also saves (Malik 2026-12-22,
+// po-receive-over-quantity); stale PO-item links still 422.
 // Scratch SQLite only.
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -209,16 +210,20 @@ test('extra-only receipt is partially_received; ordered remainder still receivab
   assert.equal(dbq(`SELECT status FROM purchase_orders WHERE id=${po.id};`), 'received');
 });
 
-test('ordered cap and stale PO-item link still reject; invalid extra product rejects', async () => {
+test('paid qty over ordered saves; stale PO-item link and invalid extra product still reject', async () => {
   const sup = makeSupplier();
   const po = await makePo(sup, 20);
+  const stockA0 = stock(prodA);
   const over = await createPi(sup, po.id, [piItem(prodA, 30, 50, 100)]);
-  assert.equal(over.status, 422, JSON.stringify(over.json).slice(0, 400));
-  const stale = await createPi(sup, po.id, [
+  assert.equal(over.status, 201, JSON.stringify(over.json).slice(0, 400));
+  assert.equal(stock(prodA), stockA0 + 30, 'all 30 paid units stock in');
+  assert.equal(dbq(`SELECT status FROM purchase_orders WHERE id=${po.id};`), 'received');
+  const po2 = await makePo(sup, 20);
+  const stale = await createPi(sup, po2.id, [
     piItem(prodB, 10, 40, 90, { purchase_order_item_id: 999999 }),
   ]);
   assert.equal(stale.status, 422, JSON.stringify(stale.json).slice(0, 400));
-  const badExtra = await api(`/api/purchase-orders/${po.id}/receive`, {
+  const badExtra = await api(`/api/purchase-orders/${po2.id}/receive`, {
     method: 'POST',
     body: {
       payment_method: 'cash', posted_date: DATE, receipt_key: crypto.randomUUID(),
@@ -226,7 +231,7 @@ test('ordered cap and stale PO-item link still reject; invalid extra product rej
     },
   });
   assert.equal(badExtra.status, 422, JSON.stringify(badExtra.json).slice(0, 400));
-  assert.equal(dbq(`SELECT status FROM purchase_orders WHERE id=${po.id};`), 'ordered');
+  assert.equal(dbq(`SELECT status FROM purchase_orders WHERE id=${po2.id};`), 'ordered');
 });
 
 test('edit PO-generated invoice: resending receipt_key + adding extra product saves after PO received', async () => {

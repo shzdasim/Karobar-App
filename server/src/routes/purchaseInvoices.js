@@ -874,8 +874,6 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
           lineById.set(Number(it.id), enriched);
           if (!lineByProd.has(Number(it.product_id))) lineByProd.set(Number(it.product_id), enriched);
         }
-        const usedQty = new Map();
-        const usedBonus = new Map();
         for (let idx = 0; idx < data.items.length; idx++) {
           const row = data.items[idx];
           const line = row.purchase_order_item_id
@@ -900,23 +898,16 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
             vfail({ [`items.${idx}.product_id`]: [`Product #${row.product_id} is not on this purchase order.`] });
           }
           if (!row.purchase_order_item_id) row.purchase_order_item_id = line.id;
-          const reqQty = Number(row.unit_quantity ?? row.quantity ?? 0);
-          const reqBonus = Number(row.unit_bonus ?? 0);
-          const prevUsed = usedQty.get(Number(line.id)) || 0;
-          const prevUsedBonus = usedBonus.get(Number(line.id)) || 0;
-          if (prevUsed + reqQty > line.remaining_quantity) {
-            vfail({
-              [`items.${idx}.unit_quantity`]: [
-                `Only ${line.remaining_quantity} units remain to be received for ${line.product_name} (ordered ${line.ordered_quantity}, already received ${line.received_quantity}).`
-              ],
-            });
-          }
-          // Malik (2026-12-18): bonus beyond the PO's ordered bonus is
-          // allowed (supplier bonus often isn't on the order) — no cap
-          // here; paid qty above keeps its remaining cap. Bonus stocks
-          // in free and avg_price spreads net cost over paid + bonus.
-          usedQty.set(Number(line.id), prevUsed + reqQty);
-          usedBonus.set(Number(line.id), prevUsedBonus + reqBonus);
+          // Malik (2026-12-22): paid quantity beyond the ordered /
+          // remaining quantity is allowed (ordered 12, supplier sent
+          // 14). The row stays linked to its PO line, so received
+          // quantity shows the true total and remaining floors at 0;
+          // invoice calc/stock/money already use the entered quantity,
+          // and syncPurchaseOrderStatus completes only when every
+          // ordered line is covered (extra never offsets another line).
+          // Bonus beyond the PO's ordered bonus is likewise allowed
+          // (Malik 2026-12-18): it stocks in free and avg_price spreads
+          // net cost over paid + bonus.
         }
       } else {
         for (const row of data.items) delete row.purchase_order_item_id;

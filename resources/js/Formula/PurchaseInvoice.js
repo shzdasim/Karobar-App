@@ -333,8 +333,7 @@ export function recalcFooter(form, changedField = null) {
     const marginOf = (price) => (price > 0 && (totalUnits > 0 || costForMargin > 0)
       ? r2(((price - costForMargin) / price) * 100)
       : "");
-    return {
-      ...it,
+    const computed = {
       ...amounts,
       goods_net: r2(goodsNets[idx]),
       tax_base: base,
@@ -344,6 +343,10 @@ export function recalcFooter(form, changedField = null) {
       margin: marginOf(unitSale),
       whole_sale_margin: marginOf(wholeSaleUnit),
     };
+    // Identity-preserving: an unchanged row keeps its object, so the
+    // memoized grid row skips re-rendering on another row's keystroke.
+    if (it && Object.keys(computed).every((k) => it[k] === computed[k])) return it;
+    return { ...it, ...computed };
   });
 
   // --- Legacy invoice-level tax (pre per-item invoices only) ---

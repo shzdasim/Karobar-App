@@ -169,6 +169,9 @@ export function applyAdvRateToRows(items, rate, { preserveExceptions = false } =
     // Invoice rate becomes the row baseline: applying it is not a
     // per-product Custom edit (no remember-profile prompt for every
     // row); an exception edited afterwards differs and shows Custom.
+    // Identity-preserving when nothing changes (memoized grid rows).
+    if (item.adv_tax_rate === r && !item._adv_exception
+      && (!item._tax_profile || item._tax_profile.adv_tax_rate === r)) return item;
     const next = { ...item, adv_tax_rate: r, _adv_exception: false };
     if (item._tax_profile) {
       next._tax_profile = { ...item._tax_profile, adv_tax_rate: r };
@@ -197,6 +200,8 @@ export function markAdvExceptions(items, baselineRate) {
   return (items || []).map((item) => {
     if (!item?.product_id) return item;
     const exception = !sameRate(item.adv_tax_rate, baseline);
+    if (Boolean(item._adv_exception) === exception
+      && (!item._tax_profile || item._tax_profile.adv_tax_rate === baseline)) return item;
     const next = { ...item, _adv_exception: exception };
     if (item._tax_profile) {
       next._tax_profile = { ...item._tax_profile, adv_tax_rate: baseline };

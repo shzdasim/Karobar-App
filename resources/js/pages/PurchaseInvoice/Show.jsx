@@ -15,6 +15,8 @@ import { usePermissions, Guard } from "@/api/usePermissions.js";
 import PageSkeleton from "@/components/PageSkeleton.jsx";
 import { useTheme } from "@/context/ThemeContext";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
+import { useCurrency } from "@/context/CurrencyContext.jsx";
+import { PURCHASE_TAX_DEFS, formatTaxRateDisplay, isClaimable } from "@/utils/purchaseTax.js";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import PurchaseInvoiceSearch from "@/components/PurchaseInvoiceSearch.jsx";
 import DocumentHistoryModal from "@/components/DocumentHistoryModal.jsx";
@@ -62,6 +64,10 @@ export default function PurchaseInvoiceShow() {
 
   // Sale system setting to conditionally display wholesale fields
   const { hasWholesale } = useSaleSystem();
+  // Currency prefix/suffix from Settings (never hardcoded).
+  const { currencySymbol, currencyPosition } = useCurrency();
+  const curSym = (currencySymbol || "").trim();
+  const curBefore = currencyPosition !== "after";
 
   const fetchDrafts = async () => {
     try {
@@ -199,6 +205,31 @@ export default function PurchaseInvoiceShow() {
       totalBonusPacks: to2(totalBonusPacks),
       totalBonusUnits: Math.round(totalBonusUnits),
     };
+  }, [inv]);
+
+  // Split tax totals for the footer equation. Invoice snapshot fields are
+  // the saved truth; fall back to the item sums only when an invoice field
+  // is absent. Advance is counted once: advance_tax_amount IS the per-item
+  // Adv sum (or the legacy invoice-level advance when rows carry none).
+  // Legacy invoice tax_amount shows only when no per-item tax exists, so
+  // GST is never double-counted (server drops legacy tax in that case).
+  const taxTotals = useMemo(() => {
+    const items = inv?.items || [];
+    const itemSum = (field) => to2(items.reduce((sum, it) => sum + Number(it?.[field] || 0), 0));
+    const pick = (invoiceField, itemField) => {
+      const v = inv?.[invoiceField];
+      return v === null || v === undefined ? itemSum(itemField) : to2(v);
+    };
+    const gst = pick("gst_amount", "gst_amount");
+    const further = pick("further_amount", "further_amount");
+    const fed = pick("fed_amount", "fed_amount");
+    const wht = pick("wht_amount", "wht_amount");
+    const advItems = itemSum("adv_tax_amount");
+    const adv = inv?.advance_tax_amount === null || inv?.advance_tax_amount === undefined
+      ? advItems : to2(inv.advance_tax_amount);
+    const hasItemTax = [gst, further, fed, wht, advItems].some((v) => Math.abs(v) > 0.004);
+    const legacyTax = hasItemTax ? 0 : to2(inv?.tax_amount);
+    return { gst, further, fed, wht, adv, legacyTax, hasItemTax };
   }, [inv]);
 
   // Precompute consecutive brand group counts so brand headings show item count like PurchaseInvoiceForm
@@ -374,8 +405,45 @@ export default function PurchaseInvoiceShow() {
     return `${Number(num.toFixed(2))}%`;
   };
 
+  const fmtCur = (v) =>
+    `${curBefore && curSym ? `${curSym} ` : ""}${to2(v).toFixed(2)}${!curBefore && curSym ? ` ${curSym}` : ""}`;
+  // Per-item tax cell values: exact stored amount; % is the stored rate,
+  // or derived from the amount (amount-edited rows) on the line net after
+  // item discount less its pro-rata bill-discount share.
+  const taxCell = (item, def) => {
+    const rawRate = item?.[def.rateField];
+    const rawAmount = item?.[def.amountField];
+    if ((rawRate === null || rawRate === undefined) && (rawAmount === null || rawAmount === undefined)) {
+      return { legacy: true, rate: null, amount: null };
+    }
+    const amount = to2(rawAmount);
+    let rate = Number(rawRate || 0);
+    if (!(rate > 0) && amount > 0) {
+      const rowsTotal = itemMetrics.rowsTotal;
+      const billDisc = to2(inv?.discount_amount);
+      const share = rowsTotal > 0 ? billDisc * (Number(item?.sub_total || 0) / rowsTotal) : 0;
+      const base = Number(item?.sub_total || 0) - share;
+      rate = base > 0 ? (amount / base) * 100 : 0;
+    }
+    return { legacy: false, rate, amount };
+  };
+
+  // Row Sub Total matches the form: stored sub_total is goods after item
+  // discount only, so add the row taxes (less WHT, less its bill-discount
+  // share) — the column then sums to the footer TOTAL.
+  const rowPayable = (item) => {
+    const rowsTotal = itemMetrics.rowsTotal;
+    const share = rowsTotal > 0 ? to2(inv?.discount_amount) * (Number(item?.sub_total || 0) / rowsTotal) : 0;
+    return to2(
+      Number(item?.sub_total || 0) - share
+      + Number(item?.gst_amount || 0) + Number(item?.further_amount || 0)
+      + Number(item?.adv_tax_amount || 0) + Number(item?.fed_amount || 0)
+      - Number(item?.wht_amount || 0),
+    );
+  };
+
   const hasDueDateCol = Boolean(inv.invoice_type === "credit" || inv.due_date);
-  const totalCols = hasWholesale ? 20 : 17;
+  const totalCols = hasWholesale ? 18 : 17;
   const paymentMethodLabel =
     PAYMENT_METHOD_LABELS[inv.payment_method] ||
     (inv.payment_method ? String(inv.payment_method).replace(/_/g, " ") : "Cash");
@@ -388,6 +456,47 @@ export default function PurchaseInvoiceShow() {
       <style>{`
         @media print {
           .no-print { display: none !important; }
+        }
+        /* purchase-show tax redesign (Show page only): Design B pack+unit
+           stacked cells, amber tax zone before Sale/Wholesale, bigger/bold
+           readable numbers, fits 1280 without horizontal scroll. */
+        .purchase-show .purchase-show-items { padding-inline: 6px; overflow-x: hidden; }
+        .purchase-show .purchase-show-items thead th {
+          white-space: normal; overflow-wrap: break-word; line-height: 1.15;
+          padding: 5px 2px; font-size: 11.5px !important; font-weight: 900 !important;
+          text-transform: uppercase; letter-spacing: 0; vertical-align: bottom;
+        }
+        .purchase-show .purchase-show-items thead th.purchase-show-th-tax {
+          background: color-mix(in srgb, #f59e0b 22%, var(--workspace-surface));
+          color: #9a3412;
+        }
+        .dark .purchase-show .purchase-show-items thead th.purchase-show-th-tax { color: #fdba74; }
+        .purchase-show .purchase-show-items tbody td {
+          padding: 4px 4px; vertical-align: middle; font-size: 14px !important; font-weight: 700 !important;
+        }
+        .purchase-show .ps-pack { display: block; font-size: 14.5px !important; font-weight: 900 !important; letter-spacing: -0.3px; line-height: 1.25; font-variant-numeric: tabular-nums; }
+        .purchase-show .ps-unit {
+          display: flex; align-items: baseline; justify-content: flex-end; gap: 2px;
+          color: var(--workspace-muted); font-size: 9px !important; font-weight: 800 !important; letter-spacing: -0.5px; white-space: nowrap; overflow: hidden;
+          font-style: italic; line-height: 1.25; font-variant-numeric: tabular-nums;
+        }
+        .purchase-show .ps-unit b { font-size: 11.5px !important; letter-spacing: -0.7px; font-weight: 800 !important; }
+        .purchase-show .ps-product-name { display: block; font-size: 14.5px !important; font-weight: 900 !important; letter-spacing: -0.2px; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .purchase-show .ps-product-meta { display: block; font-size: 10.5px !important; font-weight: 800 !important; color: var(--workspace-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .purchase-show td.purchase-show-tax-cell { background: color-mix(in srgb, #f59e0b 10%, var(--workspace-reading-fill)); text-align: center; }
+        .purchase-show .ps-tax-rate { display: block; font-size: 14px !important; font-weight: 900 !important; color: #9a3412; line-height: 1.25; font-variant-numeric: tabular-nums; }
+        .dark .purchase-show .ps-tax-rate { color: #fdba74; }
+        .purchase-show .ps-tax-amount { display: block; font-size: 11.5px !important; font-weight: 800 !important; letter-spacing: -0.3px; color: var(--workspace-muted); line-height: 1.25; font-variant-numeric: tabular-nums; }
+        .purchase-show .ps-tax-zero { opacity: 0.45; }
+        .purchase-show .ps-margin { display: block; font-size: 15px !important; font-weight: 900 !important; letter-spacing: -0.3px; color: #15803d; line-height: 1.25; font-variant-numeric: tabular-nums; }
+        .dark .purchase-show .ps-margin { color: #4ade80; }
+        .purchase-show .ps-margin.is-negative { color: #dc2626; }
+        .purchase-show .ps-subtotal { font-size: 15px !important; font-weight: 900 !important; letter-spacing: -0.4px; font-variant-numeric: tabular-nums; }
+        .purchase-show .ps-totals { font-size: 13.5px !important; font-weight: 800 !important; font-variant-numeric: tabular-nums; }
+        .purchase-show .ps-totals b { font-size: 14.5px !important; font-weight: 900 !important; }
+        .purchase-show .ps-total-final { font-size: 17px !important; font-weight: 900 !important; }
+        @media screen and (max-width: 1023px) {
+          .purchase-show .purchase-show-items { overflow-x: auto; }
         }
       `}</style>
 
@@ -719,103 +828,57 @@ export default function PurchaseInvoiceShow() {
         </div>
       </div>
 
-      {/* ================= ITEMS SECTION ================= */}
+      {/* ================= ITEMS SECTION =================
+          Workflow order (same as the form): Product Batch Expiry Qty
+          Purchase Disc Bonus Taxes Sale Wholesale Margin Avg SubTotal.
+          Pack value big on top, unit value small grey under it. */}
       <div className="purchase-show-items purchase-entry-items flex-1 min-h-0 overflow-auto px-2 py-1.5" autoComplete="off">
-        <table
-          className={`invoice-repeater-table w-full lg:table-fixed ${
-            hasWholesale ? "lg:min-w-[1160px]" : "lg:min-w-[1000px]"
-          } border-collapse text-[11px]`}
-        >
+        <table className="invoice-repeater-table w-full lg:table-fixed border-collapse text-[13px]">
           <colgroup>
-            <col className="w-8" />
-            <col className="w-auto min-w-[220px]" />
-            <col className="w-11" />
-            <col className="w-[78px]" />
-            <col className="w-[82px]" />
-            <col className="w-12" />
-            <col className="w-12" />
-            <col className="w-14" />
-            <col className="w-14" />
-            <col className="w-11" />
-            <col className="w-11" />
-            <col className="w-11" />
-            <col className="w-14" />
-            <col className="w-14" />
-            {hasWholesale && <col className="w-14" />}
-            {hasWholesale && <col className="w-14" />}
-            <col className="w-12" />
-            {hasWholesale && <col className="w-12" />}
-            <col className="w-14" />
-            <col className="w-20" />
+            <col style={{ width: 28 }} />
+            <col />
+            <col style={{ width: 72 }} />
+            <col style={{ width: 56 }} />
+            <col style={{ width: 64 }} />
+            <col style={{ width: 68 }} />
+            <col style={{ width: 42 }} />
+            <col style={{ width: 52 }} />
+            {PURCHASE_TAX_DEFS.map((def) => (
+              <col key={def.key} style={{ width: def.width }} />
+            ))}
+            <col style={{ width: 64 }} />
+            {hasWholesale && <col style={{ width: 78 }} />}
+            <col style={{ width: 60 }} />
+            <col style={{ width: 64 }} />
+            <col style={{ width: 82 }} />
           </colgroup>
           <thead className="sticky top-0 bg-gray-100 dark:bg-slate-700 z-5">
             <tr>
-              <th rowSpan={2} className="border w-8 purchase-th-readonly dark:border-slate-600">
-                #
-              </th>
-              <th rowSpan={2} colSpan={1} className="border w-[25%] min-w-[220px] purchase-th-editable text-left px-2 dark:border-slate-600">
-                Product
-              </th>
-              <th colSpan={3} className="border dark:border-slate-600">
-                Pack Size / Batch / Expiry
-              </th>
-              <th colSpan={2} className="border purchase-th-editable dark:border-slate-600">
-                Qty (Pack / Unit)
-              </th>
-              <th colSpan={2} className="border purchase-th-editable dark:border-slate-600">
-                Purchase Price (P / U)
-              </th>
-              <th colSpan={3} className="border purchase-th-editable dark:border-slate-600">
-                Disc % / Bonus (P / U)
-              </th>
-              <th colSpan={2} className="border purchase-th-editable dark:border-slate-600">
-                Sale Price (P / U)
-              </th>
-              {hasWholesale && (
-                <th colSpan={2} className="border purchase-th-editable dark:border-slate-600">
-                  Wholesale Price (P / U)
+              <th className="border purchase-th-readonly dark:border-slate-600">#</th>
+              <th className="border purchase-th-editable text-left px-2 dark:border-slate-600">Product</th>
+              <th className="border purchase-th-editable dark:border-slate-600">Batch</th>
+              <th className="border purchase-th-editable dark:border-slate-600">Expiry</th>
+              <th className="border purchase-th-editable dark:border-slate-600" title="Pack quantity on top, unit quantity under it">Qty P/U</th>
+              <th className="border purchase-th-editable dark:border-slate-600" title="Pack purchase price on top, unit price under it">Purchase P/U</th>
+              <th className="border purchase-th-editable dark:border-slate-600">Disc%</th>
+              <th className="border purchase-th-editable dark:border-slate-600" title="Pack bonus on top, unit bonus under it">Bonus P/U</th>
+              {PURCHASE_TAX_DEFS.map((def) => (
+                <th
+                  key={def.key}
+                  className="border purchase-show-th-tax dark:border-slate-600"
+                  title={`${def.label} % on top, ${curSym || "currency"} amount under it${def.key === "wht" ? " — withheld from supplier, deducted from payable" : def.key === "adv" ? " — advance withholding tax, added to payable once" : ""}`}
+                >
+                  {def.header}
+                  <span className="block normal-case text-[9px] font-bold opacity-70">{curSym || "Amt"} ↓</span>
                 </th>
-              )}
-              <th colSpan={hasWholesale ? 4 : 3} className="border purchase-th-readonly dark:border-slate-600">
-                Margin % {hasWholesale && "/ W.S.Mrg% "}/ Avg / Sub Total
-              </th>
-            </tr>
-
-            <tr>
-              <th className="border w-11 purchase-th-readonly dark:border-slate-600" title="Pack Size">
-                PSize
-              </th>
-              <th className="border w-[78px] purchase-th-editable dark:border-slate-600">Batch</th>
-              <th className="border w-[82px] purchase-th-editable dark:border-slate-600">Exp</th>
-              <th className="border w-12 purchase-th-editable dark:border-slate-600">Pack.Q</th>
-              <th className="border w-12 purchase-th-editable dark:border-slate-600">Unit.Q</th>
-              <th className="border w-14 purchase-th-editable dark:border-slate-600">Pack.P</th>
-              <th className="border w-14 purchase-th-editable dark:border-slate-600">Unit.P</th>
-              <th className="border w-11 purchase-th-editable dark:border-slate-600">Disc%</th>
-              <th className="border w-11 purchase-th-editable dark:border-slate-600">PBonus</th>
-              <th className="border w-11 purchase-th-editable dark:border-slate-600">UBonus</th>
-              <th className="border w-14 purchase-th-editable dark:border-slate-600">Pack.S</th>
-              <th className="border w-14 purchase-th-editable dark:border-slate-600">Unit.S</th>
+              ))}
+              <th className="border purchase-th-editable dark:border-slate-600" title="Pack sale price on top, unit sale price under it">Sale P/U</th>
               {hasWholesale && (
-                <th className="border w-14 purchase-th-editable dark:border-slate-600">W.S.Pack</th>
+                <th className="border purchase-th-editable dark:border-slate-600" title="Wholesale pack price on top, wholesale unit price under it">Wholesale P/U</th>
               )}
-              {hasWholesale && (
-                <th className="border w-14 purchase-th-editable dark:border-slate-600">W.S.Unit</th>
-              )}
-              <th className="border w-12 purchase-th-readonly dark:border-slate-600" title="Retail Margin %">
-                Margin%
-              </th>
-              {hasWholesale && (
-                <th className="border w-12 purchase-th-readonly dark:border-slate-600" title="Wholesale Margin %">
-                  W.S.Mrg%
-                </th>
-              )}
-              <th className="border w-14 purchase-th-readonly dark:border-slate-600" title="Average Unit Cost">
-                Avg
-              </th>
-              <th className="border w-20 purchase-th-readonly dark:border-slate-600" title="Row Sub Total">
-                Sub Total
-              </th>
+              <th className="border purchase-th-readonly dark:border-slate-600" title="Retail Margin % on top, Wholesale Margin % under it">Margin/W.S.</th>
+              <th className="border purchase-th-readonly dark:border-slate-600" title="Average landed unit cost">Avg Cost</th>
+              <th className="border purchase-th-readonly dark:border-slate-600" title="Row total: goods after discounts + GST + Further + Adv + FED − WHT (same as the form)">Sub Total</th>
             </tr>
           </thead>
 
@@ -827,8 +890,15 @@ export default function PurchaseInvoiceShow() {
               const isBrandGroupStart = i === 0 || previousBrand !== brand;
               const groupCount = brandGroupStartCounts.get(i) || 1;
               const hasDisc = Number(item.item_discount_percentage || 0) > 0;
-              const hasPackBonus = Number(item.pack_bonus || 0) > 0;
-              const hasUnitBonus = Number(item.unit_bonus || 0) > 0;
+              const packUnit = (pack, unit, fmtFn) => (
+                <>
+                  <span className="ps-pack">{fmtFn(pack)}</span>
+                  <span className="ps-unit">
+                    <span>unit</span>
+                    <b>{fmtFn(unit)}</b>
+                  </span>
+                </>
+              );
 
               return (
                 <Fragment key={item.id || i}>
@@ -845,32 +915,26 @@ export default function PurchaseInvoiceShow() {
                   <tr className="invoice-repeater-row text-center dark:text-gray-200">
                     <td
                       data-label="Item #"
-                      className="invoice-cell-index-only border px-1 font-mono text-gray-500 dark:text-slate-400 dark:border-slate-600"
+                      className="invoice-cell-index-only border px-1 font-mono font-bold text-gray-500 dark:text-slate-400 dark:border-slate-600"
                     >
                       {i + 1}
                     </td>
                     <td
                       data-label="Product"
-                      className="invoice-cell-product border px-2 text-left font-medium text-gray-900 dark:text-gray-100 dark:border-slate-600"
+                      className="invoice-cell-product border px-2 text-left text-gray-900 dark:text-gray-100 dark:border-slate-600"
                     >
-                      <div className="flex items-center justify-between gap-1.5 min-w-0">
-                        <span className="truncate">{fmt(item.product?.name ?? item.product_id)}</span>
-                        {item.product?.product_code && (
-                          <span className="shrink-0 px-1 py-0.2 rounded text-[9.5px] font-mono text-gray-500 dark:text-slate-400 bg-gray-100 dark:bg-slate-700/70">
-                            {item.product.product_code}
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td
-                      data-label="Pack Size"
-                      className="border px-1 font-mono text-gray-600 dark:text-slate-300 dark:border-slate-600"
-                    >
-                      {fmt(item.pack_size) || "—"}
+                      <span className="ps-product-name" title={fmt(item.product?.name ?? item.product_id)}>
+                        {fmt(item.product?.name ?? item.product_id)}
+                      </span>
+                      <span className="ps-product-meta">
+                        {[brand, item.pack_size ? `Pack ${fmtQty(item.pack_size)}` : "", item.product?.product_code || ""]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
                     </td>
                     <td
                       data-label="Batch"
-                      className="border px-1 font-mono text-gray-700 dark:text-slate-300 dark:border-slate-600 truncate"
+                      className="border px-1 font-mono font-semibold text-gray-700 dark:text-slate-300 dark:border-slate-600 truncate"
                       title={item.batch || "Unassigned"}
                     >
                       {fmt(item.batch) || "—"}
@@ -878,7 +942,7 @@ export default function PurchaseInvoiceShow() {
                     <td
                       data-label="Expiry"
                       title={item.expiry ? String(item.expiry).trim().slice(0, 10) : undefined}
-                      className="border px-1 font-mono text-gray-700 dark:text-slate-300 dark:border-slate-600"
+                      className="border px-1 font-mono font-semibold text-gray-700 dark:text-slate-300 dark:border-slate-600"
                     >
                       {item.expiry
                         ? String(item.expiry)
@@ -887,111 +951,85 @@ export default function PurchaseInvoiceShow() {
                             .replace(/^(\d{4})-(\d{2})(?:-\d{2})?$/, "$2/$1")
                         : "—"}
                     </td>
-                    <td
-                      data-label="Pack Qty"
-                      className="border px-1.5 font-mono font-bold text-gray-900 dark:text-gray-100 dark:border-slate-600"
-                    >
-                      {fmtQty(item.pack_quantity)}
+                    <td data-label="Qty (Pack / Unit)" className="border px-1.5 text-right font-mono dark:border-slate-600">
+                      {packUnit(item.pack_quantity, item.unit_quantity, fmtQty)}
                     </td>
-                    <td
-                      data-label="Unit Qty"
-                      className="border px-1.5 font-mono font-bold text-gray-900 dark:text-gray-100 dark:border-slate-600"
-                    >
-                      {fmtQty(item.unit_quantity)}
-                    </td>
-                    <td
-                      data-label="Pack Cost"
-                      className="border px-1.5 text-right font-mono dark:border-slate-600"
-                    >
-                      {fmtMoney(item.pack_purchase_price)}
-                    </td>
-                    <td
-                      data-label="Unit Cost"
-                      className="border px-1.5 text-right font-mono dark:border-slate-600"
-                    >
-                      {fmtMoney(item.unit_purchase_price)}
+                    <td data-label="Purchase Price (Pack / Unit)" className="border px-1.5 text-right font-mono dark:border-slate-600">
+                      {packUnit(item.pack_purchase_price, item.unit_purchase_price, fmtMoney)}
                     </td>
                     <td
                       data-label="Disc %"
-                      className={`border px-1 font-mono dark:border-slate-600 ${
-                        hasDisc ? "font-semibold text-rose-600 dark:text-rose-400" : "text-gray-500 dark:text-slate-400"
+                      className={`border px-1 font-mono text-[13.5px] font-extrabold dark:border-slate-600 ${
+                        hasDisc ? "text-rose-600 dark:text-rose-400" : "text-gray-400 dark:text-slate-500"
                       }`}
                     >
                       {hasDisc ? fmtPct(item.item_discount_percentage) : "0"}
                     </td>
-                    <td
-                      data-label="Pack Bonus"
-                      className={`border px-1 font-mono dark:border-slate-600 ${
-                        hasPackBonus
-                          ? "font-semibold text-emerald-600 dark:text-emerald-400"
-                          : "text-gray-500 dark:text-slate-400"
-                      }`}
-                    >
-                      {fmtQty(item.pack_bonus)}
+                    <td data-label="Bonus (Pack / Unit)" className="border px-1.5 text-right font-mono dark:border-slate-600">
+                      {packUnit(item.pack_bonus, item.unit_bonus, fmtQty)}
                     </td>
-                    <td
-                      data-label="Unit Bonus"
-                      className={`border px-1 font-mono dark:border-slate-600 ${
-                        hasUnitBonus
-                          ? "font-semibold text-emerald-600 dark:text-emerald-400"
-                          : "text-gray-500 dark:text-slate-400"
-                      }`}
-                    >
-                      {fmtQty(item.unit_bonus)}
-                    </td>
-                    <td
-                      data-label="Pack Sale"
-                      className="border px-1.5 text-right font-mono dark:border-slate-600"
-                    >
-                      {fmtMoney(item.pack_sale_price)}
-                    </td>
-                    <td
-                      data-label="Unit Sale"
-                      className="border px-1.5 text-right font-mono dark:border-slate-600"
-                    >
-                      {fmtMoney(item.unit_sale_price)}
-                    </td>
-                    {hasWholesale && (
-                      <td
-                        data-label="W.S. Pack"
-                        className="border px-1.5 text-right font-mono dark:border-slate-600"
-                      >
-                        {fmtMoney(item.whole_sale_pack_price)}
-                      </td>
-                    )}
-                    {hasWholesale && (
-                      <td
-                        data-label="W.S. Unit"
-                        className="border px-1.5 text-right font-mono dark:border-slate-600"
-                      >
-                        {fmtMoney(item.whole_sale_unit_price)}
-                      </td>
-                    )}
-                    <td
-                      data-label="Margin %"
-                      className="border px-1 font-mono font-semibold text-blue-600 dark:text-blue-400 dark:border-slate-600"
-                    >
-                      {fmtPct(item.margin)}
+                    {PURCHASE_TAX_DEFS.map((def) => {
+                      const cell = taxCell(item, def);
+                      const zero = !cell.legacy && !(cell.amount > 0) && !(cell.rate > 0);
+                      return (
+                        <td
+                          key={def.key}
+                          data-label={`${def.label} % / Amount`}
+                          className="purchase-show-tax-cell border px-1 font-mono dark:border-slate-600"
+                          title={
+                            cell.legacy
+                              ? `${def.label}: no per-item tax saved on this (legacy) invoice`
+                              : `${def.label} ${formatTaxRateDisplay(cell.rate)}% = ${fmtCur(cell.amount)}${def.key === "gst" ? (isClaimable(item.gst_claimable) ? " (claimable)" : " (not claimable)") : ""}`
+                          }
+                        >
+                          {cell.legacy ? (
+                            <span className="ps-tax-rate ps-tax-zero">—</span>
+                          ) : (
+                            <>
+                              <span className={`ps-tax-rate${zero ? " ps-tax-zero" : ""}`}>
+                                {formatTaxRateDisplay(cell.rate)}
+                                {def.key === "gst" && isClaimable(item.gst_claimable) && cell.amount > 0 ? "✓" : ""}
+                              </span>
+                              <span className={`ps-tax-amount${zero ? " ps-tax-zero" : ""}`}>{cell.amount.toFixed(2)}</span>
+                            </>
+                          )}
+                        </td>
+                      );
+                    })}
+                    <td data-label="Sale Price (Pack / Unit)" className="border px-1.5 text-right font-mono dark:border-slate-600">
+                      {packUnit(item.pack_sale_price, item.unit_sale_price, fmtMoney)}
                     </td>
                     {hasWholesale && (
-                      <td
-                        data-label="W.S. Mrg %"
-                        className="border px-1 font-mono font-semibold text-indigo-600 dark:text-indigo-400 dark:border-slate-600"
-                      >
-                        {fmtPct(item.whole_sale_margin)}
+                      <td data-label="Wholesale Price (Pack / Unit)" className="border px-1.5 text-right font-mono dark:border-slate-600">
+                        {packUnit(item.whole_sale_pack_price, item.whole_sale_unit_price, fmtMoney)}
                       </td>
                     )}
+                    <td data-label="Margin % / W.S. Margin %" className="border px-1.5 text-right font-mono dark:border-slate-600">
+                      <span className={`ps-margin${Number(item.margin || 0) < 0 ? " is-negative" : ""}`}>
+                        {item.margin === null || item.margin === undefined ? "—" : Number(item.margin).toFixed(2)}
+                      </span>
+                      {hasWholesale && (
+                        <span className="ps-unit">
+                          <span>ws</span>
+                          <b>
+                            {item.whole_sale_margin === null || item.whole_sale_margin === undefined
+                              ? "—"
+                              : Number(item.whole_sale_margin).toFixed(2)}
+                          </b>
+                        </span>
+                      )}
+                    </td>
                     <td
                       data-label="Avg Cost"
-                      className="border px-1.5 text-right font-mono text-gray-600 dark:text-slate-300 dark:border-slate-600"
+                      className="border px-1.5 text-right font-mono text-[13px] font-bold text-gray-700 dark:text-slate-200 dark:border-slate-600"
                     >
                       {fmtMoney(item.avg_price)}
                     </td>
                     <td
                       data-label="Sub Total"
-                      className="invoice-cell-subtotal border px-2 text-right font-mono font-bold text-gray-900 dark:text-gray-100 dark:border-slate-600"
+                      className="invoice-cell-subtotal border px-2 text-right font-mono text-gray-900 dark:text-gray-100 dark:border-slate-600"
                     >
-                      {fmtMoney(item.sub_total)}
+                      <span className="ps-subtotal">{rowPayable(item).toFixed(2)}</span>
                     </td>
                   </tr>
                 </Fragment>
@@ -1007,111 +1045,65 @@ export default function PurchaseInvoiceShow() {
         autoComplete="off"
       >
         <div className="px-3 py-1.5 space-y-1">
-          {/* ---- Row 1: Adjustments (Disc / Tax) + Computed Totals ---- */}
+          {/* ---- Row 1: Bonus + split totals equation ----
+              Goods − Disc + GST + Further + Adv + FED − WHT = TOTAL
+              (legacy invoice Tax only when no per-item tax exists).
+              Currency prefix/suffix comes from Settings. */}
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
             <div className="flex items-center gap-3 flex-wrap">
-              <div className="flex items-center gap-1.5">
-                <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 whitespace-nowrap">
-                  Disc %
-                </span>
-                <div className="purchase-readonly-field h-7 min-w-[52px] flex items-center justify-end px-2 rounded-md text-xs font-mono text-gray-900 dark:text-gray-100">
-                  {to2(inv.discount_percentage).toFixed(2)}%
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 whitespace-nowrap">
-                  Discount
-                </span>
-                <div className="purchase-readonly-field h-7 min-w-[76px] flex items-center justify-end px-2 rounded-md text-xs font-mono text-gray-900 dark:text-gray-100">
-                  {to2(inv.discount_amount).toFixed(2)}
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 whitespace-nowrap">
-                  Tax %
-                </span>
-                <div className="purchase-readonly-field h-7 min-w-[52px] flex items-center justify-end px-2 rounded-md text-xs font-mono text-gray-900 dark:text-gray-100">
-                  {to2(inv.tax_percentage).toFixed(2)}%
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 whitespace-nowrap">
-                  Tax
-                </span>
-                <div className="purchase-readonly-field h-7 min-w-[76px] flex items-center justify-end px-2 rounded-md text-xs font-mono text-gray-900 dark:text-gray-100">
-                  {to2(inv.tax_amount).toFixed(2)}
-                </div>
-              </div>
               {(itemMetrics.totalBonusPacks > 0 || itemMetrics.totalBonusUnits > 0) && (
                 <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] font-semibold uppercase tracking-wide text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                  <span className="text-[11px] font-bold uppercase tracking-wide text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
                     Bonus
                   </span>
-                  <div className="purchase-readonly-field h-7 flex items-center px-2 rounded-md text-xs font-mono font-semibold !text-emerald-600 dark:!text-emerald-400">
+                  <div className="purchase-readonly-field h-7 flex items-center px-2 rounded-md text-[13px] font-mono font-bold !text-emerald-600 dark:!text-emerald-400">
                     {fmtQty(itemMetrics.totalBonusPacks)}P / {itemMetrics.totalBonusUnits}U
                   </div>
                 </div>
               )}
+              {inv.advance_tax_cpr_no && (
+                <span className="text-[11.5px] font-semibold text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+                  Adv Tax 236H · CPR {inv.advance_tax_cpr_no}
+                </span>
+              )}
+              {!taxTotals.hasItemTax && taxTotals.legacyTax > 0 && (
+                <span className="text-[11.5px] font-semibold text-gray-500 dark:text-gray-400 whitespace-nowrap" title="Invoice tax saved before per-item taxes">
+                  Legacy invoice tax{inv.tax_percentage ? ` (${to2(inv.tax_percentage)}%)` : ""}
+                </span>
+              )}
             </div>
 
-            <div className="flex items-center gap-3 flex-wrap ml-auto">
-              <div className="flex items-center gap-1.5">
-                <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 whitespace-nowrap">
-                  Items Total
+            <div
+              className="ps-totals flex items-center gap-x-2 gap-y-1 flex-wrap ml-auto whitespace-nowrap"
+              aria-label="Invoice totals"
+            >
+              <span>Goods <b className="font-mono">{itemMetrics.rowsTotal.toFixed(2)}</b></span>
+              <span className="text-red-500 dark:text-red-400">
+                − Disc{to2(inv.discount_percentage) > 0 ? ` (${to2(inv.discount_percentage)}%)` : ""}{" "}
+                <b className="font-mono">{to2(inv.discount_amount).toFixed(2)}</b>
+              </span>
+              <span>+ GST <b className="font-mono">{taxTotals.gst.toFixed(2)}</b></span>
+              <span>+ Further <b className="font-mono">{taxTotals.further.toFixed(2)}</b></span>
+              <span>+ Adv <b className="font-mono">{taxTotals.adv.toFixed(2)}</b></span>
+              <span>+ FED <b className="font-mono">{taxTotals.fed.toFixed(2)}</b></span>
+              <span>− WHT <b className="font-mono">{taxTotals.wht.toFixed(2)}</b></span>
+              {taxTotals.legacyTax > 0 && (
+                <span title="Invoice tax saved before per-item taxes">
+                  + Tax <b className="font-mono">{taxTotals.legacyTax.toFixed(2)}</b>
                 </span>
-                <div className="purchase-readonly-field h-7 flex items-center px-2 rounded-md text-xs font-medium font-mono text-gray-900 dark:text-gray-100">
-                  {itemMetrics.rowsTotal.toFixed(2)}
-                </div>
-              </div>
-              {to2(inv.discount_amount) > 0 && (
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 whitespace-nowrap">
-                    Disc {inv.discount_percentage ? `(${to2(inv.discount_percentage)}%)` : ""}
-                  </span>
-                  <div className="purchase-readonly-field h-7 flex items-center px-2 rounded-md text-xs font-medium font-mono !text-red-500 dark:!text-red-400">
-                    −{to2(inv.discount_amount).toFixed(2)}
-                  </div>
-                </div>
               )}
-              {to2(inv.tax_amount) > 0 && (
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 whitespace-nowrap">
-                    Tax {inv.tax_percentage ? `(${to2(inv.tax_percentage)}%)` : ""}
-                  </span>
-                  <div className="purchase-readonly-field h-7 flex items-center px-2 rounded-md text-xs font-medium font-mono text-gray-900 dark:text-gray-100">
-                    +{to2(inv.tax_amount).toFixed(2)}
-                  </div>
-                </div>
-              )}
-              {to2(inv.advance_tax_amount) > 0 && (
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
-                    Adv Tax 236H {inv.advance_tax_rate ? `@${to2(inv.advance_tax_rate)}%` : ""}
-                    {inv.advance_tax_cpr_no ? ` · CPR ${inv.advance_tax_cpr_no}` : ""}
-                  </span>
-                  <div className="purchase-readonly-field h-7 flex items-center px-2 rounded-md text-xs font-bold font-mono !text-emerald-700 dark:!text-emerald-300">
-                    +{to2(inv.advance_tax_amount).toFixed(2)}
-                  </div>
-                </div>
-              )}
-              <div className="flex items-center gap-1.5">
-                <span
-                  className="text-[10px] font-bold uppercase tracking-wide whitespace-nowrap"
-                  style={{ color: themeColors.primary }}
-                >
-                  Total Amount
-                </span>
-                <div
-                  className="h-7 flex items-center px-2.5 rounded-md text-xs font-bold font-mono border"
-                  style={{
-                    background: `${themeColors.primary}14`,
-                    color: themeColors.primary,
-                    borderColor: `${themeColors.primary}40`,
-                  }}
-                >
-                  {totalAmount.toFixed(2)}
-                </div>
-              </div>
+              <span aria-hidden="true" className="font-extrabold">=</span>
+              <span
+                className="ps-total-final h-8 inline-flex items-center gap-1.5 px-3 rounded-md font-mono border"
+                style={{
+                  background: `${themeColors.primary}14`,
+                  color: themeColors.primary,
+                  borderColor: `${themeColors.primary}40`,
+                }}
+                title="Total Amount payable to supplier"
+              >
+                TOTAL {fmtCur(totalAmount)}
+              </span>
             </div>
           </div>
 

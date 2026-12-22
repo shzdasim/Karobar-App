@@ -4,7 +4,8 @@
 // ordered bonus must be receivable on both paths (PO receive endpoint
 // and purchase-invoice create against a PO). Bonus stocks in free:
 // invoice total charges paid units only, stock rises by paid + bonus,
-// avg_price spreads net cost over paid + bonus. Paid-qty cap stays.
+// avg_price spreads net cost over paid + bonus. Paid qty over ordered
+// also saves (Malik 2026-12-22, po-receive-over-quantity).
 // Scratch SQLite only.
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -170,7 +171,7 @@ test('PI create against PO: bonus beyond ordered bonus (ordered 2, receive 8) sa
   assert.equal(dbq(`SELECT status FROM purchase_orders WHERE id=${po.id};`), 'received');
 });
 
-test('bonus-only extra on partial receive; paid-qty cap still rejects', async () => {
+test('bonus-only extra on partial receive; paid qty over remaining also saves', async () => {
   const sup = makeSupplier();
   const po = await makePo(sup, 20, 0);
   const stock0 = stock(prodA);
@@ -185,25 +186,16 @@ test('bonus-only extra on partial receive; paid-qty cap still rejects', async ()
   assert.equal(recv.status, 200, JSON.stringify(recv.json).slice(0, 500));
   assert.equal(stock(prodA), stock0 + 13);
   assert.equal(dbq(`SELECT status FROM purchase_orders WHERE id=${po.id};`), 'partially_received');
-  // Paid units beyond remaining still 422, even with bonus attached.
+  // Paid units beyond remaining (11 > 10 left, total 21 > ordered 20)
+  // save too, with bonus attached (Malik 2026-12-22).
   const over = await api(`/api/purchase-orders/${po.id}/receive`, {
     method: 'POST',
     body: {
       payment_method: 'cash', posted_date: DATE, receipt_key: crypto.randomUUID(),
-      items: [{ product_id: prodA, unit_quantity: 11, unit_bonus: 1 }],
+      items: [{ product_id: prodA, unit_quantity: 11, unit_bonus: 1, batch: 'BONUS3', expiry: '2028-03-31' }],
     },
   });
-  assert.equal(over.status, 422, JSON.stringify(over.json).slice(0, 400));
-  assert.equal(stock(prodA), stock0 + 13, 'rejected receipt stocks nothing');
-  // Remainder + more un-ordered bonus completes the PO.
-  const recv2 = await api(`/api/purchase-orders/${po.id}/receive`, {
-    method: 'POST',
-    body: {
-      payment_method: 'cash', posted_date: DATE, receipt_key: crypto.randomUUID(),
-      items: [{ product_id: prodA, unit_quantity: 10, unit_bonus: 2, batch: 'BONUS3', expiry: '2028-03-31' }],
-    },
-  });
-  assert.equal(recv2.status, 200, JSON.stringify(recv2.json).slice(0, 500));
-  assert.equal(stock(prodA), stock0 + 25);
+  assert.equal(over.status, 200, JSON.stringify(over.json).slice(0, 500));
+  assert.equal(stock(prodA), stock0 + 25, '13 + 11 paid + 1 bonus stock in');
   assert.equal(dbq(`SELECT status FROM purchase_orders WHERE id=${po.id};`), 'received');
 });

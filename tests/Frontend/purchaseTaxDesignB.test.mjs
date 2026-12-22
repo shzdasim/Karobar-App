@@ -191,25 +191,32 @@ const parseFieldList = (form, name) => {
   return [...match[1].matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
 };
 
-test('Design B Enter path: 9 pack-only stops, units and tax skipped', () => {
+test('Design B Enter path: pack -> taxes -> Sale/Wholesale -> next Product', () => {
   const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
-  const mains = parseFieldList(form, 'MAIN_FIELDS');
-  assert.deepEqual(mains, [
+  const before = parseFieldList(form, 'ENTER_BEFORE_TAX');
+  assert.deepEqual(before, [
     'product', 'batch', 'expiry', 'pack_quantity', 'pack_purchase_price',
-    'item_discount', 'pack_bonus', 'pack_sale_price', 'whole_sale_pack_price',
+    'item_discount', 'pack_bonus',
   ]);
+  const after = parseFieldList(form, 'ENTER_AFTER_TAX');
+  assert.deepEqual(after, ['pack_sale_price', 'whole_sale_pack_price']);
   const units = parseFieldList(form, 'UNIT_FIELDS');
   assert.deepEqual(units, [
     'unit_quantity', 'unit_purchase_price', 'unit_bonus',
     'unit_sale_price', 'whole_sale_unit_price',
   ]);
-  // Enter stops contain no unit field and no tax field.
-  assert.equal(mains.some((f) => units.includes(f)), false);
-  assert.equal(mains.some((f) => f.endsWith('_rate')), false);
-  // Header stop hints run 1..9 only.
-  for (let n = 1; n <= 9; n++) assert.match(form, new RegExp(`⏎ ${n}`));
-  assert.doesNotMatch(form, /⏎ 1[0-9]/);
-  assert.match(form, /Enter = pack → taxes/);
+  // Enter path = before + visible tax % + after (wholesale dropped
+  // when the sale system has none: Sale -> next row Product).
+  assert.match(form, /\.\.\.ENTER_BEFORE_TAX,\s*\.\.\.visibleTaxFields\(\),\s*\.\.\.\(hasWholesale \? ENTER_AFTER_TAX : \["pack_sale_price"\]\)/);
+  // No unit field and no tax amount on the Enter path.
+  assert.equal([...before, ...after].some((f) => units.includes(f)), false);
+  // Dynamic header stops: taxes 8..(7+visible), Sale/Wholesale after.
+  assert.match(form, /const saleStop = 8 \+ visibleTaxDefs\.length;/);
+  assert.match(form, /⏎ \{8 \+ taxIdx\}/);
+  assert.match(form, /⏎ \{saleStop\} pack/);
+  assert.match(form, /⏎ \{wholesaleStop\} pack/);
+  for (let n = 1; n <= 7; n++) assert.match(form, new RegExp(`⏎ ${n}`));
+  assert.match(form, /Enter = pack → taxes → sale/);
 });
 
 test('Design B Tab path: pack -> unit inside each block, Disc% single', () => {
@@ -217,6 +224,10 @@ test('Design B Tab path: pack -> unit inside each block, Disc% single', () => {
   // Tab follows DOM order, so the data-field order in the row markup IS
   // the Tab path (Shift+Tab is its exact reverse).
   const domOrder = [...form.matchAll(/data-field="([a-z_]+)"/g)].map((m) => m[1]);
+  // Tax %/amount cells (data-field={def.rateField/amountField}) sit
+  // between Bonus unit and Sale pack in the DOM, so Tab walks
+  // bonus unit -> tax % -> tax amount -> next tax -> sale pack ->
+  // sale unit -> wholesale pack/unit.
   assert.deepEqual(domOrder.slice(0, 12), [
     'expiry',
     'pack_quantity', 'unit_quantity',
@@ -226,6 +237,12 @@ test('Design B Tab path: pack -> unit inside each block, Disc% single', () => {
     'pack_sale_price', 'unit_sale_price',
     'whole_sale_pack_price', 'whole_sale_unit_price',
   ]);
+  const bonusUnitAt = form.indexOf('data-field="unit_bonus"');
+  const taxRateAt = form.indexOf('data-field={def.rateField}');
+  const taxAmountAt = form.indexOf('data-field={def.amountField}');
+  const salePackAt = form.indexOf('data-field="pack_sale_price"');
+  assert.ok(bonusUnitAt < taxRateAt && taxRateAt < taxAmountAt && taxAmountAt < salePackAt,
+    'tax cells between Bonus and Sale in DOM (Tab) order');
   // Product then Batch precede Expiry in the row.
   assert.ok(form.indexOf('<ProductSearchInput') < form.indexOf('<BatchSearchInput'));
   assert.ok(form.indexOf('<BatchSearchInput') < form.indexOf('data-field="expiry"'));
@@ -460,7 +477,7 @@ test('prices display max 2 decimals, exact value kept until edited, bigger bold 
   assert.doesNotMatch(form, /value=\{item\.(pack|unit|whole_sale)_[a-z_]*price/);
   // Draft keeps typing sane ("12."), blur returns to 2dp display.
   assert.match(form, /const \[priceDraft, setPriceDraft\] = useState\(null\)/);
-  assert.match(form, /priceDraft\?\.key === `\$\{index\}:\$\{field\}`/);
+  assert.match(form, /draft\?\.key === `\$\{index\}:\$\{field\}`/);
   // Avg/subtotal/margin already 2dp via formatResult.
   assert.match(form, /value=\{formatResult\(item\.avg_price\)\}/);
   assert.match(form, /value=\{formatResult\(item\.sub_total\)\}/);
@@ -468,10 +485,10 @@ test('prices display max 2 decimals, exact value kept until edited, bigger bold 
   // total colgroup still fits 1280.
   assert.match(form, /<col style=\{\{ width: 214 \}\} \/>/);
   // Bigger, bolder, readable.
-  assert.match(css, /\.purchase-pack-input \{\s*height: 24px; font-size: 14px; font-weight: 800;/);
-  assert.match(css, /\.product-search-trigger input \{\s*height: 24px; font-size: 14px; font-weight: 800;/);
-  assert.match(css, /\.purchase-unit-input \{\s*height: 18px; font-size: 11\.5px; font-style: italic; font-weight: 700;/);
-  assert.match(css, /\.purchase-subtotal-input \{\s*font-size: 14px; font-weight: 800;/);
+  assert.match(css, /\.purchase-pack-input \{ font-size: 15px !important; font-weight: 900 !important;/);
+  assert.match(css, /\.product-search-trigger input \{ font-size: 14px !important; font-weight: 900 !important;/);
+  assert.match(css, /\.purchase-unit-input \{ font-size: 12px !important; font-weight: 800 !important;/);
+  assert.match(css, /\.purchase-subtotal-input \{ font-size: 14\.5px !important; font-weight: 900 !important;/);
 });
 
 test('tax cell % top Rs bottom interchangeable, totals/margin paisa-exact', async () => {
@@ -527,7 +544,7 @@ test('tax cell % top Rs bottom interchangeable, totals/margin paisa-exact', asyn
   // Keyboard: Enter % -> next % (amount skipped), Enter Rs -> next %,
   // Shift+Enter Rs -> own %; Tab DOM order % -> Rs -> next %.
   assert.match(form, /TAX_AMOUNT_FIELDS\.includes\(field\)/);
-  assert.match(form, /Enter on a Rs amount resumes the % path/);
+  assert.match(form, /Enter on a tax amount resumes the % path/);
   const dom = [...form.matchAll(/data-field=(?:"([a-z_]+)"|\{def\.(rateField|amountField)\})/g)]
     .map((m) => m[1] || `def.${m[2]}`);
   const taxDom = dom.filter((f) => f.startsWith('def.'));
@@ -535,19 +552,69 @@ test('tax cell % top Rs bottom interchangeable, totals/margin paisa-exact', asyn
   assert.match(css, /\.purchase-tax-amount-input \{/);
 });
 
-test('Enter Wholesale Pack -> tax % chain -> last tax new row product', () => {
+test('Enter Bonus -> tax % chain -> Sale -> Wholesale -> next row product', () => {
   const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
-  // Last main stop (Wholesale Pack) Enter lands on first VISIBLE tax %.
-  assert.match(form, /Wholesale Pack Enter -> first visible tax %/);
-  assert.match(form, /else if \(taxes\.length\) focusOnField\(taxes\[0\], rowIndex\)/);
-  assert.match(form, /else goToNextRowProduct\(rowIndex\);/);
-  // Each tax % Enter -> next tax %; last tax Enter -> next/new row product.
-  assert.match(form, /if \(pos >= 0 && pos < taxes\.length - 1\) focusOnField\(taxes\[pos \+ 1\], rowIndex\);\s*else goToNextRowProduct\(rowIndex\);/);
-  // Shift+Enter first tax -> back to Wholesale Pack (last main stop).
-  assert.match(form, /focusOnField\(mains\[mains\.length - 1\], rowIndex\); \/\/ back out of the zone/);
-  // Tab tax % -> Rs amount -> next tax % is DOM order in the cell.
+  // One Enter path array drives both directions: Bonus -> first
+  // visible tax % -> ... -> last tax -> Sale -> Wholesale -> next
+  // row; Shift+Enter exact reverse (Sale -> last tax, first tax ->
+  // Bonus). Hidden tax columns are simply absent from the path.
+  assert.match(form, /Bonus -> first visible tax % -> \.\.\. -> last tax -> Sale ->/);
+  assert.match(form, /if \(pos < path\.length - 1\) focusOnField\(path\[pos \+ 1\], rowIndex\);\s*else goToNextRowProduct\(rowIndex\);/);
+  assert.match(form, /Exact reverse: Sale -> last tax, first tax -> Bonus/);
+  assert.match(form, /focusOnField\(path\[pos - 1\], rowIndex\);/);
+  // Tax amount Enter -> next tax % or Sale; Shift+Enter -> own %.
+  assert.match(form, /Enter on a tax amount resumes the % path at the next tax, or/);
+  assert.match(form, /else focusOnField\("pack_sale_price", rowIndex\);/);
+  // Unit fields outside unit mode resume after their block:
+  // unit bonus -> first tax/Sale, unit sale -> Wholesale/next row.
+  assert.match(form, /unit bonus -> first tax \/ Sale,/);
+  // Unit mode: qty -> purchase -> bonus -> exit to tax/Sale;
+  // sale unit -> wholesale unit -> next row.
+  assert.match(form, /else if \(field === "unit_bonus"\) \{\s*setUnitModeRow\(null\);/);
+  assert.match(form, /field === "unit_sale_price" && hasWholesale/);
+  // Tab tax % -> amount -> next tax % is DOM order in the cell, and
+  // the whole tax zone precedes Sale in the row markup.
   const cell = form.slice(form.indexOf('purchase-tax-cell'), form.indexOf('Margin % with W.S. Margin'));
   assert.ok(cell.indexOf('def.rateField') < cell.indexOf('def.amountField'));
+  assert.ok(form.indexOf('purchase-tax-cell') < form.indexOf('data-label="Sale P/U"'));
+  // Colgroup + thead also put tax columns before Sale/Wholesale.
+  const colgroup = form.slice(form.indexOf('<colgroup>'), form.indexOf('</colgroup>'));
+  assert.ok(colgroup.indexOf('visibleTaxDefs.map') < colgroup.indexOf('hasWholesale ? 76'));
+  const thead = form.slice(form.indexOf('<thead'), form.indexOf('</thead>'));
+  assert.ok(thead.indexOf('visibleTaxDefs.map') < thead.indexOf('Sale P/U'));
+  assert.ok(thead.indexOf('Bonus P/U') < thead.indexOf('visibleTaxDefs.map'));
+});
+
+test('speed: identity-preserving recalc, memoized rows, sync focus', () => {
+  // Unchanged rows keep object identity through recalcFooter; only
+  // the edited row is a new object (memoized rows skip re-render).
+  const items = mockRows.map((row) => recalcItem({ ...blankItemTax(), ...row }));
+  const first = recalcFooter({ items, discount_percentage: 0 });
+  const second = recalcFooter({ items: first.items, discount_percentage: 0 });
+  second.items.forEach((it, idx) => assert.equal(it, first.items[idx]));
+  const edited = first.items.map((it, idx) => (idx === 1
+    ? recalcItem({ ...it, pack_quantity: 11 }, 'pack_quantity') : it));
+  const third = recalcFooter({ items: edited, discount_percentage: 0 });
+  assert.notEqual(third.items[1], first.items[1]);
+  [0, 2, 3, 4].forEach((idx) => assert.equal(third.items[idx], first.items[idx]));
+
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  const css = read('resources/css/app.css');
+  assert.match(form, /const PurchaseInvoiceRow = memo\(function PurchaseInvoiceRow/);
+  assert.match(form, /purchaseRowPropsEqual/);
+  assert.match(form, /apiRef\.current = \{/);
+  assert.match(form, /const handleProductSelect = async \(index, val\)/);
+  // Focus tracking is refs, not state (no grid re-render on focus).
+  assert.match(form, /const currentFieldRef = useRef\("supplier"\)/);
+  assert.doesNotMatch(form, /setCurrentField|setCurrentRowIndex/);
+  // Synchronous focus+select; rAF only when target not yet in DOM.
+  const focusFn = form.slice(form.indexOf('const focusOnField'), form.indexOf('const focusTaxField'));
+  assert.doesNotMatch(focusFn, /setTimeout/);
+  assert.match(focusFn, /requestAnimationFrame/);
+  assert.match(form, /el\.focus\(\{ preventScroll: true \}\);\s*if \(typeof el\.select === "function"\) el\.select\(\);/);
+  assert.doesNotMatch(form, /behavior: "smooth"/);
+  // Off-screen rows skip layout/paint.
+  assert.match(css, /tr\.invoice-repeater-row \{\s*content-visibility: auto;\s*contain-intrinsic-size: auto 48px;/);
 });
 
 
