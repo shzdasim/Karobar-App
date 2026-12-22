@@ -192,7 +192,7 @@ const parseFieldList = (form, name) => {
 };
 
 test('Design B Enter path: pack -> taxes -> Sale/Wholesale -> next Product', () => {
-  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormTax.jsx');
   const before = parseFieldList(form, 'ENTER_BEFORE_TAX');
   assert.deepEqual(before, [
     'product', 'batch', 'expiry', 'pack_quantity', 'pack_purchase_price',
@@ -220,7 +220,7 @@ test('Design B Enter path: pack -> taxes -> Sale/Wholesale -> next Product', () 
 });
 
 test('Design B Tab path: pack -> unit inside each block, Disc% single', () => {
-  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormTax.jsx');
   // Tab follows DOM order, so the data-field order in the row markup IS
   // the Tab path (Shift+Tab is its exact reverse).
   const domOrder = [...form.matchAll(/data-field="([a-z_]+)"/g)].map((m) => m[1]);
@@ -255,7 +255,7 @@ test('Design B Tab path: pack -> unit inside each block, Disc% single', () => {
 });
 
 test('Design B Alt+U unit mode, Esc exit, F6/Alt+1-5 tax zone', () => {
-  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormTax.jsx');
   assert.match(form, /const \[unitModeRow, setUnitModeRow\] = useState\(null\)/);
   assert.match(form, /e\.altKey && \(e\.key\.toLowerCase\(\) === "u" \|\| e\.code === "KeyU"\)/);
   assert.match(form, /setUnitModeRow\(rowIndex\)/);
@@ -272,7 +272,7 @@ test('Design B Alt+U unit mode, Esc exit, F6/Alt+1-5 tax zone', () => {
 });
 
 test('Design B pack+unit cells, product meta, no row-end +', () => {
-  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormTax.jsx');
   const css = read('resources/css/app.css');
   assert.match(form, /purchase-entry-items purchase-design-b/);
   for (const label of ['Qty P/U', 'Purchase P/U', 'Bonus P/U', 'Sale P/U', 'Wholesale P/U']) {
@@ -304,7 +304,7 @@ test('Design B pack+unit cells, product meta, no row-end +', () => {
 });
 
 test('purchase form keeps tax zone, footer split, remember', () => {
-  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormTax.jsx');
   assert.match(form, /Tax % — this product/);
   assert.match(form, /purchase-tax-custom-row/);
   assert.match(form, /karobar_purchase_tax_columns/);
@@ -371,7 +371,7 @@ test('bottom Adv % all applies to every row once, exceptions editable', async ()
 
   // Form wiring: bottom field, Enter/Apply, new rows inherit, no
   // re-apply over exceptions on blur.
-  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormTax.jsx');
   assert.match(form, /Adv % all/);
   assert.match(form, /name="adv_all_rate"/);
   assert.match(form, /applyAdvAll\(advAllRate\)/);
@@ -382,7 +382,7 @@ test('bottom Adv % all applies to every row once, exceptions editable', async ()
 });
 
 test('tax column ticks are big visible custom checkboxes in both themes', () => {
-  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormTax.jsx');
   const css = read('resources/css/app.css');
   assert.match(form, /className="purchase-tax-toggle"/);
   assert.doesNotMatch(form, /h-3 w-3 accent-amber-600/);
@@ -393,7 +393,7 @@ test('tax column ticks are big visible custom checkboxes in both themes', () => 
 });
 
 test('Down key: same field below, last row new row + product search', () => {
-  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormTax.jsx');
   const start = form.indexOf('Last row: Down creates a new row'); const down = form.slice(start - 200, form.indexOf('e.key === "ArrowUp"', start));
   assert.match(down, /adjacentRow\(rowIndex, 1\)/);
   assert.match(down, /focusOnField\(field, next\)/);
@@ -447,7 +447,7 @@ test('Settings Adv rate = row Adv% = bottom Adv % all, interchangeable + excepti
   assert.deepEqual(markAdvExceptions(edited, 0.5).map((r) => r._adv_exception), [false, true]);
 
   // Form wiring: Settings effect, row-edit sync, product precedence.
-  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormTax.jsx');
   assert.match(form, /settingsPurchaseAdvRate\(advanceTaxSettings, selectedSupplier\)/);
   assert.match(form, /applyAdvAll\(settingsAdvRate, \{ source: "settings", preserveExceptions: true \}\)/);
   assert.match(form, /syncAdvAfterRowEdit\(newForm\.items, index, advAllAppliedRef\.current\)/);
@@ -465,7 +465,7 @@ test('prices display max 2 decimals, exact value kept until edited, bigger bold 
   assert.equal(formatPriceDisplay(0, { blankZero: true }), '');
   assert.equal(formatPriceDisplay(0), '0.00');
 
-  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormTax.jsx');
   const css = read('resources/css/app.css');
   // All six pack/unit price fields go through the 2dp display + draft.
   for (const f of ['pack_purchase_price','unit_purchase_price','pack_sale_price',
@@ -530,7 +530,7 @@ test('tax cell % top Rs bottom interchangeable, totals/margin paisa-exact', asyn
   });
   assert.equal(pct.items[0].gst_amount, 1399.95);
 
-  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormTax.jsx');
   const css = read('resources/css/app.css');
   // % top, Rs bottom in every tax cell; both editable drafts.
   assert.match(form, /purchase-tax-amount-line/);
@@ -554,7 +554,7 @@ test('tax cell % top Rs bottom interchangeable, totals/margin paisa-exact', asyn
 });
 
 test('Enter Bonus -> tax % chain -> Sale -> Wholesale -> next row product', () => {
-  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormTax.jsx');
   // One Enter path array drives both directions: Bonus -> first
   // visible tax % -> ... -> last tax -> Sale -> Wholesale -> next
   // row; Shift+Enter exact reverse (Sale -> last tax, first tax ->
@@ -599,7 +599,7 @@ test('speed: identity-preserving recalc, memoized rows, sync focus', () => {
   assert.notEqual(third.items[1], first.items[1]);
   [0, 2, 3, 4].forEach((idx) => assert.equal(third.items[idx], first.items[idx]));
 
-  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormTax.jsx');
   const css = read('resources/css/app.css');
   assert.match(form, /const PurchaseInvoiceRow = memo\(function PurchaseInvoiceRow/);
   assert.match(form, /purchaseRowPropsEqual/);
@@ -620,7 +620,7 @@ test('speed: identity-preserving recalc, memoized rows, sync focus', () => {
 
 
 test('tax amount prefix comes from Settings currency, never hardcoded Rs', () => {
-  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormTax.jsx');
   assert.match(form, /import \{ useCurrency \} from "@\/context\/CurrencyContext\.jsx";/);
   assert.match(form, /const \{ currencySymbol, currencyPosition \} = useCurrency\(\);/);
   // No visible hardcoded Rs/Rs. left in the form (comments aside).

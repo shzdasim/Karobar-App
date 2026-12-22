@@ -154,6 +154,8 @@ async function applySettingsAdvanceTaxToRows(data, body) {
     || it?.adv_tax_amount !== undefined)) return;
   await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
   const settings = await advanceTax.loadAdvanceTaxSettings(pool);
+  const [[taxSetting]] = await pool.query('SELECT purchase_tax_fields_enabled FROM settings WHERE id=1 LIMIT 1').catch(() => [[null]]);
+  if (taxSetting && Number(taxSetting.purchase_tax_fields_enabled ?? 1) === 0) return; // OFF: literal old invoice-level behaviour
   const [supRows] = await pool.query(
     'SELECT id, atl_status FROM suppliers WHERE id = ? LIMIT 1',
     [data.supplier_id]).catch(() => [[]]);

@@ -1,0 +1,4 @@
+export const PURCHASE_TAX_FIELD_DEFAULTS={enabled:true,defaults:{gst:true,further:true,adv:true,fed:true,wht:true}};
+const bool=(v,d)=>v===undefined||v===null?d:!(v===false||v===0||v==="0"||v==="false");
+export function parsePurchaseTaxFields(s={}){return{enabled:bool(s.purchase_tax_fields_enabled,true),defaults:{gst:bool(s.purchase_tax_gst_default,true),further:bool(s.purchase_tax_further_default,true),adv:bool(s.purchase_tax_adv_default,true),fed:bool(s.purchase_tax_fed_default,true),wht:bool(s.purchase_tax_wht_default,true)}}}
+export function hasSavedPurchaseTaxes(data){const items=data?.items||data?.purchase_invoice_items||[];const fields=["gst_rate","gst_amount","further_rate","further_amount","adv_tax_rate","adv_tax_amount","fed_rate","fed_amount","wht_rate","wht_amount"];return items.some(i=>fields.some(f=>Number(i?.[f]||0)!==0))||["gst_amount","further_amount","fed_amount","wht_amount"].some(f=>Number(data?.[f]||0)!==0)}
