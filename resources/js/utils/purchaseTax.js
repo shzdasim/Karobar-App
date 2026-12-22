@@ -5,11 +5,11 @@
 // item discount); amounts are round2(line_net x rate%), never compounded.
 
 export const PURCHASE_TAX_DEFS = [
-  { key: "gst", label: "GST", header: "GST%", rateField: "gst_rate", amountField: "gst_amount", profileField: "tax_gst_rate", width: 52 },
-  { key: "further", label: "Further", header: "Fur%", rateField: "further_rate", amountField: "further_amount", profileField: "tax_further_rate", width: 42 },
-  { key: "adv", label: "Adv Tax", header: "Adv%", rateField: "adv_tax_rate", amountField: "adv_tax_amount", profileField: "tax_adv_rate", width: 36 },
-  { key: "fed", label: "FED", header: "FED%", rateField: "fed_rate", amountField: "fed_amount", profileField: "tax_fed_rate", width: 36 },
-  { key: "wht", label: "WHT", header: "WHT%", rateField: "wht_rate", amountField: "wht_amount", profileField: "tax_wht_rate", width: 40 },
+  { key: "gst", label: "GST", header: "GST%", rateField: "gst_rate", amountField: "gst_amount", profileField: "tax_gst_rate", width: 56 },
+  { key: "further", label: "Further", header: "Fur%", rateField: "further_rate", amountField: "further_amount", profileField: "tax_further_rate", width: 54 },
+  { key: "adv", label: "Adv Tax", header: "Adv%", rateField: "adv_tax_rate", amountField: "adv_tax_amount", profileField: "tax_adv_rate", width: 54 },
+  { key: "fed", label: "FED", header: "FED%", rateField: "fed_rate", amountField: "fed_amount", profileField: "tax_fed_rate", width: 54 },
+  { key: "wht", label: "WHT", header: "WHT%", rateField: "wht_rate", amountField: "wht_amount", profileField: "tax_wht_rate", width: 54 },
 ];
 
 export const PURCHASE_TAX_RATE_FIELDS = PURCHASE_TAX_DEFS.map((d) => d.rateField);
@@ -92,6 +92,41 @@ export function rowHasItemTax(item) {
   return PURCHASE_TAX_DEFS.some(
     (d) => num(item?.[d.rateField]) > 0 || num(item?.[d.amountField]) > 0,
   );
+}
+
+/**
+ * Price display: max 2 decimals (24.690476... -> "24.69",
+ * 395.0000000006 -> "395.00"). Display only — the stored exact value
+ * is untouched until the operator actually edits the field.
+ * blankZero keeps pack prices blank at 0 like before.
+ */
+export function formatPriceDisplay(v, { blankZero = false } = {}) {
+  if (v === "" || v === null || v === undefined) return "";
+  const n = Number(v);
+  if (!Number.isFinite(n)) return "";
+  if (blankZero && n === 0) return "";
+  return n.toFixed(2);
+}
+
+/** Tax % display: trimmed, max 4 decimals (0.5, 18, 1.2857).
+ *  Display only — an amount-derived rate keeps full precision inside. */
+export function formatTaxRateDisplay(v) {
+  if (v === "" || v === null || v === undefined) return "";
+  const n = Number(v);
+  if (!Number.isFinite(n)) return "";
+  return String(Math.round(n * 10000) / 10000);
+}
+
+/**
+ * Rs amount -> % rate on the row tax base (goods after item + bill
+ * discount). Full precision, so round2(base x rate%) reproduces the
+ * entered amount to the paisa. Base 0 cannot derive a rate.
+ */
+export function taxRateFromAmount(amount, base) {
+  const a = Number(amount) || 0;
+  const b = Number(base) || 0;
+  if (!(b > 0)) return 0;
+  return (a / b) * 100;
 }
 
 export const formatRate = (v) => {
