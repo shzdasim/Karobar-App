@@ -122,3 +122,30 @@ test("representative saturated pairs clear AA (photo cases)", () => {
   ];
   for (const [ink, bg, label] of pairs) assert.ok(ratio(ink, bg) >= 4.5, `${label}: ${ratio(ink, bg).toFixed(2)}:1`);
 });
+
+test("windows tint panels never repaint filled descendants (Malik photo 2026-12-23)", () => {
+  // Move to Sale Invoice: bg-emerald-800 text-white inside a panel carrying
+  // dark:bg-emerald-500/10 rendered dark-green on dark green in Windows light
+  // because the alpha-tint descendant rule forced success ink !important.
+  const win = read("resources/css/themes/windows.css");
+  const tintRules = [...win.matchAll(/:is\(\[class\*="bg-(?:emerald|red|amber|blue)-[^\]]+\][^)]*\) \*([^{]*)\{/g)];
+  assert.ok(tintRules.length >= 4, `tint descendant rules present (${tintRules.length})`);
+  for (const [, excl] of tintRules) {
+    assert.match(excl, /:not\(button, a, \[role="button"\]/, "interactive descendants excluded");
+    assert.match(excl, /button \*/, "nested labels/icons excluded");
+    assert.match(excl, /\[class\*="bg-"\]/, "filled badges excluded");
+  }
+  // Filled-ink restore: token-start matching, paired ink, !important.
+  assert.match(win, /Filled-ink restore/);
+  assert.match(win, /\[class\*=" bg-emerald-800"\]/);
+  assert.match(win, /\[class\^="bg-emerald-800"\]/);
+  assert.ok(!win.includes('[class*="bg-emerald-800"] { color: #FFFFFF'),
+    "restore must not match dark:/hover: fill tokens in light mode");
+  // Arbitrary hex fills pair AA ink; disabled stays readable.
+  assert.match(css, /bg-\[#FF3B30\][^}]*background-color: #D70015; color: #FFFFFF/);
+  assert.match(css, /bg-\[#FF9500\][^}]*color: #111827/);
+  assert.match(css, /button:disabled \{[^}]*opacity: 0\.8;/s);
+  assert.ok(ratio("#FFFFFF", "#D70015") >= 4.5, "white on deepened iOS red");
+  assert.ok(ratio("#111827", "#FF9500") >= 4.5, "dark ink on iOS orange");
+  assert.ok(ratio("#FFFFFF", "#6E6E73") >= 4.5, "white on deepened iOS grey");
+});

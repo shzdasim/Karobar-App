@@ -80,7 +80,7 @@ test('UNAUTHENTICATED: reconnect (re-read key) + restart listeners + probe healt
   });
   assert.equal(await watcher.probeFirebase(), false);
   assert.equal(watcher.getWatcherHealth().firebase_state, 'auth_failed');
-  assert.match(watcher.getWatcherHealth().last_error, /Firebase login rejected/);
+  assert.match(watcher.getWatcherHealth().last_error, /Google rejected this computer's Firebase key/);
   await waitFor(() => reconnects === 1
     && watcher.getWatcherHealth().firebase_state === 'healthy',
   'auth recovery');

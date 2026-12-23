@@ -102,10 +102,12 @@ function markContactFailure(e, label) {
   const unauth = isUnauthenticated(e);
   health.firebase_state = unauth ? 'auth_failed' : 'degraded';
   stampError(unauth
-    ? 'Firebase login rejected (UNAUTHENTICATED) — orders and OTP are '
-      + 'paused while the shop system reconnects automatically. If this '
-      + 'stays, check the shop PC clock, then Bookers page → Test '
-      + 'connection / save a new service-account key.'
+    ? 'Google rejected this computer\'s Firebase key — orders and OTP '
+      + 'are paused while the shop system reconnects automatically. If '
+      + 'this stays: (1) check the shop PC date/time are automatic, '
+      + '(2) Bookers page → Test Connection, (3) if still failing, '
+      + 'Firebase Console → Project settings → Service accounts → '
+      + 'Generate new private key and save the new key on the Bookers page.'
     : `${label}: ${e.message}`);
   try { require('./bookerFirebase').markFirebaseFailure(e); } catch { /* mock */ }
   return unauth;
@@ -722,11 +724,22 @@ function scheduleAuthRecovery() {
     (async () => {
       const args = startArgs || {};
       stopListenersOnly();
+      // The Booker pairing watcher listens on the same Admin app:
+      // reconnect deletes that app, so it must restart too or it
+      // stays deaf while claiming "Running" (2026-12-23 photo).
+      // Lazy require: no load-time cycle. Tests inject relay/deps
+      // and must not touch the real watcher either.
+      const bookerWatcher = (!args.relay && !args.deps?.reconnectFirebase)
+        ? require('./bookerWatcher') : null;
+      if (bookerWatcher) bookerWatcher.stopBookerWatcher();
       // Injected relay/deps (tests) must not touch the real key file.
       if (!args.relay && !args.deps?.reconnectFirebase) {
         await require('./bookerFirebase').reconnect();
       } else if (args.deps?.reconnectFirebase) {
         await args.deps.reconnectFirebase();
+      }
+      if (bookerWatcher) {
+        await bookerWatcher.startBookerWatcher().catch(() => false);
       }
       const ok = await startCustomerAppWatcher(
         { ...args, reason: 'auth-recovery' });

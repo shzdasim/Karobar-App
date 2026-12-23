@@ -550,7 +550,16 @@ export default function BookersIndex({ initialTab = null } = {}) {
       setSaText("");
       setSaFileName("");
       if (res.data?.warning) toast.error(res.data.warning, { duration: 12000 });
-      else toast.success(`Firebase connected — project ${res.data?.project_id || ""}.`);
+      else if (res.data?.connection_state === "connected") {
+        toast.success(`Firebase connected — project ${res.data?.project_id || ""}.`);
+      } else {
+        // Key saved but Google has not accepted it — never say connected.
+        toast.error(
+          res.data?.health?.last_error
+            || "Key saved, but Firebase has not accepted it yet. Press Test Connection.",
+          { duration: 15000 }
+        );
+      }
       fetchStatus();
     } catch (err) {
       toast.error(err?.response?.data?.message || "Failed to save Firebase settings");
@@ -562,13 +571,21 @@ export default function BookersIndex({ initialTab = null } = {}) {
   const handleFbTest = async () => {
     setFbBusy("test");
     try {
-      await axios.post("/api/booker/firebase/test", {});
-      toast.success("Connection test passed — the mailbox answered.");
+      const res = await axios.post("/api/booker/firebase/test", {});
+      toast.success(res.data?.recovered
+        ? "Reconnected — connection test passed, the mailbox answered."
+        : "Connection test passed — the mailbox answered.");
       fetchFbStatus();
       fetchStatus();
     } catch (err) {
-      toast.error(err?.response?.data?.message || "Connection test failed");
+      // Server sends plain words + fix steps (never raw Google text).
+      toast.error(
+        err?.response?.data?.message
+          || "Connection test failed. Check the PC date/time and internet, then try again.",
+        { duration: 15000 }
+      );
       fetchFbStatus();
+      fetchStatus();
     } finally {
       setFbBusy(null);
     }
@@ -645,7 +662,30 @@ export default function BookersIndex({ initialTab = null } = {}) {
     );
   }
 
+  // configured = a key file is saved; connected = Google actually
+  // answered. Never label the first as the second (2026-12-23 photo:
+  // "Connected / Running" beside a rejected login).
   const fbConnected = Boolean(fbStatus?.configured);
+  const fbState = fbStatus?.connection_state
+    || (fbConnected ? "checking" : "not_configured");
+  const fbHealthy = fbState === "connected";
+  const fbRejected = fbState === "login_rejected";
+  const fbLabel = fbHealthy
+    ? "Connected"
+    : fbRejected
+      ? "Login Rejected — Action Needed"
+      : fbState === "problem"
+        ? "Connection Problem"
+        : fbConnected
+          ? "Key Saved — Checking…"
+          : "Setup Needed";
+  const pairingLabel = fbRejected
+    ? "Stopped — Firebase login rejected"
+    : watcher?.started
+      ? "Running"
+      : watcher?.enabled
+        ? "Waiting to start"
+        : "Standby";
 
   return (
     <div ref={formArrowRef} className="w-full max-w-none space-y-5">
@@ -665,23 +705,29 @@ export default function BookersIndex({ initialTab = null } = {}) {
                   type="button"
                   onClick={() => setActiveTab("firebase")}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition ${
-                    fbConnected
+                    fbHealthy
                       ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/20"
-                      : "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30 hover:bg-amber-500/20"
+                      : fbRejected
+                        ? "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30 hover:bg-rose-500/20"
+                        : "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30 hover:bg-amber-500/20"
                   }`}
                 >
                   <span
                     className={`w-1.5 h-1.5 rounded-full ${
-                      fbConnected ? "bg-emerald-500" : "bg-amber-500"
+                      fbHealthy ? "bg-emerald-500" : fbRejected ? "bg-rose-500" : "bg-amber-500"
                     }`}
                   />
                   {fbStatus === null
                     ? fbLoading
                       ? "Checking mailbox…"
                       : "Mailbox unknown"
-                    : fbConnected
+                    : fbHealthy
                       ? `Firebase: ${fbStatus.project_id}`
-                      : "Firebase Not Connected"}
+                      : fbRejected
+                        ? "Firebase Login Rejected — Fix Needed"
+                        : fbConnected
+                          ? `Firebase: ${fbStatus.project_id} — ${fbLabel}`
+                          : "Firebase Not Connected"}
                 </button>
               </div>
               <p className="text-xs sm:text-sm text-gray-500 dark:text-slate-400 mt-0.5">
@@ -748,11 +794,13 @@ export default function BookersIndex({ initialTab = null } = {}) {
             {activePairingsCount}
           </div>
           <div className="mt-0.5 text-[11px] text-gray-500 dark:text-slate-400">
-            {watcher?.started
-              ? "Pairing watcher active"
-              : watcher?.enabled
-                ? "Watcher not started"
-                : "Watcher paused"}
+            {fbRejected
+              ? "Pairing stopped — Firebase login rejected"
+              : watcher?.started
+                ? "Pairing watcher active"
+                : watcher?.enabled
+                  ? "Watcher not started"
+                  : "Watcher paused"}
           </div>
         </GlassCard>
 
@@ -762,10 +810,10 @@ export default function BookersIndex({ initialTab = null } = {}) {
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-gray-500 dark:text-slate-400">Firebase Mailbox</span>
-            <CloudIcon className={`w-4 h-4 ${fbConnected ? "text-emerald-500" : "text-amber-500"}`} />
+            <CloudIcon className={`w-4 h-4 ${fbHealthy ? "text-emerald-500" : fbRejected ? "text-rose-500" : "text-amber-500"}`} />
           </div>
-          <div className="mt-1.5 text-lg font-extrabold text-gray-900 dark:text-white truncate">
-            {fbConnected ? "Connected" : "Setup Needed"}
+          <div className={`mt-1.5 text-lg font-extrabold truncate ${fbRejected ? "text-rose-600 dark:text-rose-400" : "text-gray-900 dark:text-white"}`}>
+            {fbLabel}
           </div>
           <div className="mt-0.5 text-[11px] text-gray-500 dark:text-slate-400 truncate">
             {fbConnected ? fbStatus.project_id : "Click to connect project"}
@@ -927,8 +975,11 @@ export default function BookersIndex({ initialTab = null } = {}) {
         >
           <CloudIcon className="w-4 h-4" />
           Firebase Mailbox
-          {!fbConnected && (
-            <span className="w-2 h-2 rounded-full bg-amber-500" title="Setup needed" />
+          {!fbHealthy && (
+            <span
+              className={`w-2 h-2 rounded-full ${fbRejected ? "bg-rose-500" : "bg-amber-500"}`}
+              title={fbLabel}
+            />
           )}
         </button>
 
@@ -1376,9 +1427,17 @@ export default function BookersIndex({ initialTab = null } = {}) {
                   Per-Shop Firebase Mailbox
                 </h2>
                 {fbConnected ? (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
-                    <CheckCircleIcon className="w-3.5 h-3.5" />
-                    Connected — {fbStatus.project_id}
+                  <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+                    fbHealthy
+                      ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25"
+                      : fbRejected
+                        ? "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/25"
+                        : "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25"
+                  }`}>
+                    {fbHealthy
+                      ? <CheckCircleIcon className="w-3.5 h-3.5" />
+                      : <XCircleIcon className="w-3.5 h-3.5" />}
+                    {fbLabel} — {fbStatus.project_id}
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25">
@@ -1409,6 +1468,19 @@ export default function BookersIndex({ initialTab = null } = {}) {
               {showGuide ? "Hide Setup Guide" : "Setup Guide"}
             </GlassBtn>
           </div>
+
+          {fbConnected && !fbHealthy && fbStatus?.health?.last_error && (
+            <div className={`rounded-xl border px-4 py-3 text-xs leading-relaxed ${
+              fbRejected
+                ? "border-rose-300/70 dark:border-rose-800/60 bg-rose-50/90 dark:bg-rose-950/40 text-rose-900 dark:text-rose-200"
+                : "border-amber-300/70 dark:border-amber-700/60 bg-amber-50/90 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200"
+            }`}>
+              <strong>{fbLabel}.</strong> {fbStatus.health.last_error}
+              {fbStatus.health.last_successful_contact_at && (
+                <> Last successful contact: {formatDateTime(fbStatus.health.last_successful_contact_at)}.</>
+              )}
+            </div>
+          )}
 
           {showGuide && (
             <div className="rounded-xl border border-blue-200/70 dark:border-blue-800/60 bg-blue-50/50 dark:bg-slate-800/60 p-4 text-xs text-gray-600 dark:text-slate-300 space-y-2.5">
@@ -1446,8 +1518,14 @@ export default function BookersIndex({ initialTab = null } = {}) {
             </div>
           )}
 
-          {fbConnected ? (
-            <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/60 dark:bg-emerald-950/25 p-4 sm:p-5 space-y-4">
+          {fbConnected && (
+            <div className={`rounded-xl border p-4 sm:p-5 space-y-4 ${
+              fbHealthy
+                ? "border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/60 dark:bg-emerald-950/25"
+                : fbRejected
+                  ? "border-rose-200/80 dark:border-rose-800/60 bg-rose-50/60 dark:bg-rose-950/25"
+                  : "border-amber-200/80 dark:border-amber-800/60 bg-amber-50/60 dark:bg-amber-950/25"
+            }`}>
               <div className="grid gap-3 sm:grid-cols-3 text-xs">
                 <div className="rounded-lg bg-white/80 dark:bg-slate-900/60 border border-emerald-200/60 dark:border-emerald-800/40 p-3">
                   <div className="text-gray-500 dark:text-slate-400">Firebase Project ID</div>
@@ -1463,8 +1541,8 @@ export default function BookersIndex({ initialTab = null } = {}) {
                 </div>
                 <div className="rounded-lg bg-white/80 dark:bg-slate-900/60 border border-emerald-200/60 dark:border-emerald-800/40 p-3">
                   <div className="text-gray-500 dark:text-slate-400">Pairing Watcher</div>
-                  <div className="mt-1 font-semibold text-sm text-gray-900 dark:text-white">
-                    {watcher?.started ? "Running" : watcher?.enabled ? "Enabled" : "Standby"}
+                  <div className={`mt-1 font-semibold text-sm ${fbRejected ? "text-rose-600 dark:text-rose-400" : "text-gray-900 dark:text-white"}`}>
+                    {pairingLabel}
                   </div>
                 </div>
               </div>
@@ -1493,8 +1571,14 @@ export default function BookersIndex({ initialTab = null } = {}) {
                 </GlassBtn>
               </div>
             </div>
-          ) : (
+          )}
+          {(!fbConnected || fbRejected) && (
             <div className="space-y-4">
+              {fbRejected && (
+                <p className="text-xs font-semibold text-rose-700 dark:text-rose-300">
+                  Paste a NEW service-account JSON and the web config below, then press Save.
+                </p>
+              )}
               <div className="grid gap-5 lg:grid-cols-2">
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">

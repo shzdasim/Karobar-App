@@ -3219,8 +3219,10 @@ tr.dnd-drop-after > * { box-shadow: inset 0 -3px 0 0 var(--workspace-accent, #25
    visibly muted under the same opacity/filter. */
 button:disabled {
   cursor: not-allowed;
-  opacity: 0.55;
-  filter: saturate(0.55);
+  /* Readable while disabled (2026-12-23): 0.55 washed white ink on
+     saturated fills below readable; 0.8 still reads as disabled. */
+  opacity: 0.8;
+  filter: saturate(0.7);
 }
 
 /* ---- 2. Generic theme button utility (for one-off buttons) --------------- */
@@ -6183,6 +6185,11 @@ html:not([data-btn-style]) :is(.theme-btn-success, .products-action-success) {
   /* WhatsApp greens: white initials on #25D366 were 1.98:1 and on
      #00A884 3.03:1 — dark ink on the bright green, deeper green under white. */
   html[data-theme] .bg-\[\#25D366\].text-white { color: #06382B; }
+  /* Arbitrary hex fills (WhatsApp/iOS palette): white on #FF3B30 / #FF9500 /
+     #8E8E93 failed AA — deepen red/grey under white, dark ink on orange. */
+  html[data-theme] :is(button, a, span, [role="button"])[class~="bg-[#FF3B30]"] { background-color: #D70015; color: #FFFFFF; }
+  html[data-theme] :is(button, a, span, [role="button"])[class~="bg-[#FF9500]"] { color: #111827; }
+  html[data-theme] :is(button, a, span, [role="button"])[class~="bg-[#8E8E93]"] { background-color: #6E6E73; color: #FFFFFF; }
   html[data-theme] :is(button, a, [role="button"]).bg-\[\#00A884\] { background-color: #007A63; }
 }
 
