@@ -1,12 +1,13 @@
 'use strict';
 // QR phone capture for purchase-invoice OCR.
 // Desktop (logged in) creates a short-lived session -> QR encodes
-// http://<LAN-IP>:<port>/api/purchase-ocr/capture/<token> -> phone
-// browser (no app, no login) opens it, desktop approves the phone
-// (6-digit code match), phone uploads invoice photos taken with the
-// native camera (<input capture="environment">, works over plain
-// HTTP LAN where getUserMedia cannot), desktop polls and receives
-// the OCR review result. Sessions live in memory only: token is
+// https://<LAN-IP>:<capture-port>/api/purchase-ocr/capture/<token>
+// (HTTPS because iPhone Safari HTTPS-Only refuses plain HTTP LAN
+// URLs; see services/purchaseOcr/captureHttps.js) -> phone browser
+// (no app, no login) opens it, desktop approves the phone (6-digit
+// code match), phone uploads invoice photos taken with the native
+// camera (<input capture="environment">), desktop polls and
+// receives the OCR review result. Sessions live in memory only: token is
 // 128-bit random, stored hashed, expires in 5 minutes, one approved
 // phone, upload-only, dies on finish/cancel/expiry. Nothing is
 // saved or posted; OCR output still goes through human review.
@@ -48,7 +49,9 @@ function pickLanIp(interfaces) {
   return list.length ? list[0].ip : null;
 }
 
-function createSession({ userId = null, supplierId = null, port = 3001, now = Date.now() } = {}) {
+function createSession({
+  userId = null, supplierId = null, port = 3444, scheme = 'https', now = Date.now(),
+} = {}) {
   sweep(now);
   const id = crypto.randomUUID();
   const token = crypto.randomBytes(16).toString('hex'); // 128-bit
@@ -71,7 +74,7 @@ function createSession({ userId = null, supplierId = null, port = 3001, now = Da
   sessions.set(id, session);
   byTokenHash.set(session.tokenHash, id);
   const host = pickLanIp();
-  const url = host ? `http://${host}:${port}/api/purchase-ocr/capture/${token}` : null;
+  const url = host ? `${scheme}://${host}:${port}/api/purchase-ocr/capture/${token}` : null;
   return { session, token, url, host, addresses: lanAddresses() };
 }
 
