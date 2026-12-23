@@ -275,6 +275,11 @@ async function startBackend(config) {
   // exist and the server falls back to the repo scripts/ dir. NOTE: a patch
   // update does not cover the sidecar (patchUpdater only picks server /
   // public / shell paths) — sidecar changes ship with a full release.
+  // Purchase-invoice OCR models ship in resources/ocr-models/
+  // (electron-builder extraResources; patch updates cannot carry
+  // them). Only pass the env var when the folder exists so dev and
+  // pre-OCR shells keep ocrEngine's server/ocr-models fallback.
+  const ocrModelsDir = path.join(process.resourcesPath || '', 'ocr-models');
   const unpackedSidecar = path.join(
     path.dirname(APP_ROOT),
     'app.asar.unpacked',
@@ -288,7 +293,10 @@ async function startBackend(config) {
     PORT: String(port),
     SQLITE_PATH: config.sqlitePath,
     KAROBAR_PUBLIC_DIR: paths.publicDir,
-    NODE_PATH: paths.bundledServerNodeModules,
+    // Root node_modules appended: sharp + onnxruntime-node are root
+    // deps, and a PATCHED server dir (outside the asar) cannot walk
+    // up to them — without this, OCR dies after the first patch.
+    NODE_PATH: [paths.bundledServerNodeModules, path.join(APP_ROOT, 'node_modules')].join(path.delimiter),
     KAROBAR_APP_VERSION: paths.effectiveVersion,
     KAROBAR_STORAGE_DIR: config.storageDir,
     KAROBAR_UPLOAD_DIR: path.join(config.storageDir, 'uploads'),
@@ -296,6 +304,9 @@ async function startBackend(config) {
     KAROBAR_MACHINE_ID: getMachineId(),
     ...(fs.existsSync(unpackedSidecar)
       ? { WHATSAPP_AGENT_SCRIPT: unpackedSidecar }
+      : {}),
+    ...(fs.existsSync(ocrModelsDir)
+      ? { KAROBAR_OCR_MODELS_DIR: ocrModelsDir }
       : {}),
   };
 

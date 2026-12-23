@@ -1,0 +1,376 @@
+'use strict';
+// Purchase-invoice OCR (Phase 1 backend). Mounted at /api/purchase-ocr
+// BEFORE the /api-wide routers, with its own auth + permission.
+// Setting purchase_ocr_enabled defaults OFF: every endpoint 403s and
+// nothing else in the app changes. Scan/review NEVER post or save an
+// invoice and NEVER create a product; the only write is an explicit
+// human-picked supplier alias (POST /alias).
+const express = require('express');
+const { pool } = require('../db');
+const { serialize } = require('../helpers');
+const { authMiddleware, requirePerm } = require('../auth');
+const ocrEngine = require('../services/purchaseOcr/ocrEngine');
+const { parseInvoicePages, parseDateText } = require('../services/purchaseOcr/tableParse');
+const review = require('../services/purchaseOcr/review');
+const capture = require('../services/purchaseOcr/captureSessions');
+const { capturePageHtml, captureErrorHtml } = require('../services/purchaseOcr/capturePage');
+
+const router = express.Router();
+
+async function ocrEnabled() {
+  try {
+    const [[row]] = await pool.query(
+      'SELECT purchase_ocr_enabled FROM settings WHERE id = 1 LIMIT 1');
+    return Boolean(row) && Number(row.purchase_ocr_enabled ?? 0) === 1;
+  } catch (_) {
+    return false; // column not migrated yet = OFF
+  }
+}
+
+router.use(async (req, res, next) => {
+  try {
+    if (!(await ocrEnabled())) {
+      return res.status(403).json({
+        message: 'Purchase invoice OCR is off. Turn it on in Settings first.',
+        purchase_ocr_enabled: false,
+      });
+    }
+    next();
+  } catch (e) { next(e); }
+});
+
+// ---- QR phone capture (public, token-gated; no Karobar login) ----
+// The phone has no account: the 128-bit one-time token in the QR,
+// the 6-digit code match, and desktop approval are the gate. These
+// routes are upload-only and die with the session.
+function phoneKey(req, res) {
+  const cookie = String(req.headers.cookie || '');
+  const m = cookie.match(/karobar_capture_phone=([a-f0-9]{32})/);
+  if (m) return m[1];
+  const key = require('crypto').randomBytes(16).toString('hex');
+  res.setHeader('Set-Cookie',
+    `karobar_capture_phone=${key}; Path=/api/purchase-ocr/capture; HttpOnly; SameSite=Lax; Max-Age=900`);
+  return key;
+}
+
+router.get('/capture/:token', (req, res) => {
+  const session = capture.getByToken(req.params.token);
+  if (!session) {
+    return res.status(410).type('html').send(
+      captureErrorHtml('This QR code has expired.'));
+  }
+  const key = phoneKey(req, res);
+  const joined = capture.phoneConnect(session, key);
+  if (!joined.ok) return res.status(joined.status).type('html').send(captureErrorHtml(joined.message));
+  return res.type('html').send(capturePageHtml({ code: session.code }));
+});
+
+router.get('/capture/:token/status', (req, res) => {
+  const session = capture.getByToken(req.params.token);
+  if (!session) return res.status(410).json({ message: 'QR code expired.' });
+  const key = phoneKey(req, res);
+  const joined = capture.phoneConnect(session, key);
+  if (!joined.ok) return res.status(joined.status).json({ message: joined.message });
+  return res.json({ approved: joined.approved, pages_received: session.pages.length, status: session.status });
+});
+
+router.post('/capture/:token/upload',
+  express.raw({ type: 'application/octet-stream', limit: '16mb' }),
+  (req, res) => {
+    const session = capture.getByToken(req.params.token);
+    if (!session) return res.status(410).json({ message: 'QR code expired. Show a new one on the computer.' });
+    const key = phoneKey(req, res);
+    const out = capture.addPage(session, key, {
+      name: req.query.name || 'invoice-photo.jpg',
+      buffer: Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0),
+    });
+    if (!out.ok) return res.status(out.status).json({ message: out.message });
+    return res.json(out);
+  });
+
+router.post('/capture/:token/finish', async (req, res) => {
+  const session = capture.getByToken(req.params.token);
+  if (!session) return res.status(410).json({ message: 'QR code expired. Show a new one on the computer.' });
+  const key = phoneKey(req, res);
+  if (session.phoneKey !== key) {
+    return res.status(403).json({ message: 'This phone is not the connected phone.' });
+  }
+  if (!session.pages.length) {
+    return res.status(422).json({ message: 'Please take a photo first.' });
+  }
+  if (session.status === 'ocr' || session.status === 'done') return res.json({ ok: true });
+  session.status = 'ocr';
+  // OCR runs in background; desktop polls the session for the review.
+  scanFiles(session.pages, session.supplierId)
+    .then((out) => { session.result = out; session.status = 'done'; session.pages = []; })
+    .catch((e) => {
+      session.error = (e && e.message) || 'OCR failed. Please try a clearer photo.';
+      session.status = 'error'; session.pages = [];
+    });
+  return res.json({ ok: true });
+});
+
+// Everything below needs a logged-in user with purchase permission.
+router.use(authMiddleware);
+router.use(requirePerm('purchase-invoice.create'));
+
+// GET /api/purchase-ocr/status
+router.get('/status', async (req, res) => {
+  res.json({
+    enabled: true,
+    models_present: ocrEngine.modelsPresent(),
+    engine_ready: ocrEngine.engineReady(),
+  });
+});
+
+// POST /api/purchase-ocr/capture-session {supplier_id?} — desktop
+// shows the QR; phone scans it on the same Wi-Fi. No typed IP.
+router.post('/capture-session', async (req, res, next) => {
+  try {
+    const port = parseInt(process.env.PORT, 10) || 3001;
+    const { session, url, addresses } = capture.createSession({
+      userId: req.user && req.user.id,
+      supplierId: req.body && req.body.supplier_id ? Number(req.body.supplier_id) : null,
+      port,
+    });
+    if (!url) {
+      capture.cancel(session);
+      return res.status(422).json({
+        message: 'No Wi-Fi/LAN address found on this computer. Connect the PC and phone to the same Wi-Fi, or use the phone hotspot.',
+      });
+    }
+    const QRCode = require('qrcode');
+    const qrDataUrl = await QRCode.toDataURL(url, { width: 320, margin: 1 });
+    return res.json({
+      id: session.id, code: session.code, url, qr_data_url: qrDataUrl,
+      status: session.status,
+      expires_at: new Date(session.expiresAt).toISOString(),
+      addresses: addresses.map((a) => a.ip),
+    });
+  } catch (e) { return next(e); }
+});
+
+// GET /api/purchase-ocr/capture-session/:id — desktop poll.
+router.get('/capture-session/:id', (req, res) => {
+  const session = capture.getById(req.params.id);
+  if (!session) return res.status(404).json({ message: 'Capture session not found or expired.' });
+  return res.json(serialize(capture.publicStatus(session)));
+});
+
+// POST /api/purchase-ocr/capture-session/:id/approve — code matched.
+router.post('/capture-session/:id/approve', (req, res) => {
+  const session = capture.getById(req.params.id);
+  const out = capture.approve(session);
+  if (!out.ok) return res.status(out.status).json({ message: out.message });
+  return res.json(capture.publicStatus(session));
+});
+
+// DELETE /api/purchase-ocr/capture-session/:id — kill token now.
+router.delete('/capture-session/:id', (req, res) => {
+  const session = capture.getById(req.params.id);
+  const out = capture.cancel(session);
+  if (!out.ok) return res.status(out.status).json({ message: out.message });
+  return res.json({ cancelled: true });
+});
+
+// POST /api/purchase-ocr/warmup — load ONNX sessions ahead of first scan
+// (panel mount). Never blocks the UI; failure surfaces on scan.
+router.post('/warmup', async (req, res) => {
+  if (!ocrEngine.modelsPresent()) {
+    return res.json({ ready: false, models_present: false });
+  }
+  ocrEngine.warmup().catch(() => {});
+  return res.json({ ready: ocrEngine.engineReady(), models_present: true, warming: true });
+});
+
+function pdfTextToParsed(text) {
+  // Text-layer PDF: one row per text line carrying name + trailing
+  // numbers (tp qty amount). Best-effort; review flags weak rows.
+  const rows = [];
+  let supplierName = null; let number = null; let date = null; let total = null;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (!supplierName && /(sales|distributor|agency|pharma|cosm)/i.test(line) && line.length < 80) supplierName = line;
+    const invM = line.match(/(?:inv\.?\s*no\.?|invoice\s*(?:no|#))\s*[:=]?\s*(\d{3,})/i);
+    if (invM && !number) number = invM[1];
+    if (!date) date = parseDateText(line);
+    const totalM = line.match(/(?:grand total|net payable|total amount)\D*([\d,]+\.?\d*)/i);
+    if (totalM) total = Number(totalM[1].replace(/,/g, ''));
+    const rowM = line.match(/^(.{3,}?)\s+([\d,]+\.?\d*)\s+(\d+)\s+([\d,]+\.?\d*)$/);
+    if (rowM && /[A-Za-z]{3,}/.test(rowM[1]) && !/total|amount|qty|price/i.test(rowM[1])) {
+      const tp = Number(rowM[2].replace(/,/g, ''));
+      const qty = Number(rowM[3]);
+      const amount = Number(rowM[4].replace(/,/g, ''));
+      rows.push({
+        invoice_name: rowM[1].trim(), brand: null, mrp: null, tp, qty, bonus: 0,
+        batch: null, expiry: null, amount, disc_pct: 0,
+        gst: 0, add_gst: 0, net: amount, conf: 1,
+        flags: Math.abs(qty * tp - amount) > 0.51
+          ? [`amount mismatch: qty*tp=${(qty * tp).toFixed(2)} vs ${amount}`] : [],
+      });
+    }
+  }
+  const sum = (k) => Math.round(rows.reduce((s, r) => s + (Number(r[k]) || 0), 0) * 100) / 100;
+  return {
+    format: 'pdf-text', supplier_name: supplierName,
+    invoice: { number, date, total: total ?? (rows.length ? sum('net') : null), gst: 0, add_gst: 0, advance_tax: null },
+    rows,
+    totals: { amount: sum('amount'), gst: 0, add_gst: 0, net: sum('net'), printed: {} },
+    warnings: ['PDF text layer used — check every row against the invoice'],
+  };
+}
+
+// Shared scan core: desktop drag-drop and QR phone capture both end
+// here. files: [{name, mime, buffer}]. Throws {status, message}.
+async function scanFiles(files, supplierId) {
+    if (!files.length) {
+      throw Object.assign(new Error('Send at least one invoice photo or PDF.'), { status: 422 });
+    }
+    if (files.length > 6) {
+      throw Object.assign(new Error('Maximum 6 pages per scan.'), { status: 422 });
+    }
+    const t0 = Date.now();
+    const imageBuffers = [];
+    const scanWarnings = [];
+    let pdfParsed = null;
+    for (const file of files) {
+      const buffer = file.buffer;
+      if (!buffer || !buffer.length) {
+        throw Object.assign(new Error(`File "${file.name || '?'}" has no data.`), { status: 422 });
+      }
+      if (buffer.length > 15 * 1024 * 1024) {
+        throw Object.assign(new Error(`File "${file.name || '?'}" is larger than 15MB.`), { status: 422 });
+      }
+      const isPdf = /pdf/i.test(String(file.mime || '')) ||
+        /\.pdf$/i.test(String(file.name || '')) ||
+        buffer.subarray(0, 5).toString('latin1') === '%PDF-';
+      if (isPdf) {
+        const text = ocrEngine.extractPdfText(buffer);
+        if (text && text.replace(/\s/g, '').length >= 50) {
+          pdfParsed = pdfTextToParsed(text);
+          continue;
+        }
+        let extracted;
+        try {
+          extracted = await ocrEngine.extractPdfImages(buffer, { maxImages: 6 });
+        } catch (e) {
+          if (e && e.status === 422) throw e;
+          throw e;
+        }
+        for (const image of extracted.images) imageBuffers.push(image.buffer);
+        scanWarnings.push(
+          `Scanned PDF: OCR read ${extracted.images.length} page image(s) — check every row`);
+        if (extracted.truncated) {
+          scanWarnings.push('PDF has more than 6 page images — only the first 6 were read');
+        }
+        if (extracted.unsupported.length) {
+          scanWarnings.push(
+            `Some PDF images (${extracted.unsupported.join(', ')}) could not be read`);
+        }
+        continue;
+      }
+      imageBuffers.push(buffer);
+    }
+    const ocrResults = await Promise.all(
+      imageBuffers.map((b) => ocrEngine.ocrImage(b)));
+    const pages = ocrResults.map((r) => r.lines);
+    const pageTimings = ocrResults.map((r) => ({
+      seconds: r.seconds, detMax: r.detMax, timing: r.timing,
+    }));
+    const parsed = pdfParsed && !pages.length
+      ? pdfParsed
+      : parseInvoicePages(pages);
+    if (pdfParsed && pages.length) {
+      parsed.warnings.push('PDF page(s) in the same scan were ignored — scan PDF and photos separately');
+    }
+    parsed.warnings.push(...scanWarnings);
+    const out = await review.buildReview(parsed, { supplierId: supplierId || null });
+    out.format = parsed.format;
+    out.page_timings = pageTimings;
+    out.seconds = Math.round((Date.now() - t0) / 10) / 100;
+    return out;
+}
+
+// POST /api/purchase-ocr/scan {files:[{name,mime,dataBase64}], supplier_id?}
+router.post('/scan', async (req, res, next) => {
+  try {
+    const raw = Array.isArray(req.body && req.body.files) ? req.body.files : [];
+    const files = raw.map((file) => ({
+      name: (file && file.name) || '?',
+      mime: (file && file.mime) || '',
+      buffer: Buffer.from(
+        String((file && file.dataBase64) || '').replace(/^data:[^;]+;base64,/, ''), 'base64'),
+    }));
+    const out = await scanFiles(files,
+      req.body.supplier_id ? Number(req.body.supplier_id) : null);
+    return res.json(serialize(out));
+  } catch (e) {
+    if (e && e.status === 422) return res.status(422).json({ message: e.message });
+    if (e && /models missing|not installed/.test(e.message || '')) {
+      return res.status(503).json({ message: e.message });
+    }
+    return next(e);
+  }
+});
+
+// POST /api/purchase-ocr/alias {supplier_id, invoice_name, product_id}
+router.post('/alias', async (req, res, next) => {
+  try {
+    const supplierId = Number(req.body && req.body.supplier_id);
+    const productId = Number(req.body && req.body.product_id);
+    const invoiceName = String((req.body && req.body.invoice_name) || '').trim();
+    if (!supplierId || !productId || !invoiceName) {
+      return res.status(422).json({ message: 'supplier_id, invoice_name and product_id are required.' });
+    }
+    const saved = await review.saveAlias(supplierId, invoiceName, productId);
+    return res.json(serialize({ saved: true, alias: saved }));
+  } catch (e) {
+    if (e && e.status === 422) return res.status(422).json({ message: e.message });
+    return next(e);
+  }
+});
+
+// POST /api/purchase-ocr/learn {supplier_id, supplier_name_printed,
+// format, invoice, rows:[{status, preselected, remember, scanned,
+// corrected}]} — human confirmed the review (Apply). Saves supplier
+// layout template + field corrections + confirmed product aliases.
+// Never posts an invoice, never creates a product.
+router.post('/learn', async (req, res, next) => {
+  try {
+    const supplierId = Number(req.body && req.body.supplier_id);
+    if (!supplierId) return res.status(422).json({ message: 'supplier_id is required.' });
+    const learned = await review.learnFromReview({
+      supplier_id: supplierId,
+      supplier_name_printed: (req.body && req.body.supplier_name_printed) || null,
+      format: (req.body && req.body.format) || 'unknown',
+      invoice: (req.body && req.body.invoice) || {},
+      rows: Array.isArray(req.body && req.body.rows) ? req.body.rows : [],
+    });
+    return res.json(serialize({ learned: true, ...learned }));
+  } catch (e) {
+    if (e && e.status === 422) return res.status(422).json({ message: e.message });
+    return next(e);
+  }
+});
+
+// POST /api/purchase-ocr/prefill {supplier_id, invoice, rows}
+router.post('/prefill', async (req, res, next) => {
+  try {
+    const supplierId = Number(req.body && req.body.supplier_id);
+    const rows = Array.isArray(req.body && req.body.rows) ? req.body.rows : [];
+    if (!supplierId) return res.status(422).json({ message: 'supplier_id is required.' });
+    if (!rows.length) return res.status(422).json({ message: 'No rows to prefill.' });
+    const initialData = await review.buildPrefill({
+      supplier_id: supplierId,
+      invoice: (req.body && req.body.invoice) || {},
+      rows,
+    });
+    return res.json(serialize(initialData));
+  } catch (e) {
+    if (e && e.status === 422) return res.status(422).json({ message: e.message });
+    return next(e);
+  }
+});
+
+module.exports = router;

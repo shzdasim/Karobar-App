@@ -1,0 +1,202 @@
+'use strict';
+// QR phone capture for purchase-invoice OCR.
+// Desktop (logged in) creates a short-lived session -> QR encodes
+// http://<LAN-IP>:<port>/api/purchase-ocr/capture/<token> -> phone
+// browser (no app, no login) opens it, desktop approves the phone
+// (6-digit code match), phone uploads invoice photos taken with the
+// native camera (<input capture="environment">, works over plain
+// HTTP LAN where getUserMedia cannot), desktop polls and receives
+// the OCR review result. Sessions live in memory only: token is
+// 128-bit random, stored hashed, expires in 5 minutes, one approved
+// phone, upload-only, dies on finish/cancel/expiry. Nothing is
+// saved or posted; OCR output still goes through human review.
+const crypto = require('crypto');
+const os = require('os');
+
+const SESSION_TTL_MS = 5 * 60 * 1000;
+const MAX_PAGES = 6;
+const MAX_PAGE_BYTES = 15 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 40 * 1024 * 1024;
+
+const sessions = new Map(); // id -> session
+const byTokenHash = new Map(); // sha256(token) -> id
+
+const hashToken = (token) => crypto.createHash('sha256').update(String(token)).digest('hex');
+
+function lanAddresses(interfaces = os.networkInterfaces()) {
+  const out = [];
+  for (const [name, list] of Object.entries(interfaces || {})) {
+    for (const addr of list || []) {
+      if (addr.family !== 'IPv4' || addr.internal) continue;
+      const ip = addr.address;
+      let rank = null;
+      if (/^192\.168\./.test(ip)) rank = 0;
+      else if (/^10\./.test(ip)) rank = 1;
+      else if (/^172\.(1[6-9]|2\d|3[01])\./.test(ip)) rank = 2;
+      else if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip)) rank = 3; // CGNAT/Tailscale
+      if (rank === null) continue; // private LAN only, never public IP in QR
+      out.push({ name, ip, rank });
+    }
+  }
+  return out.sort((a, b) => a.rank - b.rank || a.ip.localeCompare(b.ip));
+}
+
+function pickLanIp(interfaces) {
+  const override = process.env.KAROBAR_CAPTURE_HOST;
+  if (override) return override;
+  const list = lanAddresses(interfaces);
+  return list.length ? list[0].ip : null;
+}
+
+function createSession({ userId = null, supplierId = null, port = 3001, now = Date.now() } = {}) {
+  sweep(now);
+  const id = crypto.randomUUID();
+  const token = crypto.randomBytes(16).toString('hex'); // 128-bit
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  const session = {
+    id,
+    tokenHash: hashToken(token),
+    code,
+    userId,
+    supplierId,
+    status: 'waiting', // waiting|phone_connected|approved|receiving|ocr|done|error|cancelled|expired
+    pages: [], // {name,mime,buffer,sha256}
+    totalBytes: 0,
+    phoneKey: null, // cookie value of the one approved/pending phone
+    result: null,
+    error: null,
+    createdAt: now,
+    expiresAt: now + SESSION_TTL_MS,
+  };
+  sessions.set(id, session);
+  byTokenHash.set(session.tokenHash, id);
+  const host = pickLanIp();
+  const url = host ? `http://${host}:${port}/api/purchase-ocr/capture/${token}` : null;
+  return { session, token, url, host, addresses: lanAddresses() };
+}
+
+function sweep(now = Date.now()) {
+  for (const s of sessions.values()) {
+    if (now > s.expiresAt && !['done', 'error', 'cancelled'].includes(s.status)) {
+      s.status = 'expired';
+      s.pages = [];
+      byTokenHash.delete(s.tokenHash);
+    }
+    // Keep finished sessions briefly so desktop can poll the result,
+    // then drop them (and their page buffers) entirely.
+    if (now > s.expiresAt + SESSION_TTL_MS) {
+      sessions.delete(s.id);
+      byTokenHash.delete(s.tokenHash);
+    }
+  }
+}
+
+function getById(id, now = Date.now()) {
+  sweep(now);
+  return sessions.get(id) || null;
+}
+
+function getByToken(token, now = Date.now()) {
+  sweep(now);
+  const id = byTokenHash.get(hashToken(token || ''));
+  return id ? sessions.get(id) || null : null;
+}
+
+function publicStatus(session) {
+  if (!session) return null;
+  return {
+    id: session.id,
+    code: session.code,
+    status: session.status,
+    pages_received: session.pages.length,
+    expires_at: new Date(session.expiresAt).toISOString(),
+    error: session.error,
+    result: session.status === 'done' ? session.result : null,
+  };
+}
+
+// Phone opened the QR page. First phone wins the pending slot; a
+// second phone with the same QR is refused until expiry/cancel.
+function phoneConnect(session, phoneKey) {
+  if (!session || session.status === 'expired' || session.status === 'cancelled') {
+    return { ok: false, status: 410, message: 'This QR code has expired. Ask the computer to show a new one.' };
+  }
+  if (session.phoneKey && session.phoneKey !== phoneKey) {
+    return { ok: false, status: 409, message: 'Another phone is already connected to this QR code.' };
+  }
+  session.phoneKey = phoneKey;
+  if (session.status === 'waiting') session.status = 'phone_connected';
+  return { ok: true, approved: ['approved', 'receiving'].includes(session.status), code: session.code };
+}
+
+function approve(session) {
+  if (!session) return { ok: false, status: 404, message: 'Capture session not found.' };
+  if (session.status !== 'phone_connected') {
+    return { ok: false, status: 409, message: 'No phone is waiting for approval.' };
+  }
+  session.status = 'approved';
+  return { ok: true };
+}
+
+function cancel(session) {
+  if (!session) return { ok: false, status: 404, message: 'Capture session not found.' };
+  session.status = 'cancelled';
+  session.pages = [];
+  byTokenHash.delete(session.tokenHash);
+  return { ok: true };
+}
+
+function sniffType(buffer) {
+  if (!buffer || buffer.length < 4) return null;
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'image/jpeg';
+  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) return 'image/png';
+  if (buffer.subarray(0, 5).toString('latin1') === '%PDF-') return 'application/pdf';
+  if (buffer.subarray(0, 4).toString('latin1') === 'RIFF' &&
+      buffer.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
+  return null;
+}
+
+function addPage(session, phoneKey, { name = 'invoice-photo.jpg', buffer } = {}) {
+  if (!session || ['expired', 'cancelled', 'done', 'error', 'ocr'].includes(session.status)) {
+    return { ok: false, status: 410, message: 'This QR code is no longer accepting photos.' };
+  }
+  if (session.phoneKey !== phoneKey) {
+    return { ok: false, status: 403, message: 'This phone is not the connected phone.' };
+  }
+  if (!['approved', 'receiving'].includes(session.status)) {
+    return { ok: false, status: 403, message: 'Waiting for approval on the computer.' };
+  }
+  if (!Buffer.isBuffer(buffer) || !buffer.length) {
+    return { ok: false, status: 422, message: 'Photo is empty. Please take it again.' };
+  }
+  if (buffer.length > MAX_PAGE_BYTES) {
+    return { ok: false, status: 422, message: 'Photo is larger than 15MB.' };
+  }
+  if (session.pages.length >= MAX_PAGES) {
+    return { ok: false, status: 422, message: `Maximum ${MAX_PAGES} pages per invoice.` };
+  }
+  if (session.totalBytes + buffer.length > MAX_TOTAL_BYTES) {
+    return { ok: false, status: 422, message: 'Photos are too large together. Send fewer pages.' };
+  }
+  const mime = sniffType(buffer);
+  if (!mime) {
+    return { ok: false, status: 422, message: 'Only JPG/PNG photos or PDF are accepted.' };
+  }
+  const safeName = String(name).replace(/[^\w.\- ]+/g, '_').slice(0, 80) || 'invoice-photo.jpg';
+  session.pages.push({
+    name: safeName,
+    mime,
+    buffer,
+    sha256: crypto.createHash('sha256').update(buffer).digest('hex'),
+  });
+  session.totalBytes += buffer.length;
+  session.status = 'receiving';
+  return { ok: true, pages_received: session.pages.length };
+}
+
+module.exports = {
+  SESSION_TTL_MS, MAX_PAGES, MAX_PAGE_BYTES,
+  lanAddresses, pickLanIp, createSession, getById, getByToken,
+  publicStatus, phoneConnect, approve, cancel, addPage, sniffType,
+  _sessions: sessions,
+};

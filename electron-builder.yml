@@ -117,6 +117,12 @@ asarUnpack:
   - "node_modules/ws/**/*"
   - "node_modules/https-proxy-agent/**/*"
   - "node_modules/agent-base/**/*"
+  # onnxruntime: purchase-invoice OCR (server/src/services/purchaseOcr).
+  # Native binding + libonnxruntime must be unpacked for the forked
+  # server. CI prunes bin/napi-v6 to the target platform first
+  # (scripts/prune-onnxruntime.mjs) — unpruned this is ~294MB.
+  - "node_modules/onnxruntime-node/**/*"
+  - "node_modules/onnxruntime-common/**/*"
 
 files:
   - electron/**/*
@@ -239,6 +245,12 @@ files:
   - "node_modules/ws/**/*"
   - "node_modules/https-proxy-agent/**/*"
   - "node_modules/agent-base/**/*"
+  # onnxruntime: purchase-invoice OCR (server/src/services/purchaseOcr).
+  # Native binding + libonnxruntime must be unpacked for the forked
+  # server. CI prunes bin/napi-v6 to the target platform first
+  # (scripts/prune-onnxruntime.mjs) — unpruned this is ~294MB.
+  - "node_modules/onnxruntime-node/**/*"
+  - "node_modules/onnxruntime-common/**/*"
   - "!server/karobar.sqlite*"
   - "!server/src/storage/**"
   - "!server/src/services/storage/**"
@@ -262,6 +274,22 @@ files:
   - "!**/node_modules/**/*.map"
   - "!**/node_modules/@*/*/{test,__tests__,tests,powered-test,example,examples}"
   - "!**/node_modules/.package-lock.json"
+
+# Purchase-invoice OCR models (38MB .onnx, gitignored): shipped beside
+# the asar in resources/ocr-models/, pointed to by KAROBAR_OCR_MODELS_DIR
+# from electron/main.cjs. CI fetches + SHA-256-verifies them before
+# packaging (scripts/fetch-ocr-models.mjs); electron-builder only WARNS
+# on a missing extraResources source, so that fetch step is the gate.
+# Patch updates cannot carry models — full installer only.
+# OCR models fetch + onnxruntime prune (scripts/ocr-before-pack.cjs)
+beforePack: scripts/ocr-before-pack.cjs
+
+extraResources:
+  - from: server/ocr-models
+    to: ocr-models
+    filter:
+      - "*.onnx"
+      - "*.yml"
 
 mac:
   category: public.app-category.business

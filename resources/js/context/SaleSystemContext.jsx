@@ -49,6 +49,7 @@ const FALLBACK_CONTEXT = {
   advanceTax: ADVANCE_TAX_DEFAULTS,
   advanceTaxEnabled: false,
   purchaseTaxFields: PURCHASE_TAX_FIELD_DEFAULTS,
+  purchaseOcrEnabled: false,
   zakat: ZAKAT_DEFAULTS,
   zakatEnabled: false,
   loading: false,
@@ -67,6 +68,7 @@ export function SaleSystemProvider({ children }) {
   const [loyalty, setLoyalty] = useState(LOYALTY_DEFAULTS);
   const [insuranceEnabled, setInsuranceEnabled] = useState(false);
   const [purchaseTaxFields,setPurchaseTaxFields]=useState(PURCHASE_TAX_FIELD_DEFAULTS);
+  const [purchaseOcrEnabled, setPurchaseOcrEnabled] = useState(false);
   const [advanceTax, setAdvanceTax] = useState(ADVANCE_TAX_DEFAULTS);
   const [zakat, setZakat] = useState(ZAKAT_DEFAULTS);
   const [loading, setLoading] = useState(true);
@@ -114,6 +116,7 @@ export function SaleSystemProvider({ children }) {
       setInsuranceEnabled(parseInsuranceSettings(data).enabled);
       setAdvanceTax(parseAdvanceTaxSettings(data));
       setPurchaseTaxFields(parsePurchaseTaxFields(data));
+      setPurchaseOcrEnabled(data?.purchase_ocr_enabled === true || data?.purchase_ocr_enabled === 1 || data?.purchase_ocr_enabled === "1");
       setZakat(parseZakatSettings(data));
       if (typeof data?.is_setup_completed === "boolean") {
         setIsSetupCompleted(data.is_setup_completed);
@@ -181,12 +184,13 @@ export function SaleSystemProvider({ children }) {
       advanceTax,
       advanceTaxEnabled: advanceTax.enabled,
       purchaseTaxFields,
+      purchaseOcrEnabled,
       zakat,
       zakatEnabled: zakat.enabled,
       loading,
       refreshSaleSystem: fetchSaleSystem,
     }),
-    [saleSystem, shopType, isSetupCompleted, rxEnforcementMode, loyalty, insuranceEnabled, advanceTax, zakat, loading, fetchSaleSystem]
+    [saleSystem, shopType, isSetupCompleted, rxEnforcementMode, loyalty, insuranceEnabled, advanceTax, purchaseTaxFields, purchaseOcrEnabled, zakat, loading, fetchSaleSystem]
   );
 
   return (

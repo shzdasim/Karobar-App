@@ -4,6 +4,8 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import PurchaseInvoiceForm from "./PurchaseInvoiceForm";
 import { usePermissions } from "@/api/usePermissions.js";
+import PurchaseOcrPanel from "@/components/PurchaseOcrPanel.jsx";
+import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 
 export default function CreatePurchaseInvoice() {
   const navigate = useNavigate();
@@ -11,6 +13,8 @@ export default function CreatePurchaseInvoice() {
   const [params] = useSearchParams();
   const orderId = params.get('purchase_order_id');
   const [initialData, setInitialData] = useState(null);
+  const [formKey, setFormKey] = useState(0);
+  const { purchaseOcrEnabled } = useSaleSystem();
   const [sourceError, setSourceError] = useState('');
   useEffect(() => {
     if (!orderId) return;
@@ -58,7 +62,14 @@ export default function CreatePurchaseInvoice() {
   if (orderId && !initialData) return <div className="p-6">Preparing Purchase Invoice…</div>;
   return (
     <div className="purchase-entry-page">
-      <PurchaseInvoiceForm key={orderId || "new"} initialData={initialData} onSubmit={handleSubmit} />
+      {/* OCR scan box: only when the setting is ON and this is not a
+          purchase-order receive. Applying a scan only prefills the form
+          (remount so both tax-ON and legacy-OFF forms pick it up);
+          the human still reviews and presses Save — never auto-posts. */}
+      {purchaseOcrEnabled && !orderId && (
+        <PurchaseOcrPanel onApply={(data) => { setInitialData(data); setFormKey((k) => k + 1); }} />
+      )}
+      <PurchaseInvoiceForm key={`${orderId || "new"}-${formKey}`} initialData={initialData} onSubmit={handleSubmit} />
     </div>
   );
 }

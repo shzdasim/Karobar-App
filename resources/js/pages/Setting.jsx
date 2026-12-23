@@ -50,6 +50,7 @@ const LoyaltySetting = lazy(() => import("@/components/settings/LoyaltySetting.j
 const InsuranceSetting = lazy(() => import("@/components/settings/InsuranceSetting.jsx"));
 const HomeUseSetting = lazy(() => import("@/components/settings/HomeUseSetting.jsx"));
 const PurchaseTaxFieldsSetting = lazy(() => import("@/components/settings/PurchaseTaxFieldsSetting.jsx"));
+const PurchaseOcrSetting = lazy(() => import("@/components/settings/PurchaseOcrSetting.jsx"));
 const AdvanceTaxSetting = lazy(() => import("@/components/settings/AdvanceTaxSetting.jsx"));
 const ZakatSetting = lazy(() => import("@/components/settings/ZakatSetting.jsx"));
 const RefillSetting = lazy(() => import("@/components/settings/RefillSetting.jsx"));
@@ -111,7 +112,7 @@ const SETTING_GROUPS = [
     groupLabel: "Compliance & Access",
     items: [
       { id: "fbr", label: "Tax & FBR", subtitle: "FBR Digital Invoicing / POS sync & retry queue", icon: DocumentTextIcon,
-        keywords: "tax fbr fiscal fiscalization digital invoicing pos ntn strn hs code scenario sync 236h advance tax atl filer cpr withholding" },
+        keywords: "tax fbr fiscal fiscalization digital invoicing pos ntn strn hs code scenario sync 236h advance tax atl filer cpr withholding ocr scan photo purchase invoice" },
       { id: "operator-pin", label: "Users & Security", subtitle: "4-digit staff codes for sensitive actions", icon: KeyIcon,
         keywords: "users security operator pin staff password code discount void drawer permission" },
     ],
@@ -320,6 +321,7 @@ export default function Setting() {
     insurance_enabled: false,
     home_issue_pin_threshold: 2000,
     advance_tax_enabled: false,
+    purchase_ocr_enabled: false,
     purchase_tax_fields_enabled: true, purchase_tax_gst_default:true,purchase_tax_further_default:true,purchase_tax_adv_default:true,purchase_tax_fed_default:true,purchase_tax_wht_default:true,
     advance_tax_shop_atl: false,
     advance_tax_atl_rate: 0.5,
@@ -654,6 +656,7 @@ export default function Setting() {
             home_issue_pin_threshold: Number(data.home_issue_pin_threshold ?? 2000),
             ...(() => { const a = parseAdvanceTaxSettings(data); return {
               advance_tax_enabled: a.enabled,
+              purchase_ocr_enabled: data.purchase_ocr_enabled===undefined?false:Boolean(Number(data.purchase_ocr_enabled)),
               purchase_tax_fields_enabled: data.purchase_tax_fields_enabled===undefined?true:Boolean(Number(data.purchase_tax_fields_enabled)),
               purchase_tax_gst_default: data.purchase_tax_gst_default===undefined?true:Boolean(Number(data.purchase_tax_gst_default)),
               purchase_tax_further_default: data.purchase_tax_further_default===undefined?true:Boolean(Number(data.purchase_tax_further_default)),
@@ -840,6 +843,7 @@ export default function Setting() {
       fd.append("loyalty_whatsapp_template", form.loyalty_whatsapp_template ?? "");
       fd.append("insurance_enabled", form.insurance_enabled ? "1" : "0");
       fd.append("home_issue_pin_threshold", String(form.home_issue_pin_threshold ?? 2000));
+      fd.append("purchase_ocr_enabled", form.purchase_ocr_enabled ? "1" : "0");
       fd.append("purchase_tax_fields_enabled", form.purchase_tax_fields_enabled ? "1" : "0");
       fd.append("purchase_tax_gst_default", form.purchase_tax_gst_default ? "1" : "0");
       fd.append("purchase_tax_further_default", form.purchase_tax_further_default ? "1" : "0");
@@ -1268,6 +1272,7 @@ export default function Setting() {
           {activeTab === "fbr" && (
             <div className="space-y-4">
               <PurchaseTaxFieldsSetting form={form} setForm={setForm} disableInputs={disableInputs} />
+              <PurchaseOcrSetting form={form} setForm={setForm} disableInputs={disableInputs} />
               <AdvanceTaxSetting form={form} setForm={setForm} disableInputs={disableInputs} />
               <ZakatSetting form={form} setForm={setForm} disableInputs={disableInputs} />
               <FbrSetting form={form} setForm={setForm} handleChange={handleChange} disableInputs={disableInputs} />

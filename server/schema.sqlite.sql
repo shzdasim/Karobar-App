@@ -470,6 +470,7 @@ CREATE TABLE IF NOT EXISTS settings (
   refill_default_cycle_days INTEGER NOT NULL DEFAULT 30,
   refill_reminder_lead_days INTEGER NOT NULL DEFAULT 3,
   refill_whatsapp_template TEXT NULL,
+  purchase_ocr_enabled INTEGER NOT NULL DEFAULT 0,
   purchase_tax_fields_enabled INTEGER NOT NULL DEFAULT 1,
   purchase_tax_gst_default INTEGER NOT NULL DEFAULT 1,
   purchase_tax_further_default INTEGER NOT NULL DEFAULT 1,
@@ -3104,3 +3105,48 @@ CREATE TABLE IF NOT EXISTS image_finder_provenance (
 CREATE INDEX IF NOT EXISTS idx_imgfind_cand_entity ON image_finder_candidates (entity_type, entity_id, status);
 CREATE INDEX IF NOT EXISTS idx_imgfind_cand_status ON image_finder_candidates (status, score);
 CREATE INDEX IF NOT EXISTS idx_imgfind_prov_entity ON image_finder_provenance (entity_type, entity_id);
+
+-- ---------- ocr_product_aliases (purchase-invoice OCR, 2026-12-23) ----------
+CREATE TABLE IF NOT EXISTS ocr_product_aliases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  supplier_id INTEGER NOT NULL,
+  invoice_name_raw VARCHAR(255) NOT NULL,
+  normalized VARCHAR(255) NOT NULL,
+  product_id INTEGER NOT NULL,
+  times_used INTEGER NOT NULL DEFAULT 0,
+  last_used_at TEXT NULL,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT ocr_alias_supplier_fk FOREIGN KEY (supplier_id) REFERENCES suppliers (id) ON DELETE CASCADE,
+  CONSTRAINT ocr_alias_product_fk FOREIGN KEY (product_id) REFERENCES products (id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ocr_product_aliases_supplier_normalized_unique ON ocr_product_aliases ("supplier_id", "normalized");
+
+-- ---------- ocr_supplier_templates + ocr_corrections (OCR Phase 3, 2026-12-23) ----------
+CREATE TABLE IF NOT EXISTS ocr_supplier_templates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  supplier_id INTEGER NOT NULL,
+  format VARCHAR(32) NOT NULL,
+  supplier_name_key VARCHAR(255) NULL,
+  profile_json TEXT NULL,
+  times_confirmed INTEGER NOT NULL DEFAULT 0,
+  last_invoice_number VARCHAR(64) NULL,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT ocr_template_supplier_fk FOREIGN KEY (supplier_id) REFERENCES suppliers (id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ocr_supplier_templates_supplier_format_unique ON ocr_supplier_templates ("supplier_id", "format");
+CREATE INDEX IF NOT EXISTS ocr_supplier_templates_name_key_index ON ocr_supplier_templates ("supplier_name_key");
+CREATE TABLE IF NOT EXISTS ocr_corrections (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  supplier_id INTEGER NOT NULL,
+  normalized VARCHAR(255) NOT NULL,
+  field VARCHAR(32) NOT NULL,
+  scanned_value VARCHAR(255) NULL,
+  corrected_value VARCHAR(255) NULL,
+  times_seen INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT ocr_correction_supplier_fk FOREIGN KEY (supplier_id) REFERENCES suppliers (id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ocr_corrections_unique ON ocr_corrections ("supplier_id", "normalized", "field", "scanned_value");
