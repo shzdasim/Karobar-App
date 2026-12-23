@@ -561,3 +561,23 @@ test('capture HTTPS: listener serves with CA-verified TLS, setup routes wired', 
   assert.match(setup, /Profile Downloaded/);
   assert.doesNotMatch(setup, /bhejein|chunein|karein|Photo lein|Bhej dein/);
 });
+
+test('onnxruntime pinned to last darwin/x64 release (Intel Mac OCR)', () => {
+  // onnxruntime-node >=1.24 ships NO darwin/x64 binding: Intel Macs
+  // (Malik's Mac, 2026-12-23) fail with "Cannot find module
+  // '../bin/napi-v6/darwin/x64/onnxruntime_binding.node'". 1.23.2 is
+  // the last release with darwin/x64 and runs the PP-OCR models with
+  // identical output. Exact pin — a caret would resolve past it.
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8'));
+  assert.equal(pkg.dependencies['onnxruntime-node'], '1.23.2');
+  const lock = JSON.parse(fs.readFileSync(path.join(REPO, 'package-lock.json'), 'utf8'));
+  assert.equal(lock.packages['node_modules/onnxruntime-node'].version, '1.23.2');
+  assert.equal(lock.packages['node_modules/onnxruntime-common'].version, '1.23.2');
+  // Prune must keep BOTH mac archs (electron-builder packs arm64+x64
+  // from one node_modules) and must not delete the only dylib
+  // 1.23.2 ships (libonnxruntime.1.23.2.dylib, no .1 duplicate).
+  const prune = fs.readFileSync(path.join(REPO, 'scripts/prune-onnxruntime.mjs'), 'utf8');
+  assert.match(prune, /\['arm64', 'x64'\]/);
+  assert.match(prune, /files\.includes\('libonnxruntime\.1\.dylib'\)/);
+  assert.match(prune, /libonnxruntime_providers_cuda\.so/);
+});
