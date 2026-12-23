@@ -1,8 +1,8 @@
 'use strict';
 // Self-contained phone page for QR capture. No external assets (shop
 // LAN may have no internet), big plain English labels, native
-// camera via <input capture="environment"> (works over plain HTTP;
-// getUserMedia would need HTTPS the phone trusts).
+// camera via <input capture="environment">. Served over HTTPS from
+// the shop computer (iPhone Safari refuses plain HTTP LAN pages).
 function capturePageHtml({ code }) {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -31,6 +31,7 @@ input[type=file]{display:none}
 <button id="sendBtn" disabled>Send</button>
 <input id="camera" type="file" accept="image/*" capture="environment">
 <input id="gallery" type="file" accept="image/*,.pdf,application/pdf" multiple>
+<p style="margin-top:20px;font-size:14px"><a href="/api/purchase-ocr/capture-setup" target="_blank" rel="noopener" style="color:#0f766e">Remove the security warning next time (one-time setup)</a></p>
 <script>
 var token = location.pathname.split('/').pop();
 var pages = 0, approved = false;
@@ -96,4 +97,47 @@ h1{font-size:20px}</style></head><body><h1>${safe}</h1>
 <p>Please show a new QR code on the computer.</p></body></html>`;
 }
 
-module.exports = { capturePageHtml, captureErrorHtml };
+// One-time phone setup: install this shop computer's capture CA so
+// Safari/Chrome stop showing "This Connection Is Not Private" for
+// the QR page. Optional — tapping through the warning also works.
+// Only do this on a phone that belongs to the shop, from the QR
+// shown on the shop computer itself.
+function captureSetupHtml({ caName = 'Karobar Capture CA', caFingerprint = '' } = {}) {
+  const safeName = String(caName).replace(/[<>&"]/g, '');
+  const safeFp = String(caFingerprint).replace(/[<>&"]/g, '');
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phone Setup — Karobar</title>
+<style>
+body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;padding:20px;background:#f0fdfa;color:#134e4a;line-height:1.5}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:18px;margin:22px 0 6px}
+.sub{color:#3f6212;margin:0 0 8px}
+a.btn{display:block;text-align:center;padding:18px;margin:14px 0;font-size:19px;font-weight:700;border-radius:14px;background:#0d9488;color:#fff;text-decoration:none}
+ol{padding-left:22px}li{margin:8px 0;font-size:16px}
+.fp{font-size:12px;word-break:break-all;background:#fff;border-radius:10px;padding:10px}
+</style></head><body>
+<h1>Phone Setup (One Time)</h1>
+<p class="sub">After this setup, the invoice QR code will open on this phone without a security warning.</p>
+<p>Only do this setup from the QR code shown on your own shop computer, and only on a phone that belongs to the shop.</p>
+<a class="btn" href="/api/purchase-ocr/capture-ca.mobileconfig">Download Setup File</a>
+<h2>iPhone</h2>
+<ol>
+<li>Tap <b>Download Setup File</b> above, then tap <b>Allow</b>.</li>
+<li>Open <b>Settings</b>. Tap <b>Profile Downloaded</b> near the top, then <b>Install</b>. Enter your phone passcode if asked, then tap <b>Install</b> again and <b>Done</b>.</li>
+<li>Open <b>Settings &rarr; General &rarr; About &rarr; Certificate Trust Settings</b>.</li>
+<li>Turn on <b>${safeName}</b>, then tap <b>Continue</b>.</li>
+<li>Scan the invoice QR code again. It should open with no warning.</li>
+</ol>
+<h2>Android</h2>
+<ol>
+<li>Tap <b>Download Setup File</b> above. If the phone cannot open it, download the <a href="/api/purchase-ocr/capture-ca.crt">certificate file</a> instead.</li>
+<li>Open <b>Settings &rarr; Security &rarr; Encryption &amp; credentials &rarr; Install a certificate &rarr; CA certificate</b> and choose the downloaded file. Menu names can differ by phone brand.</li>
+<li>Scan the invoice QR code again. It should open with no warning.</li>
+</ol>
+<p>You can remove this setup at any time: iPhone <b>Settings &rarr; General &rarr; VPN &amp; Device Management</b>, remove the ${safeName} profile.</p>
+<p class="fp">Shop computer certificate fingerprint:<br>${safeFp}</p>
+</body></html>`;
+}
+
+module.exports = { capturePageHtml, captureErrorHtml, captureSetupHtml };

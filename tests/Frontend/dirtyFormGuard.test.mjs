@@ -205,7 +205,8 @@ const GUARDED_FORMS = [
   'resources/js/pages/SaleInvoice/SaleInvoiceRetailForm.jsx',
   'resources/js/pages/SaleInvoice/SaleInvoiceWholesaleForm.jsx',
   'resources/js/pages/SaleInvoice/BarcodePos.jsx',
-  'resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx',
+  'resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormTax.jsx',
+  'resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormLegacy.jsx',
   'resources/js/pages/PurchaseOrders.jsx',
   'resources/js/pages/PurchaseOrder.jsx',
   'resources/js/pages/SaleReturn/SaleReturnForm.jsx',
@@ -276,7 +277,8 @@ test('no Alt-only save/new/hold handler remains (reserved T/R excepted)', () => 
     'resources/js/hooks/useInvoiceDraft.js',
     'resources/js/components/InvoiceDraftsModal.jsx',
     'resources/js/pages/SaleInvoice/SaleInvoiceRetailForm.jsx',
-    'resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx',
+    'resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormTax.jsx',
+    'resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormLegacy.jsx',
     'resources/js/pages/Products/index.jsx',
     'resources/js/pages/Customers/index.jsx',
   ];
@@ -291,4 +293,35 @@ test('settings/profile/user drafts strip secrets', () => {
   assert.match(readSrc('resources/js/pages/Setting.jsx'), /smtp_password, whatsapp_access_token/);
   assert.match(readSrc('resources/js/pages/Profile.jsx'), /current_password, password, password_confirmation/);
   assert.match(readSrc('resources/js/pages/users/UserForm.jsx'), /snapshotFilter/);
+});
+
+test('markClean captures baseline after setForm flush, clean immediately', () => {
+  // Regression (2026-12-23): Settings/Product/Categories do
+  // setForm(serverValues/reset) then guard.markClean() in one tick.
+  // Synchronous capture baselined the pre-save form, so the flushed
+  // values read as unsaved edits and leaving popped the dialog.
+  const src = readSrc('resources/js/hooks/useDirtyFormGuard.js');
+  assert.match(src, /cleanPending/);
+  assert.match(src, /const isDirty = !enabled \|\| cleanPending/);
+  assert.match(src, /setCleanPending\(true\);\s*\n\s*cleanTimerRef\.current = setTimeout\(\(\) => \{\s*\n\s*cleanTimerRef\.current = null;\s*\n\s*setBaseline\(stableStringify\(latestRef\.current\.value\)\);/);
+  // Explicit saved value baselines immediately.
+  assert.match(src, /if \(nextValue !== undefined\)/);
+});
+
+test('baseline settle window absorbs auto-default writes, not typing', () => {
+  const src = readSrc('resources/js/hooks/useDirtyFormGuard.js');
+  assert.match(src, /settleUntilRef\.current = Date\.now\(\) \+ 600/);
+  assert.match(src, /addEventListener\("input", markInteracted, true\)/);
+  assert.match(src, /addEventListener\("change", markInteracted, true\)/);
+  assert.match(src, /if \(interactedRef\.current \|\| Date\.now\(\) > settleUntilRef\.current\) return;/);
+});
+
+test('stay-on-page saves call markClean (Settings/Profile/Categories/Product/Expenses)', () => {
+  for (const rel of [
+    'resources/js/pages/Setting.jsx',
+    'resources/js/pages/Profile.jsx',
+    'resources/js/pages/Categories.jsx',
+    'resources/js/pages/Products/ProductForm.jsx',
+    'resources/js/pages/Expenses/index.jsx',
+  ]) assert.match(readSrc(rel), /guard\.markClean\(\)/, rel);
 });

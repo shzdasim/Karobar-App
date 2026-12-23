@@ -104,45 +104,112 @@ const octetString = (buf) => tlv(0x04, buf);
 const explicit = (n, content) => tlv(0xa0 + n, content);
 const implicitPrimitive = (n, content) => tlv(0x80 + n, content);
 
-function generateSelfSignedCert(commonName) {
-  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+function derTime(d) {
+  if (d.getUTCFullYear() < 2050) return utcTime(d);
+  const p = (n) => String(n).padStart(2, '0');
+  return tlv(0x18, Buffer.from( // GeneralizedTime
+    `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}`
+    + `${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}Z`, 'ascii'));
+}
+function ipBytes(ip) {
+  const parts = String(ip).split('.').map((n) => Number(n));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+  return Buffer.from(parts);
+}
+// KeyUsage BIT STRING: bit 0 digitalSignature, 5 keyCertSign, 6 cRLSign.
+function keyUsageExt(bits) {
+  const bytes = Buffer.alloc(1);
+  for (const b of bits) bytes[0] |= (0x80 >> b);
+  const unused = 7 - Math.max(...bits);
+  return seq(
+    oid([2, 5, 29, 15]),
+    tlv(0x01, Buffer.from([0xff])), // critical
+    octetString(tlv(0x03, Buffer.concat([Buffer.from([unused]), bytes]))),
+  );
+}
+function pemOf(der) {
+  return '-----BEGIN CERTIFICATE-----\n'
+    + der.toString('base64').match(/.{1,64}/g).join('\n')
+    + '\n-----END CERTIFICATE-----\n';
+}
+
+// One certificate builder for the shop identity (self-signed, pinned
+// by fingerprint) and for QR phone capture (local CA + leaf, below).
+// Capture leaf follows Apple's trusted-certificate rules so iOS
+// Safari accepts it once the CA is trusted, and offers the normal
+// "visit this website" path before that: SAN with the LAN IP,
+// ExtendedKeyUsage serverAuth, SHA-256, validity <= 825 days.
+function buildCertificate({
+  commonName, issuerName = null, issuerKey = null, publicKey,
+  dnsNames = ['karobar.local'], ipAddresses = ['127.0.0.1'],
+  validityDays = CERT_VALIDITY_YEARS * 365, isCA = false,
+  serverAuth = false, keyUsageBits = null, authorityKeyId = null,
+}) {
   const spki = publicKey.export({ type: 'spki', format: 'der' });
   const algId = seq(oid([1, 2, 840, 10045, 4, 3, 2])); // ecdsa-with-SHA256
-  const name = seq(setOf(seq(oid([2, 5, 4, 3]), utf8(commonName || 'Karobar Shop Server'))));
-  const now = new Date(Date.now() - 60 * 1000); // tolerate small clock skew
-  const later = new Date(now.getTime() + CERT_VALIDITY_YEARS * 365 * 24 * 3600 * 1000);
-  // subjectAltName: karobar.local + loopback. LAN IP SANs are useless
-  // under DHCP and pinning is by fingerprint, not hostname — the SAN
-  // exists so standard TLS stacks accept the cert shape.
-  const san = seq(
-    oid([2, 5, 29, 17]),
-    octetString(seq(
-      implicitPrimitive(2, Buffer.from('karobar.local', 'ascii')),
-      implicitPrimitive(7, Buffer.from([127, 0, 0, 1])),
-    )),
-  );
-  const basicConstraints = seq(
-    oid([2, 5, 29, 19]),
-    tlv(0x01, Buffer.from([0xff])), // critical
-    octetString(seq()), // CA:FALSE
-  );
+  const nameOf = (cn) => seq(setOf(seq(oid([2, 5, 4, 3]), utf8(cn))));
+  const subject = nameOf(commonName || 'Karobar Shop Server');
+  const issuer = issuerName ? nameOf(issuerName) : subject;
+  const now = new Date(Date.now() - 24 * 3600 * 1000); // tolerate phone/PC clock skew
+  const later = new Date(now.getTime() + validityDays * 24 * 3600 * 1000);
+  const subjectKeyId = crypto.createHash('sha1').update(spki).digest();
+  const sanEntries = [
+    ...dnsNames.map((d) => implicitPrimitive(2, Buffer.from(d, 'ascii'))),
+    ...ipAddresses.map(ipBytes).filter(Boolean).map((b) => implicitPrimitive(7, b)),
+  ];
+  const extensions = [
+    seq(oid([2, 5, 29, 17]), octetString(seq(...sanEntries))),
+    seq(
+      oid([2, 5, 29, 19]),
+      tlv(0x01, Buffer.from([0xff])), // critical
+      // CA:TRUE with pathLen 0, or CA:FALSE (empty sequence).
+      octetString(isCA
+        ? seq(tlv(0x01, Buffer.from([0xff])), derInt(Buffer.from([0])))
+        : seq()),
+    ),
+  ];
+  if (keyUsageBits && keyUsageBits.length) extensions.push(keyUsageExt(keyUsageBits));
+  if (serverAuth) {
+    extensions.push(seq(
+      oid([2, 5, 29, 37]),
+      octetString(seq(oid([1, 3, 6, 1, 5, 5, 7, 3, 1]))), // id-kp-serverAuth
+    ));
+  }
+  extensions.push(seq(oid([2, 5, 29, 14]), octetString(octetString(subjectKeyId))));
+  if (authorityKeyId) {
+    extensions.push(seq(
+      oid([2, 5, 29, 35]),
+      octetString(seq(implicitPrimitive(0, authorityKeyId))),
+    ));
+  }
   const tbs = seq(
     explicit(0, derInt(Buffer.from([2]))), // v3
     derInt(crypto.randomBytes(16)), // serial
     algId,
-    name,
-    seq(utcTime(now), utcTime(later)),
-    name,
+    issuer,
+    seq(derTime(now), derTime(later)),
+    subject,
     spki,
-    explicit(3, seq(san, basicConstraints)),
+    explicit(3, seq(...extensions)),
   );
-  const signature = crypto.sign('sha256', tbs, { key: privateKey, dsaEncoding: 'der' });
-  const certDer = seq(tbs, algId, bitString(signature));
-  const certPem = '-----BEGIN CERTIFICATE-----\n'
-    + certDer.toString('base64').match(/.{1,64}/g).join('\n')
-    + '\n-----END CERTIFICATE-----\n';
-  const keyPem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const signature = crypto.sign('sha256', tbs, {
+    key: issuerKey, dsaEncoding: 'der',
+  });
+  const certPem = pemOf(seq(tbs, algId, bitString(signature)));
   const fingerprint = new crypto.X509Certificate(certPem).fingerprint256;
+  return { certPem, fingerprint, subjectKeyId, expiresAt: later };
+}
+
+function generateSelfSignedCert(commonName) {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  // subjectAltName: karobar.local + loopback. LAN IP SANs are useless
+  // under DHCP and pinning is by fingerprint, not hostname — the SAN
+  // exists so standard TLS stacks accept the cert shape.
+  const { certPem, fingerprint } = buildCertificate({
+    commonName: commonName || 'Karobar Shop Server',
+    publicKey, issuerKey: privateKey,
+  });
+  const keyPem = privateKey.export({ type: 'pkcs8', format: 'pem' });
   return { certPem, keyPem, fingerprint };
 }
 
@@ -229,6 +296,142 @@ function publicIdentity(shopName) {
   };
 }
 
+// --- QR phone-capture certificates (local CA + leaf) ---
+// iPhone Safari with HTTPS-Only / "Not Secure Connection Warning" on
+// refuses plain http://<LAN-IP> QR codes outright (Malik's phone,
+// 2026-12-23), so phone capture is served over HTTPS. There is no
+// public CA for a private LAN IP, so this PC mints its own small CA
+// (kept 0600 in the identity dir, never served) and a leaf covering
+// every current LAN IP. The phone can either tap through Safari's
+// "This Connection Is Not Private" warning (Show Details -> visit
+// this website), or install the CA once (Settings -> Profile
+// Downloaded -> Install, then General -> About -> Certificate Trust
+// Settings -> enable) and never see the warning again. The CA is
+// stable across DHCP address changes; only the leaf is reissued
+// when the LAN IP set changes, so a trusted phone stays trusted.
+const CAPTURE_CA_NAME = 'Karobar Capture CA';
+const CAPTURE_LEAF_DAYS = 800; // Apple cap for user-CA leaves: 825
+let cachedCaptureCerts = null; // {ipsKey, value}
+
+function captureCertPaths() {
+  const dir = identityDir();
+  return {
+    dir,
+    caCert: path.join(dir, 'capture-ca-cert.pem'),
+    caKey: path.join(dir, 'capture-ca-key.pem'),
+    leafCert: path.join(dir, 'capture-tls-cert.pem'),
+    leafKey: path.join(dir, 'capture-tls-key.pem'),
+    meta: path.join(dir, 'capture-tls-meta.json'),
+  };
+}
+
+function ensureCaptureCertificates(ipAddresses = []) {
+  const ips = [...new Set(['127.0.0.1', ...ipAddresses].filter((ip) => ipBytes(ip)))].sort();
+  const ipsKey = ips.join(',');
+  if (cachedCaptureCerts && cachedCaptureCerts.ipsKey === ipsKey) {
+    return cachedCaptureCerts.value;
+  }
+  const paths = captureCertPaths();
+  // CA: load or mint once. A mismatched/corrupt pair is replaced;
+  // phones then see the warning again until they re-trust — the safe
+  // failure, never silent trust of a different CA.
+  let ca = null;
+  try {
+    const caCertPem = fs.readFileSync(paths.caCert, 'utf8');
+    const caKeyPem = fs.readFileSync(paths.caKey, 'utf8');
+    const x509 = new crypto.X509Certificate(caCertPem);
+    if (x509.ca && x509.verify(crypto.createPublicKey(caKeyPem))) {
+      ca = {
+        certPem: caCertPem, keyPem: caKeyPem,
+        fingerprint: x509.fingerprint256,
+        subjectKeyId: crypto.createHash('sha1')
+          .update(crypto.createPublicKey(caKeyPem).export({ type: 'spki', format: 'der' }))
+          .digest(),
+      };
+    }
+  } catch { /* first run */ }
+  if (!ca) {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const built = buildCertificate({
+      commonName: CAPTURE_CA_NAME, publicKey, issuerKey: privateKey,
+      dnsNames: ['karobar.local'], ipAddresses: ['127.0.0.1'],
+      validityDays: 3650, isCA: true, keyUsageBits: [5, 6],
+    });
+    ca = {
+      certPem: built.certPem,
+      keyPem: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+      fingerprint: built.fingerprint,
+      subjectKeyId: built.subjectKeyId,
+    };
+    writeFile0600(paths.caKey, ca.keyPem);
+    writeFile0600(paths.caCert, ca.certPem);
+  }
+  // Leaf: reuse only if it covers exactly these IPs, chains to this
+  // CA, and has >30 days left; otherwise reissue (CA unchanged).
+  let leaf = null;
+  try {
+    const meta = JSON.parse(fs.readFileSync(paths.meta, 'utf8'));
+    const leafCertPem = fs.readFileSync(paths.leafCert, 'utf8');
+    const leafKeyPem = fs.readFileSync(paths.leafKey, 'utf8');
+    const x509 = new crypto.X509Certificate(leafCertPem);
+    const sanIps = String(x509.subjectAltName || '')
+      .split(',').map((s) => s.trim()).filter((s) => s.startsWith('IP Address:'))
+      .map((s) => s.slice('IP Address:'.length)).sort();
+    if (meta.ca_fingerprint === ca.fingerprint
+      && sanIps.join(',') === ipsKey
+      && x509.checkIssued(new crypto.X509Certificate(ca.certPem))
+      && x509.verify(crypto.createPublicKey(ca.keyPem))
+      && new Date(x509.validTo).getTime() > Date.now() + 30 * 24 * 3600 * 1000) {
+      leaf = {
+        certPem: leafCertPem, keyPem: leafKeyPem,
+        fingerprint: x509.fingerprint256, expiresAt: new Date(x509.validTo),
+      };
+    }
+  } catch { /* reissue below */ }
+  if (!leaf) {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const host = os.hostname().toLowerCase().replace(/[^a-z0-9-]/g, '');
+    const built = buildCertificate({
+      commonName: 'karobar.local',
+      issuerName: CAPTURE_CA_NAME,
+      issuerKey: crypto.createPrivateKey(ca.keyPem),
+      publicKey,
+      dnsNames: ['karobar.local', 'localhost', ...(host ? [`${host}.local`] : [])],
+      ipAddresses: ips,
+      validityDays: CAPTURE_LEAF_DAYS,
+      serverAuth: true, keyUsageBits: [0],
+      authorityKeyId: ca.subjectKeyId,
+    });
+    leaf = {
+      certPem: built.certPem,
+      keyPem: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+      fingerprint: built.fingerprint, expiresAt: built.expiresAt,
+    };
+    writeFile0600(paths.leafKey, leaf.keyPem);
+    writeFile0600(paths.leafCert, leaf.certPem);
+    writeFile0600(paths.meta, JSON.stringify({
+      ca_fingerprint: ca.fingerprint,
+      leaf_fingerprint: leaf.fingerprint,
+      ips, leaf_expires_at: leaf.expiresAt.toISOString(),
+    }, null, 2) + '\n');
+  }
+  const value = {
+    keyPem: leaf.keyPem,
+    certPem: leaf.certPem + ca.certPem, // chain: leaf + CA
+    leafCertPem: leaf.certPem,
+    caCertPem: ca.certPem,
+    caName: CAPTURE_CA_NAME,
+    caFingerprint: ca.fingerprint,
+    leafFingerprint: leaf.fingerprint,
+    expiresAt: leaf.expiresAt,
+    ips,
+  };
+  cachedCaptureCerts = { ipsKey, value };
+  return value;
+}
+
+function _resetCaptureCertCache() { cachedCaptureCerts = null; }
+
 // --- TLS listener lifecycle ---
 let tlsServer = null;
 let tlsState = { listening: false, port: TLS_PORT, error: null, started_at: null };
@@ -305,5 +508,7 @@ module.exports = {
   startTlsListener,
   stopTlsListener,
   restartTlsListener,
+  ensureCaptureCertificates,
   _resetIdentityCache,
+  _resetCaptureCertCache,
 };

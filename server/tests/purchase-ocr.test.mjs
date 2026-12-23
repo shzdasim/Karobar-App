@@ -456,3 +456,90 @@ test('capture wiring: public token routes before auth, desktop session routes', 
   assert.match(panel, /qr_data_url/);
   assert.match(panel, /Codes Match — Approve/);
 });
+
+// iPhone Safari HTTPS-Only refuses plain http://<LAN-IP> QR codes, so
+// capture is HTTPS with a local CA + leaf (Apple rules: IP SAN,
+// serverAuth EKU, SHA-256, <=825 days). CA stable across DHCP IP
+// changes; only the leaf is reissued.
+test('capture HTTPS: local CA + leaf follow Apple rules, CA stable on IP change', async () => {
+  const os = await import('node:os');
+  const crypto = await import('node:crypto');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'karobar-capture-ca-'));
+  const prev = process.env.KAROBAR_IDENTITY_DIR;
+  process.env.KAROBAR_IDENTITY_DIR = dir;
+  try {
+    const identity = require('../src/services/serverIdentity');
+    identity._resetCaptureCertCache();
+    const certs = identity.ensureCaptureCertificates(['192.168.0.100']);
+    const leaf = new crypto.X509Certificate(certs.leafCertPem);
+    const ca = new crypto.X509Certificate(certs.caCertPem);
+    assert.equal(ca.ca, true);
+    assert.match(leaf.subjectAltName, /IP Address:192\.168\.0\.100/);
+    assert.match(leaf.subjectAltName, /DNS:karobar\.local/);
+    assert.equal(leaf.checkIssued(ca), true);
+    assert.equal(leaf.verify(ca.publicKey), true);
+    const days = (new Date(leaf.validTo) - new Date(leaf.validFrom)) / 86400000;
+    assert.ok(days <= 825, `leaf validity ${days} days`);
+    // IP change: same CA (trusted phone stays trusted), new leaf.
+    identity._resetCaptureCertCache();
+    const certs2 = identity.ensureCaptureCertificates(['192.168.0.101']);
+    assert.equal(certs2.caFingerprint, certs.caFingerprint);
+    assert.notEqual(certs2.leafFingerprint, certs.leafFingerprint);
+    assert.match(new crypto.X509Certificate(certs2.leafCertPem).subjectAltName,
+      /IP Address:192\.168\.0\.101/);
+    // QR URL is HTTPS by default.
+    const { url } = capture.createSession({ port: 3444 });
+    if (url) assert.match(url, /^https:\/\//);
+  } finally {
+    if (prev === undefined) delete process.env.KAROBAR_IDENTITY_DIR;
+    else process.env.KAROBAR_IDENTITY_DIR = prev;
+    require('../src/services/serverIdentity')._resetCaptureCertCache();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('capture HTTPS: listener serves with CA-verified TLS, setup routes wired', async () => {
+  const os = await import('node:os');
+  const https = await import('node:https');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'karobar-capture-https-'));
+  const prev = process.env.KAROBAR_IDENTITY_DIR;
+  process.env.KAROBAR_IDENTITY_DIR = dir;
+  const captureHttps = require('../src/services/purchaseOcr/captureHttps');
+  try {
+    require('../src/services/serverIdentity')._resetCaptureCertCache();
+    const out = await captureHttps.ensureCaptureHttps(
+      (req, res) => { res.end('capture-ok'); }, ['127.0.0.1'], { port: 0 });
+    assert.equal(out.listening, true);
+    const body = await new Promise((resolve, reject) => {
+      https.get({
+        host: '127.0.0.1', port: out.port, path: '/',
+        ca: out.certs.caCertPem, servername: '127.0.0.1',
+      }, (res) => {
+        let data = '';
+        res.on('data', (c) => { data += c; });
+        res.on('end', () => resolve(data));
+      }).on('error', reject);
+    });
+    assert.equal(body, 'capture-ok');
+  } finally {
+    await captureHttps.stopCaptureHttps();
+    if (prev === undefined) delete process.env.KAROBAR_IDENTITY_DIR;
+    else process.env.KAROBAR_IDENTITY_DIR = prev;
+    require('../src/services/serverIdentity')._resetCaptureCertCache();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  const route = fs.readFileSync(path.join(REPO, 'server/src/routes/purchaseOcr.js'), 'utf8');
+  assert.match(route, /ensureCaptureListener/);
+  assert.match(route, /capture-setup-info/);
+  assert.match(route, /capture-ca\.mobileconfig/);
+  assert.match(route, /com\.apple\.security\.root/);
+  assert.match(route, /capturePhoneApp/, 'HTTPS listener serves capture routes only');
+  const panel = fs.readFileSync(path.join(REPO, 'resources/js/components/PurchaseOcrPanel.jsx'), 'utf8');
+  assert.match(panel, /This Connection Is Not Private/);
+  assert.match(panel, /Phone Setup \(One Time\)/);
+  const { captureSetupHtml } = require('../src/services/purchaseOcr/capturePage');
+  const setup = captureSetupHtml({ caName: 'Karobar Capture CA', caFingerprint: 'AA:BB' });
+  assert.match(setup, /Certificate Trust Settings/);
+  assert.match(setup, /Profile Downloaded/);
+  assert.doesNotMatch(setup, /bhejein|chunein|karein|Photo lein|Bhej dein/);
+});

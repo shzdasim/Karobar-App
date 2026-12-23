@@ -26,6 +26,11 @@
 // Returns { isDirty, markClean, allowLeave, recoverableDraft,
 //           restoreDraft, discardDraft }.
 //   * markClean()   — after a save that stays on the page: new baseline.
+//                     Safe to call in the same tick as the setForm() that
+//                     applies server-returned/reset values: the baseline
+//                     is captured after those updates flush, and the form
+//                     reads clean immediately, so leaving right after a
+//                     save never shows the unsaved-changes popup.
 //   * allowLeave()  — after a save that navigates away: call BEFORE
 //                     navigate() so the guard does not block the save.
 //   * recoverableDraft — a draft saved earlier for this form id, to
@@ -67,6 +72,11 @@ export default function useDirtyFormGuard({
 } = {}) {
   const ctx = useDirtyFormGuardContext();
   const [baseline, setBaseline] = useState(null); // stable-stringified
+  // True between markClean() and the deferred baseline capture: the
+  // save already succeeded, so the form must not block leaving while
+  // React flushes the setForm() calls made alongside markClean().
+  const [cleanPending, setCleanPending] = useState(false);
+  const cleanTimerRef = useRef(null);
   const [recoverableDraft, setRecoverableDraft] = useState(null);
   const latestRef = useRef({});
   latestRef.current = { value, setValue, getSnapshot, restore, saveDraft, onDiscard, label, snapshotFilter };
@@ -78,6 +88,25 @@ export default function useDirtyFormGuard({
   // switches record. Until then the form cannot be dirty (loading).
   const baselineForRef = useRef(null);
   const prevReadyRef = useRef(false);
+  // Settle window after (re)capture: child components and async loads
+  // often write defaults into the form just after it becomes ready
+  // (Settings cards, fetched codes). Until the user actually types or
+  // changes a field, those writes are part of the loaded state, not
+  // edits — otherwise untouched pages look dirty and block leaving.
+  const settleUntilRef = useRef(0);
+  const interactedRef = useRef(false);
+  useEffect(() => {
+    if (!valueMode) return undefined;
+    const markInteracted = () => {
+      interactedRef.current = true;
+    };
+    document.addEventListener("input", markInteracted, true);
+    document.addEventListener("change", markInteracted, true);
+    return () => {
+      document.removeEventListener("input", markInteracted, true);
+      document.removeEventListener("change", markInteracted, true);
+    };
+  }, [valueMode]);
   useEffect(() => {
     if (!valueMode) return;
     if (!ready) {
@@ -90,6 +119,8 @@ export default function useDirtyFormGuard({
     prevReadyRef.current = true;
     if (baselineForRef.current !== key) {
       baselineForRef.current = key;
+      interactedRef.current = false;
+      settleUntilRef.current = Date.now() + 600;
       // Deferred a tick: forms that apply `initial` in a mount effect
       // (Role/User) settle first, so loading never looks like editing.
       const t = setTimeout(() => {
@@ -102,17 +133,65 @@ export default function useDirtyFormGuard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, baselineKey, ready, valueMode]);
 
-  const isDirty = !enabled
+  // Recapture during the settle window (see above).
+  useEffect(() => {
+    if (!valueMode || !ready || baseline === null || cleanPending) return;
+    if (interactedRef.current || Date.now() > settleUntilRef.current) return;
+    if (valueString !== baseline) setBaseline(valueString);
+  }, [valueMode, ready, baseline, valueString, cleanPending]);
+
+  const isDirty = !enabled || cleanPending
     ? false
     : valueMode
       ? ready && baseline !== null && valueString !== baseline
       : Boolean(dirtyProp);
 
-  const markClean = useCallback(() => {
-    if (valueMode) setBaseline(stableStringify(latestRef.current.value));
-    clearDraftFromStorage(storage(), id);
-    setRecoverableDraft(null);
-  }, [id, valueMode]);
+  const markClean = useCallback(
+    (nextValue) => {
+      clearDraftFromStorage(storage(), id);
+      setRecoverableDraft(null);
+      interactedRef.current = true; // settle recapture must not fight the save
+      if (cleanTimerRef.current) clearTimeout(cleanTimerRef.current);
+      if (!valueMode) {
+        // Explicit mode: suppress until the caller's dirty flag clears
+        // (cart emptied, pending rows saved), then re-arm.
+        setCleanPending(true);
+        cleanTimerRef.current = setTimeout(() => setCleanPending(false), 15000);
+        return;
+      }
+      if (nextValue !== undefined) {
+        setBaseline(stableStringify(nextValue));
+        setCleanPending(false);
+        return;
+      }
+      // Capture AFTER pending setForm() updates flush. Callers do
+      // setForm(serverValues/reset) then markClean() in one tick;
+      // capturing synchronously here would baseline the pre-save form
+      // and the flushed values would read as fresh unsaved edits.
+      setCleanPending(true);
+      cleanTimerRef.current = setTimeout(() => {
+        cleanTimerRef.current = null;
+        setBaseline(stableStringify(latestRef.current.value));
+        setCleanPending(false);
+      }, 0);
+    },
+    [id, valueMode]
+  );
+
+  // Explicit mode re-arms as soon as the caller's dirty flag clears.
+  useEffect(() => {
+    if (valueMode || dirtyProp || !cleanPending) return;
+    if (cleanTimerRef.current) clearTimeout(cleanTimerRef.current);
+    cleanTimerRef.current = null;
+    setCleanPending(false);
+  }, [valueMode, dirtyProp, cleanPending]);
+
+  useEffect(
+    () => () => {
+      if (cleanTimerRef.current) clearTimeout(cleanTimerRef.current);
+    },
+    []
+  );
 
   const allowLeave = useCallback(() => {
     clearDraftFromStorage(storage(), id);

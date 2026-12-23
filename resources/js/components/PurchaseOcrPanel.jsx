@@ -117,6 +117,7 @@ export default function PurchaseOcrPanel({ onApply }) {
   const [rowSearch, setRowSearch] = useState({}); // key -> {q, hits}
   const [duplicateAck, setDuplicateAck] = useState(false);
   const [capture, setCapture] = useState(null); // QR phone-capture session
+  const [phoneSetup, setPhoneSetup] = useState(null); // one-time iPhone/Android trust setup QR
   const captureTimer = useRef(null);
   const fileInputRef = useRef(null);
   const reviewRef = useRef(null);
@@ -242,6 +243,15 @@ export default function PurchaseOcrPanel({ onApply }) {
     if (id) axios.delete(`/api/purchase-ocr/capture-session/${id}`).catch(() => {});
   };
   useEffect(() => () => stopCapturePoll(), []);
+  const showPhoneSetup = async () => {
+    setError("");
+    try {
+      const { data } = await axios.post("/api/purchase-ocr/capture-setup-info");
+      setPhoneSetup(data);
+    } catch (e) {
+      setError(errText(e, "Could not show the phone setup QR code."));
+    }
+  };
 
   const scan = async () => {
     if (!files.length || scanning) return;
@@ -502,6 +512,27 @@ export default function PurchaseOcrPanel({ onApply }) {
               <span className="text-xs text-gray-600 dark:text-slate-300">
                 Keep the phone and computer on the same Wi-Fi network. Scan the QR code and take a photo; the invoice will open here for review.
               </span>
+              <button type="button" disabled={engineBlocked} onClick={showPhoneSetup}
+                data-purchase-ocr-phone-setup className="g-btn-secondary disabled:opacity-50">
+                Phone Setup (One Time)
+              </button>
+            </div>
+          )}
+          {phoneSetup && (
+            <div data-purchase-ocr-setup-box className="mt-2 flex flex-wrap items-center gap-4 rounded-xl border border-teal-300 dark:border-teal-800 bg-white dark:bg-slate-800 p-3">
+              {phoneSetup.qr_data_url && <img src={phoneSetup.qr_data_url} alt="Scan this setup QR code with the phone camera" className="h-44 w-44 rounded-lg bg-white p-1" />}
+              <div className="min-w-[220px] flex-1">
+                <p className="text-sm font-bold">Phone Setup — One Time Only</p>
+                <p className="text-xs text-gray-600 dark:text-slate-300">
+                  Scan this QR code with the shop phone and follow the steps on the phone. After this setup, the invoice QR code opens without a security warning.
+                </p>
+                <p className="mt-1 text-xs text-gray-600 dark:text-slate-300">
+                  iPhone: if Safari says &ldquo;This Connection Is Not Private&rdquo;, tap <b>Show Details</b>, then <b>visit this website</b>, then <b>Visit Website</b>. This page is your shop computer.
+                </p>
+                <div className="mt-2">
+                  <button type="button" onClick={() => setPhoneSetup(null)} className="g-btn-secondary">Done</button>
+                </div>
+              </div>
             </div>
           )}
           {capture && (
@@ -510,6 +541,15 @@ export default function PurchaseOcrPanel({ onApply }) {
               <div className="min-w-[220px] flex-1">
                 <p className="text-sm font-bold">Scan the QR Code with Your Phone</p>
                 <p className="text-xs text-gray-600 dark:text-slate-300">Keep the phone and computer on the same Wi-Fi network. Confirm that the code below matches the code on the phone.</p>
+                {capture.https === false ? (
+                  <p className="mt-1 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                    The secure phone connection could not start on this computer, so this QR code uses the normal connection. Android phones will work; an iPhone may refuse it. Please restart Karobar and try again.
+                  </p>
+                ) : (
+                  <p className="mt-1 text-xs text-gray-600 dark:text-slate-300">
+                    iPhone: if Safari says &ldquo;This Connection Is Not Private&rdquo;, tap <b>Show Details</b>, then <b>visit this website</b>, then <b>Visit Website</b>. This page is your shop computer. Use <b>Phone Setup (One Time)</b> to remove this warning for next time.
+                  </p>
+                )}
                 <p className="mt-1 text-2xl font-extrabold tracking-[0.3em]" data-purchase-ocr-capture-code>{capture.code}</p>
                 <p className="mt-1 text-xs font-semibold" role="status">
                   {capture.status === "waiting" && "Waiting for phone…"}

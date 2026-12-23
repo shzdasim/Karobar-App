@@ -13,7 +13,11 @@ const ocrEngine = require('../services/purchaseOcr/ocrEngine');
 const { parseInvoicePages, parseDateText } = require('../services/purchaseOcr/tableParse');
 const review = require('../services/purchaseOcr/review');
 const capture = require('../services/purchaseOcr/captureSessions');
-const { capturePageHtml, captureErrorHtml } = require('../services/purchaseOcr/capturePage');
+const captureHttps = require('../services/purchaseOcr/captureHttps');
+const serverIdentity = require('../services/serverIdentity');
+const {
+  capturePageHtml, captureErrorHtml, captureSetupHtml,
+} = require('../services/purchaseOcr/capturePage');
 
 const router = express.Router();
 
@@ -48,10 +52,89 @@ function phoneKey(req, res) {
   const m = cookie.match(/karobar_capture_phone=([a-f0-9]{32})/);
   if (m) return m[1];
   const key = require('crypto').randomBytes(16).toString('hex');
+  const secure = req.secure ? '; Secure' : '';
   res.setHeader('Set-Cookie',
-    `karobar_capture_phone=${key}; Path=/api/purchase-ocr/capture; HttpOnly; SameSite=Lax; Max-Age=900`);
+    `karobar_capture_phone=${key}; Path=/api/purchase-ocr/capture; HttpOnly; SameSite=Lax; Max-Age=900${secure}`);
   return key;
 }
+
+// One-time phone setup (public; the CA certificate is public
+// material — the private key never leaves this computer). Lets a
+// shop phone trust this computer's capture CA so Safari stops
+// showing "This Connection Is Not Private" for the QR page.
+function captureCertsForRequest() {
+  return serverIdentity.ensureCaptureCertificates(
+    capture.lanAddresses().map((a) => a.ip));
+}
+
+router.get('/capture-setup', (req, res) => {
+  const certs = captureCertsForRequest();
+  return res.type('html').send(captureSetupHtml({
+    caName: certs.caName, caFingerprint: certs.caFingerprint,
+  }));
+});
+
+router.get('/capture-ca.crt', (req, res) => {
+  const certs = captureCertsForRequest();
+  res.setHeader('Content-Disposition', 'attachment; filename="karobar-capture-ca.crt"');
+  return res.type('application/x-x509-ca-cert').send(certs.caCertPem);
+});
+
+router.get('/capture-ca.mobileconfig', (req, res) => {
+  const certs = captureCertsForRequest();
+  const der = new (require('crypto').X509Certificate)(certs.caCertPem).raw;
+  const b64 = der.toString('base64').match(/.{1,52}/g).join('\n');
+  // Stable UUID from the CA fingerprint: reinstalling replaces the
+  // same profile instead of stacking duplicates.
+  const h = certs.caFingerprint.replace(/:/g, '').toLowerCase();
+  const uuid = `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
+  const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadCertificateFileName</key>
+      <string>karobar-capture-ca.crt</string>
+      <key>PayloadContent</key>
+      <data>
+${b64}
+      </data>
+      <key>PayloadDescription</key>
+      <string>Lets this phone open the Karobar invoice QR page from your shop computer without a security warning.</string>
+      <key>PayloadDisplayName</key>
+      <string>${certs.caName}</string>
+      <key>PayloadIdentifier</key>
+      <string>com.karobar.capture.ca.${h.slice(0, 8)}</string>
+      <key>PayloadType</key>
+      <string>com.apple.security.root</string>
+      <key>PayloadUUID</key>
+      <string>${uuid}</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+    </dict>
+  </array>
+  <key>PayloadDescription</key>
+  <string>One-time setup so this phone can send invoice photos to your shop computer.</string>
+  <key>PayloadDisplayName</key>
+  <string>Karobar Phone Setup</string>
+  <key>PayloadIdentifier</key>
+  <string>com.karobar.capture.setup.${h.slice(0, 8)}</string>
+  <key>PayloadRemovalDisallowed</key>
+  <false/>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadUUID</key>
+  <string>${uuid.replace(/^./, 'b')}</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+</dict>
+</plist>
+`;
+  res.setHeader('Content-Disposition', 'attachment; filename="karobar-phone-setup.mobileconfig"');
+  return res.type('application/x-apple-aspen-config').send(plist);
+});
 
 router.get('/capture/:token', (req, res) => {
   const session = capture.getByToken(req.params.token);
@@ -123,15 +206,38 @@ router.get('/status', async (req, res) => {
   });
 });
 
+// Start (or reuse) the capture HTTPS listener for the current LAN
+// IPs. Returns {port, certs}; throws when the port cannot bind.
+async function ensureCaptureListener() {
+  const addresses = capture.lanAddresses();
+  const out = await captureHttps.ensureCaptureHttps(
+    capturePhoneApp, addresses.map((a) => a.ip));
+  return { ...out, addresses };
+}
+
 // POST /api/purchase-ocr/capture-session {supplier_id?} — desktop
 // shows the QR; phone scans it on the same Wi-Fi. No typed IP.
+// The QR is HTTPS (iPhone Safari HTTPS-Only refuses HTTP LAN URLs).
+// If the HTTPS port cannot start, fall back to the plain-HTTP QR
+// and say so plainly — Android still works, iPhone may not.
 router.post('/capture-session', async (req, res, next) => {
   try {
-    const port = parseInt(process.env.PORT, 10) || 3001;
+    let scheme = 'https';
+    let port = captureHttps.CAPTURE_HTTPS_PORT;
+    let httpsError = null;
+    try {
+      const out = await ensureCaptureListener();
+      port = out.port;
+    } catch (e) {
+      scheme = 'http';
+      port = parseInt(process.env.PORT, 10) || 3001;
+      httpsError = e.message;
+      console.error(`[capture-https] could not start, HTTP fallback: ${e.message}`);
+    }
     const { session, url, addresses } = capture.createSession({
       userId: req.user && req.user.id,
       supplierId: req.body && req.body.supplier_id ? Number(req.body.supplier_id) : null,
-      port,
+      port, scheme,
     });
     if (!url) {
       capture.cancel(session);
@@ -143,11 +249,40 @@ router.post('/capture-session', async (req, res, next) => {
     const qrDataUrl = await QRCode.toDataURL(url, { width: 320, margin: 1 });
     return res.json({
       id: session.id, code: session.code, url, qr_data_url: qrDataUrl,
+      https: scheme === 'https',
+      https_error: httpsError,
       status: session.status,
       expires_at: new Date(session.expiresAt).toISOString(),
       addresses: addresses.map((a) => a.ip),
     });
   } catch (e) { return next(e); }
+});
+
+// POST /api/purchase-ocr/capture-setup-info — desktop shows a setup
+// QR; the phone installs this computer's capture CA once so the
+// invoice QR opens without a security warning afterwards.
+router.post('/capture-setup-info', async (req, res, next) => {
+  try {
+    const out = await ensureCaptureListener();
+    const host = capture.pickLanIp();
+    if (!host) {
+      return res.status(422).json({
+        message: 'No Wi-Fi/LAN address found on this computer. Connect the PC and phone to the same Wi-Fi, or use the phone hotspot.',
+      });
+    }
+    const url = `https://${host}:${out.port}/api/purchase-ocr/capture-setup`;
+    const QRCode = require('qrcode');
+    const qrDataUrl = await QRCode.toDataURL(url, { width: 320, margin: 1 });
+    return res.json({
+      url, qr_data_url: qrDataUrl,
+      ca_name: out.certs.caName,
+      ca_fingerprint: out.certs.caFingerprint,
+    });
+  } catch (e) {
+    return res.status(422).json({
+      message: `Could not start the secure phone connection on this computer: ${e.message}`,
+    });
+  }
 });
 
 // GET /api/purchase-ocr/capture-session/:id — desktop poll.
@@ -373,4 +508,18 @@ router.post('/prefill', async (req, res, next) => {
   }
 });
 
+// The HTTPS capture listener serves ONLY the phone routes below —
+// never the whole app, never the desktop OCR endpoints. Everything
+// else 404s before it can reach a handler.
+const capturePhoneApp = express();
+capturePhoneApp.use((req, res, next) => {
+  if (/^\/api\/purchase-ocr\/(capture\/|capture-setup$|capture-ca\.(crt|mobileconfig)$)/
+    .test(req.path)) {
+    return next();
+  }
+  return res.status(404).json({ message: 'Not found.' });
+});
+capturePhoneApp.use('/api/purchase-ocr', router);
+
 module.exports = router;
+module.exports.capturePhoneApp = capturePhoneApp;
