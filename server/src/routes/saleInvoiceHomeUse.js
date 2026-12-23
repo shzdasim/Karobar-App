@@ -1,4 +1,5 @@
 // Make Personal / Home Use from a sale invoice.
+// (City release rebuild retrigger: 2026-12-23 build did not publish - infra.)
 // (Release rebuild retrigger: run 142 macOS runner was never acquired.)
 // (City release rebuild retrigger: run 73 macOS runner cancelled - infra.)
 // GET  /api/sale-invoices/:id/home-use-preview
