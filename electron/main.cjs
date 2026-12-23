@@ -474,6 +474,10 @@ async function startBackend(config, opts = {}) {
     KAROBAR_UPLOAD_DIR: path.join(config.storageDir, 'uploads'),
     KAROBAR_STAGING_DIR: path.join(config.storageDir, 'imports', 'sqlite'),
     KAROBAR_MACHINE_ID: getMachineId(),
+    // Dev checkout (electron:dev / pulled repo): OCR panel must say
+    // "npm run ocr:models", not "install the full update" — the
+    // .onnx models are gitignored and never arrive with a pull.
+    ...(app.isPackaged ? {} : { KAROBAR_DEV: '1' }),
     // Backend contract: with KAROBAR_WATCHER_SERVICE=1 the public
     // /api/system/version payload carries watcher_service:true and
     // db_fingerprint = sha256(SQLITE_PATH) so the UI can attach.

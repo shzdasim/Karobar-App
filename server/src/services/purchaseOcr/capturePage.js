@@ -39,7 +39,7 @@ var statusEl = document.getElementById('status');
 function setStatus(t){ statusEl.textContent = t; }
 function poll(){
   fetch('/api/purchase-ocr/capture/' + token + '/status', {credentials:'same-origin'})
-    .then(function(r){ return r.json(); })
+    .then(readJson)
     .then(function(d){
       if (d.approved && !approved) {
         approved = true;
@@ -54,12 +54,50 @@ function poll(){
 poll();
 document.getElementById('cameraBtn').onclick = function(){ document.getElementById('camera').click(); };
 document.getElementById('galleryBtn').onclick = function(){ document.getElementById('gallery').click(); };
+function readJson(r){
+  return r.text().then(function(t){
+    var d = null;
+    try { d = JSON.parse(t); } catch (e) { /* Safari hides this as a pattern error */ }
+    if (!r.ok) throw new Error((d && d.message) || 'The computer could not receive the photo. Please try again.');
+    if (!d) throw new Error('The computer sent an unclear reply. Please try again.');
+    return d;
+  });
+}
+// iPhone photos are often HEIC and can be very large. Safari can
+// decode them, so convert to a right-sized JPEG on the phone first.
+// PDFs and anything the browser cannot decode go as-is; the server
+// still checks the real file type.
+function prepare(file){
+  if (!file.type || file.type.indexOf('image/') !== 0) return Promise.resolve(file);
+  var url = URL.createObjectURL(file);
+  return new Promise(function(resolve){
+    var img = new Image();
+    img.onload = function(){
+      try {
+        var scale = Math.min(1, 2400 / Math.max(img.naturalWidth, img.naturalHeight));
+        var canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.naturalWidth * scale);
+        canvas.height = Math.round(img.naturalHeight * scale);
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(url);
+        canvas.toBlob(function(blob){
+          resolve(blob && blob.size ? blob : file);
+        }, 'image/jpeg', 0.85);
+      } catch (e) { URL.revokeObjectURL(url); resolve(file); }
+    };
+    img.onerror = function(){ URL.revokeObjectURL(url); resolve(file); };
+    img.src = url;
+  });
+}
 function upload(file){
   setStatus('Sending photo…');
-  return fetch('/api/purchase-ocr/capture/' + token + '/upload?name=' + encodeURIComponent(file.name || 'invoice-photo.jpg'), {
-    method:'POST', credentials:'same-origin',
-    headers:{'Content-Type':'application/octet-stream'}, body:file
-  }).then(function(r){ return r.json().then(function(d){ if(!r.ok) throw new Error(d.message || 'Upload failed'); return d; }); })
+  return prepare(file).then(function(body){
+    var name = (file.name || 'invoice-photo').replace(/\.(heic|heif)$/i, '.jpg');
+    return fetch('/api/purchase-ocr/capture/' + token + '/upload?name=' + encodeURIComponent(name), {
+      method:'POST', credentials:'same-origin',
+      headers:{'Content-Type':'application/octet-stream'}, body:body
+    }).then(readJson);
+  })
   .then(function(d){
     pages = d.pages_received;
     if (file.type && file.type.indexOf('image/') === 0) {

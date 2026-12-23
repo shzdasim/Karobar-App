@@ -477,7 +477,9 @@ export default function PurchaseOcrPanel({ onApply }) {
 
       {status && status.models_present === false && (
         <p className="mt-2 text-xs font-semibold text-amber-700 dark:text-amber-300" role="alert">
-          Invoice scanning is not available on this computer yet. Please install the full update to add the scanning files.
+          {status.models_source === "dev"
+            ? "Invoice scanning files are not downloaded in this project folder yet (they are not in git). Run: npm run ocr:models — then restart Karobar."
+            : "Invoice scanning is not available on this computer yet. Please install the full update to add the scanning files."}
         </p>
       )}
       {error && <p className="mt-2 text-xs font-semibold text-red-700 dark:text-red-300" role="alert">{error}</p>}

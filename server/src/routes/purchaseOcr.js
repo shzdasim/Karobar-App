@@ -158,7 +158,9 @@ router.get('/capture/:token/status', (req, res) => {
 });
 
 router.post('/capture/:token/upload',
-  express.raw({ type: 'application/octet-stream', limit: '16mb' }),
+  // Accept any content type: Safari may label a camera photo with
+  // its own type. The real type is checked from the file bytes.
+  express.raw({ type: () => true, limit: '16mb' }),
   (req, res) => {
     const session = capture.getByToken(req.params.token);
     if (!session) return res.status(410).json({ message: 'QR code expired. Show a new one on the computer.' });
@@ -170,6 +172,20 @@ router.post('/capture/:token/upload',
     if (!out.ok) return res.status(out.status).json({ message: out.message });
     return res.json(out);
   });
+
+// Upload errors (for example a photo over the size limit) must
+// reach the phone as plain JSON — Safari shows an HTML error page
+// as the meaningless "string did not match the expected pattern".
+router.use('/capture/:token/upload', (err, req, res, next) => {
+  if (err && (err.type === 'entity.too.large' || err.status === 413)) {
+    return res.status(413).json({
+      message: 'This photo is too large. Please take it again or choose a smaller photo.',
+    });
+  }
+  return res.status(400).json({
+    message: 'The photo could not be received. Please try again.',
+  });
+});
 
 router.post('/capture/:token/finish', async (req, res) => {
   const session = capture.getByToken(req.params.token);
@@ -202,6 +218,10 @@ router.get('/status', async (req, res) => {
   res.json({
     enabled: true,
     models_present: ocrEngine.modelsPresent(),
+    // 'packaged' | 'dev' | 'installed' — panel guidance when missing:
+    // a dev checkout needs `npm run ocr:models`, an old installed
+    // shell needs the full update. Never mix the two messages.
+    models_source: ocrEngine.modelsSource(),
     engine_ready: ocrEngine.engineReady(),
   });
 });
