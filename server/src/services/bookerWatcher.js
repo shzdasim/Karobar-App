@@ -11,7 +11,9 @@
 //
 // The watcher is env-gated through bookerFirebase: when no service-account
 // key is configured it simply does not start, and the server boots normally.
-const { ensureDb, getFieldValue } = require('./bookerFirebase');
+const {
+  ensureDb, getFieldValue, markFirebaseFailure, plainFirebaseError,
+} = require('./bookerFirebase');
 const { processClaim, audit } = require('./bookerPairing');
 const bookerMailboxApi = require('./bookerMailboxApi');
 
@@ -19,6 +21,8 @@ const CLAIMS_COLLECTION = 'booker_pairing_claims';
 
 let started = false;
 let unsubscribe = null;
+let listenerError = null; // plain words
+let listenerErrorAt = null;
 
 async function handleClaim(docSnap) {
   const doc = docSnap.ref;
@@ -83,9 +87,21 @@ async function startBookerWatcher() {
           .catch((e) => console.error('[booker] claim handler error:', e.message));
       });
     }, (err) => {
+      // Firestore terminates the listener on error. Claiming
+      // "Running" after that is the 2026-12-23 photo lie: stop
+      // claiming it, record plain health, and let the customer
+      // supervisor / Test Connection reconnect restart us.
       console.error('[booker] watcher listener error:', err.message);
+      started = false;
+      unsubscribe = null;
+      listenerError = plainFirebaseError(err).message;
+      listenerErrorAt = new Date().toISOString();
+      markFirebaseFailure(err);
+      bookerMailboxApi.stopBookerMailboxApi();
     });
   started = true;
+  listenerError = null;
+  listenerErrorAt = null;
   console.log('[booker] pairing-claim watcher started (collection booker_pairing_claims)');
   // Mailbox API transport (Correction 1): the same mailbox now also carries
   // the phone's post-pairing calls (PIN, sync, catalogue, orders). It is a
@@ -108,10 +124,19 @@ function isWatcherStarted() {
   return started;
 }
 
+function getWatcherHealth() {
+  return {
+    started,
+    listener_error: listenerError,
+    listener_error_at: listenerErrorAt,
+  };
+}
+
 module.exports = {
   CLAIMS_COLLECTION,
   startBookerWatcher,
   stopBookerWatcher,
   isWatcherStarted,
+  getWatcherHealth,
   handleClaim,
 };

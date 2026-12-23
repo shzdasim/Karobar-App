@@ -583,7 +583,7 @@ html[data-theme="glass"] .ui-btn[aria-pressed="true"] {
   color: #FFFFFF;
   border-color: transparent;
 }
-html[data-theme="glass"] button:disabled { opacity: 0.55; }
+html[data-theme="glass"] button:disabled { opacity: 0.8; }
 html[data-theme="glass"] :focus-visible {
   outline: 2px solid var(--glass-accent-light);
   outline-offset: 2px;

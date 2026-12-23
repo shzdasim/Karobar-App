@@ -528,6 +528,10 @@ router.delete(
 function firebaseStatusResponse(status) {
   return serialize({
     configured: status.configured,
+    // Truthful state: connected only when Google answered a probe.
+    connected: status.connected,
+    connection_state: status.connection_state,
+    health: status.health,
     source: status.source,
     project_id: status.project_id,
     client_email: status.client_email,
@@ -536,6 +540,8 @@ function firebaseStatusResponse(status) {
       enabled: bookerFirebase.isEnabled(),
       started: bookerWatcher.isWatcherStarted(),
       error: bookerFirebase.getInitError(),
+      listener_error: bookerWatcher.getWatcherHealth().listener_error,
+      listener_error_at: bookerWatcher.getWatcherHealth().listener_error_at,
     },
     mailbox_api: {
       started: bookerMailboxApi.isMailboxApiStarted(),
@@ -601,22 +607,53 @@ router.post(
 );
 
 // POST /api/booker/firebase/test — write + read a heartbeat document in
-// this project's Firestore. 422 with the exact error when it fails.
+// this project's Firestore. When Google rejects the login, run ONE
+// full reconnect recovery first (stop watchers → re-read the saved key
+// from disk → rebuild the Admin app → restart watchers → retest), the
+// same self-heal the customer supervisor does in the background —
+// Malik pressing Test must not just re-print the raw Google error
+// (2026-12-23 photo). A truly deleted/revoked key still fails, with
+// plain words + the new-key steps, never raw provider text.
 router.post(
   '/firebase/test',
   authMiddleware,
   requirePerm('booker.pairing.manage'),
   async (req, res, next) => {
     try {
-      const result = await bookerFirebase.testConnection();
+      let result = await bookerFirebase.testConnection();
+      let recovered = false;
+      if (!result.ok && result.error_code === 'unauthenticated') {
+        bookerWatcher.stopBookerWatcher();
+        try {
+          await bookerFirebase.reconnect();
+        } finally {
+          await bookerWatcher.startBookerWatcher();
+        }
+        result = await bookerFirebase.testConnection();
+        recovered = result.ok;
+      }
       await audit('firebase.config.test', {
         actorUserId: req.user.id,
-        detail: { project_id: result.project_id, ok: result.ok },
+        detail: { project_id: result.project_id, ok: result.ok, recovered },
       });
       if (!result.ok) {
-        return res.status(422).json({ message: result.error, project_id: result.project_id, ok: false });
+        return res.status(422).json({
+          message: result.error,
+          error_code: result.error_code,
+          project_id: result.project_id,
+          ok: false,
+          health: result.health,
+          connection_state: result.error_code === 'unauthenticated'
+            ? 'login_rejected' : 'problem',
+        });
       }
-      res.json(serialize({ ok: true, project_id: result.project_id, tested_at: result.tested_at }));
+      res.json(serialize({
+        ok: true,
+        project_id: result.project_id,
+        tested_at: result.tested_at,
+        recovered,
+        connection_state: 'connected',
+      }));
     } catch (e) { next(e); }
   }
 );

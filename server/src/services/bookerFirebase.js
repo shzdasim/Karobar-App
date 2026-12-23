@@ -86,32 +86,124 @@ let initPromise = null; // concurrent ensureDb() shares ONE init (see init)
 // registration proves nothing; only an authenticated Firestore
 // round-trip does.
 let lastSuccessfulContactAt = null;
-let lastAuthError = null;
+let lastAuthError = null; // PLAIN words only — never the raw Google text
 let lastAuthErrorAt = null;
+let lastError = null; // plain words, any failure kind
+let lastErrorAt = null;
+let lastErrorCode = null;
 
 function isUnauthenticatedError(e) {
   return e?.code === 16 || e?.code === '16'
     || /UNAUTHENTICATED|invalid authentication credentials/i.test(String(e?.message || e || ''));
 }
-function markFirebaseSuccess() {
-  lastSuccessfulContactAt = new Date().toISOString();
-  lastAuthError = null; lastAuthErrorAt = null;
-}
-function markFirebaseFailure(e) {
-  if (isUnauthenticatedError(e)) {
-    lastAuthError = String(e?.message || e);
-    lastAuthErrorAt = new Date().toISOString();
+
+// Malik 2026-12-23 photo: the raw Google error ("16 UNAUTHENTICATED:
+// Request had invalid authentication credentials. Expected OAuth 2
+// access token… developers.google.com/…") reached the toast, the
+// saved last-test line and the desk, while the same screen said
+// "Connected / Running". Raw provider text never leaves the server
+// log again: every surface (toast, DB last_test_error, health,
+// Settings) gets plain words + the exact fix steps.
+const UNAUTHENTICATED_GUIDANCE =
+  'Google rejected this computer\'s Firebase key, so orders, WhatsApp OTP '
+  + 'and phone pairing are paused. Fix it in this order: '
+  + '(1) Check this PC\'s date and time are set to automatic, then press '
+  + 'Test Connection again. '
+  + '(2) If it still fails, the saved key has most likely been deleted or '
+  + 'replaced in Google: open Firebase Console → Project settings → '
+  + 'Service accounts → Generate new private key, then paste the new '
+  + 'service-account JSON and the web config on this page and press Save. '
+  + 'The system also keeps reconnecting by itself in the background.';
+
+function plainFirebaseError(e) {
+  const raw = String(e?.message || e || '');
+  if (e?.code === 'FIREBASE_NOT_CONFIGURED'
+    || /not configured|mailbox disabled/i.test(raw)) {
+    return {
+      code: 'not_configured',
+      message: 'Firebase is not set up on this computer yet. Paste the '
+        + 'service-account JSON and the web config on this page and press Save.',
+    };
   }
-}
-function getFirebaseHealth() {
+  if (isUnauthenticatedError(e)) {
+    return { code: 'unauthenticated', message: UNAUTHENTICATED_GUIDANCE };
+  }
+  if (e?.code === 7 || e?.code === '7' || /PERMISSION_DENIED/i.test(raw)) {
+    return {
+      code: 'permission_denied',
+      message: 'Google accepted the key but refused access to this Firebase '
+        + 'project. Check the key belongs to this shop\'s Firebase project '
+        + 'and that Firestore Database exists '
+        + 'in the Firebase Console, then press Test Connection again.',
+    };
+  }
+  if (/ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|network|socket|fetch failed|UNAVAILABLE/i.test(raw)
+    || e?.code === 14 || e?.code === '14') {
+    return {
+      code: 'network',
+      message: 'This computer could not reach Google (internet problem). '
+        + 'Check the shop internet, then press Test Connection again. '
+        + 'Orders and OTP resume by themselves when the internet returns.',
+    };
+  }
   return {
-    state: lastAuthError ? 'auth_failed' : (lastSuccessfulContactAt ? 'healthy' : 'unknown'),
-    last_successful_contact_at: lastSuccessfulContactAt,
-    last_auth_error: lastAuthError,
-    last_auth_error_at: lastAuthErrorAt,
+    code: 'unknown',
+    message: 'Firebase connection test failed. Press Test Connection again; '
+      + 'if it keeps failing, check this PC\'s date/time (automatic) and '
+      + 'internet, then save a new service-account key from Firebase '
+      + 'Console → Project settings → Service accounts.',
   };
 }
 
+// Old shop databases hold the raw Google text in last_test_error from
+// before this fix — translate on read so it never shows again.
+function plainStoredTestError(stored) {
+  if (!stored) return null;
+  if (/UNAUTHENTICATED|invalid authentication credentials|OAuth 2 access token/i.test(stored)) {
+    return UNAUTHENTICATED_GUIDANCE;
+  }
+  if (/developers\.google\.com|PERMISSION_DENIED/i.test(stored)) {
+    return plainFirebaseError(new Error(stored)).message;
+  }
+  return stored;
+}
+
+function markFirebaseSuccess() {
+  lastSuccessfulContactAt = new Date().toISOString();
+  lastAuthError = null; lastAuthErrorAt = null;
+  lastError = null; lastErrorAt = null; lastErrorCode = null;
+}
+function markFirebaseFailure(e) {
+  const plain = plainFirebaseError(e);
+  lastError = plain.message;
+  lastErrorAt = new Date().toISOString();
+  lastErrorCode = plain.code;
+  if (plain.code === 'unauthenticated') {
+    lastAuthError = plain.message;
+    lastAuthErrorAt = lastErrorAt;
+  }
+  return plain;
+}
+// A rebuilt Admin app / newly saved key has proven nothing yet: health
+// goes back to "checking" instead of carrying the old key's verdict.
+function resetFirebaseHealth() {
+  lastSuccessfulContactAt = null;
+  lastAuthError = null; lastAuthErrorAt = null;
+  lastError = null; lastErrorAt = null; lastErrorCode = null;
+}
+function getFirebaseHealth() {
+  return {
+    state: lastAuthError ? 'auth_failed'
+      : (lastError ? 'degraded'
+        : (lastSuccessfulContactAt ? 'healthy' : 'unknown')),
+    last_successful_contact_at: lastSuccessfulContactAt,
+    last_auth_error: lastAuthError,
+    last_auth_error_at: lastAuthErrorAt,
+    last_error: lastError,
+    last_error_at: lastErrorAt,
+    last_error_code: lastErrorCode,
+  };
+}
 
 // ---- Validation (never include key material in an error message) --------
 
@@ -321,6 +413,7 @@ async function reconnect() {
   if (initPromise) await initPromise.catch(() => {});
   await teardown();
   initError = null;
+  resetFirebaseHealth();
   return init();
 }
 
@@ -433,15 +526,27 @@ async function getQrFirebase() {
 async function getStatus() {
   const row = await readSettingsRow();
   const webConfig = parseStoredWebConfig(row);
+  const health = getFirebaseHealth();
+  // Truthful connection state (2026-12-23 photo: "Connected" beside a
+  // rejected login). `configured` only means a key file parsed locally;
+  // `connected` means Google actually answered an authenticated probe.
+  const connectionState = !active ? 'not_configured'
+    : health.state === 'healthy' ? 'connected'
+      : health.state === 'auth_failed' ? 'login_rejected'
+        : health.state === 'degraded' ? 'problem'
+          : 'checking';
   return {
     configured: !!active,
+    connected: connectionState === 'connected',
+    connection_state: connectionState,
+    health,
     source: getActiveSource(),
     project_id: active ? active.projectId : (row ? row.project_id : null),
     client_email: active ? active.clientEmail : (row ? row.client_email : null),
     web_config: webConfig,
     error: initError,
     last_test: row
-      ? { at: row.last_tested_at || null, ok: row.last_test_ok === null ? null : row.last_test_ok === 1, error: row.last_test_error || null }
+      ? { at: row.last_tested_at || null, ok: row.last_test_ok === null ? null : row.last_test_ok === 1, error: plainStoredTestError(row.last_test_error) }
       : { at: null, ok: null, error: null },
   };
 }
@@ -472,10 +577,19 @@ async function saveUiConfig({ serviceAccount, webConfig }) {
     fs.chmodSync(uiKeyPath(), 0o600);
   } catch (_) {}
   await writeSettingsRow({ projectId: sa.projectId, clientEmail: sa.clientEmail, webConfig: wc });
-  // Re-init against the just-saved key. If the key is valid JSON but the
-  // project rejects it, the config stays saved and the error is reported —
-  // the admin can fix the key and save again.
+  // Re-init against the just-saved key, then PROVE it with an
+  // authenticated probe before anyone says "connected" (2026-12-23:
+  // save toasted "Firebase connected" for a key Google rejects — init
+  // is local-only). A rejected key stays saved with health
+  // login_rejected + plain guidance; the admin fixes and saves again.
   await reconnect();
+  try {
+    await probeConnection();
+    await recordTestResult({ ok: true });
+  } catch (e) {
+    console.error('[booker] saved Firebase key failed probe:', e.message);
+    await recordTestResult({ ok: false, error: plainFirebaseError(e).message });
+  }
   return getStatus();
 }
 
@@ -524,10 +638,16 @@ async function testConnection() {
     await recordTestResult({ ok: true });
     return result;
   } catch (e) {
-    const error = e.code === 'FIREBASE_NOT_CONFIGURED'
-      ? e.message : 'Connection test failed: ' + e.message;
-    await recordTestResult({ ok: false, error });
-    return { ok: false, project_id: getActiveProjectId(), error };
+    console.error('[booker] Firebase connection test failed:', e.message);
+    const plain = plainFirebaseError(e);
+    await recordTestResult({ ok: false, error: plain.message });
+    return {
+      ok: false,
+      project_id: getActiveProjectId(),
+      error: plain.message,
+      error_code: plain.code,
+      health: getFirebaseHealth(),
+    };
   }
 }
 
@@ -549,8 +669,11 @@ module.exports = {
   testConnection,
   probeConnection,
   isUnauthenticatedError,
+  plainFirebaseError,
+  plainStoredTestError,
   markFirebaseSuccess,
   markFirebaseFailure,
+  resetFirebaseHealth,
   getFirebaseHealth,
   parseServiceAccount,
   parseWebConfig,
