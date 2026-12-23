@@ -28,6 +28,10 @@ win:
   # build without that fetch step fails closed here instead of
   # shipping an installer that cannot register the service.
   # macOS/Linux builds do not reference these files.
+  # OCR models (resources/ocr-models) come from the base config's
+  # top-level extraResources; electron-builder merges platform
+  # extraResources with it (getFileMatchers adds both), so this
+  # watcher list does not replace the models.
   extraResources:
     - from: watcher/CityPharmacyWatcher.exe
       to: watcher/CityPharmacyWatcher.exe

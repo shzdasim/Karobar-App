@@ -125,6 +125,7 @@ const SETTING_DEFAULTS = {
   refill_whatsapp_template: 'Assalam-o-Alaikum {customer_name}, your {product_name} refill is due on {due_date} at {store_name}. Reply to this message and we will keep it ready for you.',
   // Advance income tax u/s 236H (2026-12-14): off by default.
   advance_tax_enabled: 0, advance_tax_shop_atl: 0,
+  purchase_ocr_enabled: 0,
   purchase_tax_fields_enabled: 1, purchase_tax_gst_default: 1, purchase_tax_further_default: 1, purchase_tax_adv_default: 1, purchase_tax_fed_default: 1, purchase_tax_wht_default: 1,
   advance_tax_atl_rate: 0.5, advance_tax_non_atl_rate: 2.5,
   advance_tax_wholesale_mode: 'charge', advance_tax_purchase_record: 1,
@@ -226,6 +227,7 @@ const EXTRA_SETTINGS_COLUMNS = [
   ['refill_whatsapp_template', 'TEXT NULL'],
   // Advance income tax u/s 236H (migration 2026-12-14-advance-tax-236h).
   ['advance_tax_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  ['purchase_ocr_enabled','TINYINT(1) NOT NULL DEFAULT 0'],
   ['purchase_tax_fields_enabled','TINYINT(1) NOT NULL DEFAULT 1'],['purchase_tax_gst_default','TINYINT(1) NOT NULL DEFAULT 1'],['purchase_tax_further_default','TINYINT(1) NOT NULL DEFAULT 1'],['purchase_tax_adv_default','TINYINT(1) NOT NULL DEFAULT 1'],['purchase_tax_fed_default','TINYINT(1) NOT NULL DEFAULT 1'],['purchase_tax_wht_default','TINYINT(1) NOT NULL DEFAULT 1'],
   ['advance_tax_shop_atl', 'TINYINT(1) NOT NULL DEFAULT 0'],
   ['advance_tax_atl_rate', 'DECIMAL(5,2) NOT NULL DEFAULT 0.5'],
@@ -322,7 +324,7 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'refill_enabled', 'refill_exclude_controlled', 'refill_exclude_antibiotics',
       'refill_default_cycle_days', 'refill_reminder_lead_days',
       'refill_whatsapp_template',
-      'advance_tax_enabled', 'advance_tax_shop_atl', 'advance_tax_atl_rate', 'purchase_tax_fields_enabled','purchase_tax_gst_default','purchase_tax_further_default','purchase_tax_adv_default','purchase_tax_fed_default','purchase_tax_wht_default',
+      'advance_tax_enabled', 'advance_tax_shop_atl', 'advance_tax_atl_rate', 'purchase_ocr_enabled','purchase_tax_fields_enabled','purchase_tax_gst_default','purchase_tax_further_default','purchase_tax_adv_default','purchase_tax_fed_default','purchase_tax_wht_default',
       'advance_tax_non_atl_rate', 'advance_tax_wholesale_mode',
       'advance_tax_purchase_record',
       'zakat_enabled', 'zakat_valuation_basis', 'zakat_nisab_basis',
@@ -683,7 +685,7 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'fbr_enabled', 'fbr_pos_fee_enabled', 'fbr_auto_sync',
       'loyalty_enabled', 'loyalty_exclude_controlled', 'insurance_enabled',
       'refill_enabled', 'refill_exclude_controlled', 'refill_exclude_antibiotics',
-      'advance_tax_enabled', 'advance_tax_shop_atl', 'advance_tax_purchase_record','purchase_tax_fields_enabled','purchase_tax_gst_default','purchase_tax_further_default','purchase_tax_adv_default','purchase_tax_fed_default','purchase_tax_wht_default',
+      'advance_tax_enabled', 'advance_tax_shop_atl', 'advance_tax_purchase_record','purchase_ocr_enabled','purchase_tax_fields_enabled','purchase_tax_gst_default','purchase_tax_further_default','purchase_tax_adv_default','purchase_tax_fed_default','purchase_tax_wht_default',
       'zakat_enabled', 'zakat_include_advance_tax',
     ]);
     for (const bf of boolFields) {
@@ -875,6 +877,7 @@ router.get('/sale-system', async (req, res, next) => {
             const a = normAdv(s);
             return {
               advance_tax_enabled: a.advance_tax_enabled === 1,
+              purchase_ocr_enabled: Number(s.purchase_ocr_enabled ?? 0)===1,
               purchase_tax_fields_enabled: Number(s.purchase_tax_fields_enabled ?? 1)===1,
               purchase_tax_gst_default: Number(s.purchase_tax_gst_default ?? 1)===1,
               purchase_tax_further_default: Number(s.purchase_tax_further_default ?? 1)===1,

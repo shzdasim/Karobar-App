@@ -96,6 +96,8 @@ app.use('/api/sale-invoices', require('./routes/saleInvoiceMakeRegular'));
 app.use('/api/sale-invoices', require('./routes/saleInvoiceHomeUse'));
 app.use('/api/sale-invoices', require('./routes/saleInvoices'));
 app.use('/api/purchase-invoices', require('./routes/purchaseInvoices'));
+// Purchase-invoice OCR: own auth+permission, setting-gated (default OFF).
+app.use('/api/purchase-ocr', require('./routes/purchaseOcr'));
 // partyCredits BEFORE payments: payments.js has GET /:id which would swallow
 // /party-credits and /party-due-details as a payment id and 404.
 app.use('/api/payments', require('./routes/partyCredits'));

@@ -1,0 +1,458 @@
+// Purchase-invoice OCR Phase 1 backend (2026-12-23): matcher
+// (Panadol vs Panadol Extra, supplier alias overrides pack blockers,
+// never auto-creates), parser on saved Phase 0 OCR (Premier 73841
+// page1+page2, CH 600596), duplicate/sale-flag logic, setting default
+// OFF everywhere. Unit-level: no server, no live DB, no model files.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO = path.resolve(__dirname, '..', '..');
+const { matchLine, normalizeName, learnAlias } =
+  require('../src/services/purchaseOcr/productMatch');
+const { parseInvoicePages, repairPremierRow } =
+  require('../src/services/purchaseOcr/tableParse');
+
+const loadLines = (f) =>
+  JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'purchase-ocr', f), 'utf8')).lines;
+
+const PRODUCTS = [
+  { id: 1, name: 'PANADOL 500MG TABLET', brand: 'GSK', pack_size: 100, pack_purchase_price: 250 },
+  { id: 2, name: 'PANADOL EXTRA TABLET', brand: 'GSK', pack_size: 100, pack_purchase_price: 400 },
+  { id: 5342, name: 'ENSURE POWDER VANILLA 180GRM', brand: 'ABBOTT', pack_size: 1, pack_purchase_price: 1417 },
+  { id: 71, name: 'NILSTAT ORAL DROP 30ML', brand: 'LCI', pack_size: 1, pack_purchase_price: 174.25 },
+];
+
+test('matcher: Panadol Regular auto-matches Panadol, never Panadol Extra', () => {
+  const m = matchLine({ name: 'Panadol Regular 500mg Tablet', rate: 250 }, PRODUCTS, new Map(), 41);
+  assert.equal(m.status, 'auto');
+  assert.equal(m.product.id, 1);
+});
+
+test('matcher: Panadol Extra does not auto-match plain Panadol', () => {
+  const m = matchLine({ name: 'PANADOL EXTRA 500MG TABLETS', rate: 400 }, PRODUCTS, new Map(), 41);
+  assert.notEqual(m.product && m.product.id, 1);
+  if (m.status === 'auto') assert.equal(m.product.id, 2);
+  const plain = m.candidates.find((c) => c.product.id === 1);
+  assert.ok(plain.blockers.some((b) => /variant/.test(b)), 'variant blocker on plain Panadol');
+});
+
+test('matcher: supplier alias is exact and overrides pack-size blockers', () => {
+  const aliases = new Map();
+  learnAlias(aliases, 41, 'ENSURE POWDER VANILLA 200GM', 5342);
+  const m = matchLine({ name: 'ENSURE POWDER VANILLA 200GM', rate: 1185.09 }, PRODUCTS, aliases, 41);
+  assert.equal(m.status, 'alias');
+  assert.equal(m.confidence, 1);
+  assert.equal(m.product.id, 5342);
+  // Same name under another supplier must NOT hit the alias.
+  const other = matchLine({ name: 'ENSURE POWDER VANILLA 200GM' }, PRODUCTS, aliases, 999);
+  assert.notEqual(other.status, 'alias');
+});
+
+test('matcher: unknown product is review/none, never created', () => {
+  const m = matchLine({ name: 'ZZQQ UNKNOWN THING 999MG' }, PRODUCTS, new Map(), 41);
+  assert.ok(['review', 'none'].includes(m.status));
+  assert.equal(m.product, undefined);
+});
+
+test('parser: Premier 73841 saved OCR -> 13 rows, header, brand groups excluded', () => {
+  const parsed = parseInvoicePages([
+    loadLines('premier-73841-page1.ocr.json'),
+    loadLines('premier-73841-page2.ocr.json'),
+  ]);
+  assert.equal(parsed.format, 'premier');
+  assert.equal(parsed.invoice.number, '73841');
+  assert.equal(parsed.invoice.date, '2026-12-22');
+  assert.match(parsed.supplier_name, /Premier Sales/);
+  assert.equal(parsed.rows.length, 13);
+  const names = parsed.rows.map((r) => r.invoice_name);
+  assert.ok(names.some((n) => n.includes('ENSURE POWDER VANILLA 200GM')));
+  assert.ok(names.some((n) => n.includes('SKILAX TAB')));
+  assert.ok(!names.some((n) => /ABBOTT|PHARMEVO|Advance Tax|LIMITED/.test(n)),
+    'brand-group / advance-tax rows are not items');
+  const ensure = parsed.rows[0];
+  assert.equal(ensure.tp, 1185.09);
+  assert.equal(ensure.batch, '1267818');
+  // Current-engine fixture: qty/amount/net cells read; clipped cells
+  // (Lysovit expiry) stay flagged, never guessed.
+  assert.ok(parsed.rows.every((r) => r.qty != null && r.amount != null));
+  assert.ok(parsed.rows.some((r) => r.flags.some((f) => /clipped|missing/.test(f))));
+  assert.equal(parsed.invoice.total, 11541);
+  assert.equal(parsed.totals.gst, 375.79);
+  assert.equal(parsed.totals.add_gst, 31.98);
+});
+
+test('parser: CH 600596 saved OCR -> 31 rows exact, total 42970', () => {
+  const parsed = parseInvoicePages([loadLines('ch-600596.ocr.json')]);
+  assert.equal(parsed.format, 'ch');
+  assert.equal(parsed.invoice.number, '600596');
+  assert.equal(parsed.invoice.date, '2025-10-06');
+  assert.equal(parsed.rows.length, 31);
+  assert.equal(parsed.totals.amount, 42971);
+  assert.equal(parsed.invoice.total, 42970);
+  assert.ok(parsed.rows.every((r) => Math.abs(r.qty * r.tp - r.amount) <= 0.51));
+  assert.equal(parsed.rows[0].invoice_name, 'CHIP STICK CARD KUKE');
+});
+
+test('parser: arithmetic repair flags clipped amount, derives qty', () => {
+  const row = {
+    invoice_name: 'X', tp: 225.25, qty: 14, bonus: 1, amount: 34,
+    dist_disc: 0, comp_disc: 0, gst: 0, add_gst: 0, net: 349, flags: [],
+  };
+  repairPremierRow(row);
+  assert.equal(row.amount, 3153.5);
+  assert.ok(row.flags.some((f) => /amount (repaired|derived|cell clipped)/.test(f)));
+  assert.equal(row.net, 3153.5);
+});
+
+test('review logic: sale-price flag and purchase-price change (unit)', () => {
+  // review.js requires the DB pool module; stub env so requiring it is
+  // inert (no query runs in these pure helpers).
+  process.env.DB_DRIVER = process.env.DB_DRIVER || 'sqlite';
+  const { salePriceFlag, purchasePriceChanged, matchSupplier, formExpiry } =
+    require('../src/services/purchaseOcr/review');
+  const product = { pack_sale_price: 1200, unit_sale_price: 1200, pack_size: 1, pack_purchase_price: 1417 };
+  assert.deepEqual(salePriceFlag({ mrp: 1288.14 }, product),
+    { mrp: 1288.14, existing_pack_sale_price: 1200, diff_pct: 7.35 });
+  assert.equal(salePriceFlag({ mrp: 1200 }, product), null);
+  assert.equal(salePriceFlag({ mrp: null }, product), null);
+  // DB price = GST-inclusive net (Ensure): TP differs, net/qty matches.
+  assert.equal(purchasePriceChanged({ tp: 1185.09, net: 1417, qty: 1 }, product), null);
+  assert.ok(purchasePriceChanged({ tp: 900, net: 900, qty: 1 }, product));
+  const sup = matchSupplier('Premier Sales (Private) Limited',
+    [{ id: 41, name: 'PREMIER AGENCY' }, { id: 9, name: 'OTHER TRADERS' }]);
+  assert.equal(sup.id, 41);
+  assert.ok(sup.confidence < 1, 'Premier Sales vs PREMIER AGENCY is evidence, not proof');
+  assert.equal(formExpiry('8-28'), '2028-08-01');
+  assert.equal(formExpiry('8-2'), '8-2', 'clipped expiry year stays raw for human fix');
+});
+
+test('setting purchase_ocr_enabled defaults OFF everywhere', () => {
+  const settings = fs.readFileSync(path.join(REPO, 'server/src/routes/settings.js'), 'utf8');
+  assert.match(settings, /purchase_ocr_enabled: 0,/);
+  assert.match(settings, /\['purchase_ocr_enabled','TINYINT\(1\) NOT NULL DEFAULT 0'\]/);
+  assert.ok((settings.match(/'purchase_ocr_enabled'/g) || []).length >= 2,
+    'allowed + bool lists carry purchase_ocr_enabled');
+  assert.match(settings, /purchase_ocr_enabled: Number\(s\.purchase_ocr_enabled \?\? 0\)===1/);
+  const schema = fs.readFileSync(path.join(REPO, 'server/schema.sql'), 'utf8');
+  const schemaSqlite = fs.readFileSync(path.join(REPO, 'server/schema.sqlite.sql'), 'utf8');
+  assert.match(schema, /purchase_ocr_enabled TINYINT\(1\) NOT NULL DEFAULT 0/);
+  assert.match(schemaSqlite, /purchase_ocr_enabled INTEGER NOT NULL DEFAULT 0/);
+  assert.match(schema, /CREATE TABLE IF NOT EXISTS ocr_product_aliases/);
+  assert.match(schemaSqlite, /CREATE TABLE IF NOT EXISTS ocr_product_aliases/);
+  const mig = fs.readFileSync(path.join(REPO, 'server/migrations/2026-12-23-purchase-ocr.sql'), 'utf8');
+  const migSqlite = fs.readFileSync(path.join(REPO, 'server/migrations-sqlite/2026-12-23-purchase-ocr.sql'), 'utf8');
+  assert.match(mig, /purchase_ocr_enabled TINYINT\(1\) NOT NULL DEFAULT 0/);
+  assert.match(migSqlite, /purchase_ocr_enabled INTEGER NOT NULL DEFAULT 0/);
+  const route = fs.readFileSync(path.join(REPO, 'server/src/routes/purchaseOcr.js'), 'utf8');
+  assert.match(route, /status\(403\)/, 'OFF = OCR endpoints 403');
+  assert.match(route, /requirePerm\('purchase-invoice\.create'\)/);
+  const index = fs.readFileSync(path.join(REPO, 'server/src/index.js'), 'utf8');
+  assert.ok(index.indexOf("'/api/purchase-ocr'") < index.indexOf("app.use('/api', require('./routes/settings'))"),
+    'mounted before /api-wide routers');
+  const gitignore = fs.readFileSync(path.join(REPO, 'server/ocr-models/.gitignore'), 'utf8');
+  assert.match(gitignore, /\*\.onnx/);
+  assert.equal(normalizeName('ENSURE POWDER VANILLA 200GM').raw, 'ENSURE POWDER VANILLA 200G'); // GM normalized to G
+});
+
+// ---- Speed / scanned PDF / batch-expiry clipping (2026-12-23) ----
+const ocrEngine = require('../src/services/purchaseOcr/ocrEngine');
+
+test('chooseDetMax: page-like dense table 2048, tall strip 1600', () => {
+  assert.equal(ocrEngine.chooseDetMax(1284, 1712), 2048); // Premier photo
+  assert.equal(ocrEngine.chooseDetMax(1284, 2283), 1600); // CH tall photo
+  assert.equal(ocrEngine.chooseDetMax(2480, 3508), 2048); // A4 scan
+  assert.equal(ocrEngine.chooseDetMax(1000, 3000), 1600); // receipt strip
+  assert.equal(ocrEngine.chooseDetMax(0, 0), 1600);
+});
+
+test('arabic dual-read skips numeric/short/high-conf lines', () => {
+  assert.equal(ocrEngine.isArabicCandidate('209.12', 0.5), false);
+  assert.equal(ocrEngine.isArabicCandidate('0', 0.5), false);
+  assert.equal(ocrEngine.isArabicCandidate('6J135/7-28', 0.5), false);
+  assert.equal(ocrEngine.isArabicCandidate('SOME TEXT LINE', 0.9), false);
+  assert.equal(ocrEngine.isArabicCandidate('garbled urdu line', 0.5), true);
+});
+
+test('bilinear crop tensor + CTC decode (unit)', () => {
+  const { bilinearCropToTensor, ctcDecode, REC_H } = ocrEngine._internals;
+  // 2x2 image: black, white / white, black (RGB)
+  const data = Buffer.from([0, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 0]);
+  const input = new Float32Array(3 * REC_H * 64);
+  bilinearCropToTensor(data, 2, 3, { x: 0, y: 0, x1: 2, y1: 2 }, 48, 64, input, 0);
+  assert.ok(Math.abs(input[0] - -1) < 0.2, 'top-left near black');
+  assert.ok(Math.abs(input[47] - 1) < 0.2, 'top-right near white');
+  assert.equal(input[63], 0, 'padding stays mid-grey 0');
+  // CTC: steps [blank, A, A, blank, B] over classes [blank, A, B]
+  const probs = new Float32Array([
+    0.9, 0.1, 0, 0.1, 0.9, 0, 0.1, 0.8, 0, 0.9, 0.1, 0, 0.1, 0, 0.95,
+  ]);
+  const dec = ctcDecode(probs, 0, 5, 3, ['A', 'B']);
+  assert.equal(dec.text, 'AB');
+  assert.ok(dec.conf > 0.9);
+});
+
+test('parser: batch slash-as-7 repair + clipped expiry flagged', () => {
+  const p1 = loadLines('premier-73841-page1.ocr.json').map((l) => ({ ...l }));
+  const zibes = p1.find((l) => /6J135/.test(l.text));
+  zibes.text = '6J135 77-28'; // slash misread as 7 (real 2048 OCR)
+  const lyso = p1.find((l) => /261Q258/.test(l.text));
+  lyso.text = '261Q258-/10-2'; // tight second-read: faint year digit
+  const parsed = parseInvoicePages([p1, loadLines('premier-73841-page2.ocr.json')]);
+  assert.equal(parsed.rows.length, 13);
+  const z = parsed.rows.find((r) => /ZIBES/.test(r.invoice_name));
+  assert.equal(z.batch, '6J135');
+  assert.equal(z.expiry, '7-28');
+  assert.ok(z.flags.some((f) => /slash misread/.test(f)));
+  const l = parsed.rows.find((r) => /LYSOVIT/.test(r.invoice_name));
+  assert.equal(l.batch, '261Q258');
+  assert.equal(l.expiry, '10-2');
+  assert.ok(l.flags.some((f) => /expiry year clipped/.test(f)),
+    'clipped expiry flagged, never a wrong clean year');
+});
+
+function buildPdf(objects) {
+  let out = Buffer.from('%PDF-1.4\n');
+  const offsets = [0];
+  objects.forEach((body, i) => {
+    offsets.push(out.length);
+    out = Buffer.concat([out, Buffer.from(`${i + 1} 0 obj\n`), body, Buffer.from('\nendobj\n')]);
+  });
+  const xrefPos = out.length;
+  let xref = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= objects.length; i++) {
+    xref += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
+  }
+  xref += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+  return Buffer.concat([out, Buffer.from(xref)]);
+}
+function imagePdf(dict, data) {
+  const stream = Buffer.concat([
+    Buffer.from(`<< ${dict} /Length ${data.length} >>\nstream\n`), data,
+    Buffer.from('\nendstream')]);
+  return buildPdf([
+    Buffer.from('<< /Type /Catalog /Pages 2 0 R >>'),
+    Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>'),
+    Buffer.from('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] ' +
+      '/Resources << /XObject << /Im1 4 0 R >> >> /Contents 5 0 R >>'),
+    stream,
+    Buffer.from('<< /Length 30 >>\nstream\nq 595 0 0 842 0 0 cm /Im1 Do Q\nendstream'),
+  ]);
+}
+
+test('scanned PDF: DCTDecode + FlateDecode extraction, CCITT plain error', async (t) => {
+  let sharp;
+  try { sharp = require('sharp'); } catch (_) { t.skip('sharp not installed'); return; }
+  const zlib = require('node:zlib');
+  const jpg = await sharp({
+    create: { width: 800, height: 500, channels: 3, background: { r: 255, g: 255, b: 255 } },
+  }).jpeg().toBuffer();
+  const pdf = imagePdf('/Type /XObject /Subtype /Image /Width 800 /Height 500 ' +
+    '/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode', jpg);
+  assert.equal(ocrEngine.extractPdfText(pdf), '', 'image stream is not a text layer');
+  const ex = await ocrEngine.extractPdfImages(pdf);
+  assert.equal(ex.images.length, 1);
+  assert.equal(ex.images[0].filter, 'DCTDecode');
+  assert.deepEqual([ex.images[0].width, ex.images[0].height], [800, 500]);
+  assert.equal(ex.images[0].buffer[0], 0xff);
+  assert.equal(ex.images[0].buffer[1], 0xd8);
+
+  // FlateDecode raw RGB with PNG predictor rows.
+  const W = 800; const H = 500;
+  const rows = [];
+  for (let y = 0; y < H; y++) {
+    rows.push(Buffer.concat([Buffer.from([0]), Buffer.alloc(W * 3, 255)]));
+  }
+  const pdf2 = imagePdf('/Type /XObject /Subtype /Image /Width 800 /Height 500 ' +
+    '/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode ' +
+    '/DecodeParms << /Predictor 15 /Columns 800 /Colors 3 /BitsPerComponent 8 >>',
+    zlib.deflateSync(Buffer.concat(rows)));
+  const ex2 = await ocrEngine.extractPdfImages(pdf2);
+  assert.equal(ex2.images[0].filter, 'FlateDecode');
+  const meta2 = await sharp(ex2.images[0].buffer).metadata();
+  assert.deepEqual([meta2.width, meta2.height], [800, 500]);
+
+  // CCITTFax / JPX: plain 422, never silent empty rows.
+  for (const filter of ['CCITTFaxDecode', 'JPXDecode']) {
+    const bad = imagePdf(`/Type /XObject /Subtype /Image /Width 1700 /Height 2200 ` +
+      `/ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /${filter}`,
+      Buffer.alloc(1000, 7));
+    await assert.rejects(ocrEngine.extractPdfImages(bad),
+      (e) => e.status === 422 && e.message.includes(filter) &&
+        /send a photo/.test(e.message));
+  }
+  const route = fs.readFileSync(path.join(REPO, 'server/src/routes/purchaseOcr.js'), 'utf8');
+  assert.match(route, /extractPdfImages/, 'route OCRs scanned PDF page images');
+  assert.doesNotMatch(route, /Scanned PDF not supported yet/);
+  assert.doesNotMatch(route, /detMax: 1600[\s\S]*detMax: 2048/,
+    'route no longer double-OCRs Premier pages');
+});
+
+// ---- Phase 3: templates, correction learning, match index speed ----
+const { buildProductIndex } = require('../src/services/purchaseOcr/productMatch');
+const learning = require('../src/services/purchaseOcr/learning');
+
+test('match index: same decisions as full scan, fuzzy misread included', () => {
+  const words = ['PANADOL', 'BRUFEN', 'MUCAINE', 'NILSTAT', 'SKILAX', 'ZENITH',
+    'PROFLOX', 'LYSOVIT', 'ENSURE', 'FERFER', 'COLGATE', 'CREAM'];
+  const prods = Array.from({ length: 5000 }, (_, i) => ({
+    id: i + 1, name: `${words[i % words.length]} ${100 + (i % 900)}MG TABLET`,
+    brand: 'B' + (i % 50), pack_size: 10, pack_purchase_price: 100 + (i % 500),
+  }));
+  prods.push({ id: 99999, name: 'PANADOL 500MG TAB', brand: 'GSK', pack_size: 100, pack_purchase_price: 250 });
+  prods.push({ id: 99998, name: 'ZENITH TABLET 0.5MG', brand: 'FEROZSONS', pack_size: 30, pack_purchase_price: 178.5 });
+  const idx = buildProductIndex(prods);
+  for (const name of ['PANADOL REGULAR 500MG TABLET', 'ZENTH 0.50MG TABLETS 30S',
+    'MUCAINE SUSP 150ML', 'ZZQQ UNKNOWN 999MG']) {
+    const slow = matchLine({ name, rate: 250 }, prods, new Map(), 41);
+    const fast = matchLine({ name, rate: 250 }, idx, new Map(), 41);
+    assert.equal(fast.status, slow.status, name);
+    assert.equal(fast.product && fast.product.id, slow.product && slow.product.id, name);
+    if (slow.status !== 'none') {
+      assert.ok(Math.abs(fast.confidence - slow.confidence) < 0.001, name);
+    }
+  }
+  // Alias through the index still exact + supplier-isolated.
+  const aliases = new Map();
+  learnAlias(aliases, 41, 'PANADOL REGULAR 500MG TABLET', 99999);
+  assert.equal(matchLine({ name: 'PANADOL REGULAR 500MG TABLET' }, idx, aliases, 41).status, 'alias');
+  assert.notEqual(matchLine({ name: 'PANADOL REGULAR 500MG TABLET' }, idx, aliases, 7).status, 'alias');
+});
+
+test('learning: template profile from confirmed Premier-style review', () => {
+  const rows = [
+    { invoice_name: 'A', mrp: 100, tp: 90, qty: 1, bonus: 0, batch: 'B1', expiry: '1-28', amount: 90, gst: 10, add_gst: 0, adv: 0.5, net: 100 },
+    { invoice_name: 'B', mrp: 0, tp: 50, qty: 2, bonus: 1, batch: 'B2', expiry: '2-28', amount: 100, gst: 0, add_gst: 4, adv: 0.52, net: 104 },
+  ];
+  const p = learning.templateProfile({ format: 'premier', invoice: { advance_tax: 1.02 }, rows });
+  assert.equal(p.format, 'premier');
+  assert.equal(p.has_gst, true);
+  assert.equal(p.has_add_gst, true);
+  assert.equal(p.has_advance_tax, true);
+  assert.equal(p.advance_tax_rate, 0.005); // 1.02 / 204 net
+  assert.ok(p.columns.includes('batch') && p.columns.includes('adv'));
+  const ch = learning.templateProfile({
+    format: 'ch', invoice: {},
+    rows: [{ invoice_name: 'X', tp: 10, qty: 1, amount: 10, net: 10 }],
+  });
+  assert.equal(ch.has_advance_tax, false);
+  assert.equal(ch.advance_tax_rate, null);
+  assert.equal(learning.supplierNameKey('Premier Sales (Private) Limited'), 'PREMIER SALES');
+});
+
+test('learning: corrections diff, stable name applies, money only hints', () => {
+  const diffs = learning.diffCorrections(
+    { invoice_name: 'ZENTH 0.50MG TABLETS 30S', qty: 1, tp: 178.5, product_id: 5 },
+    { invoice_name: 'ZENITH 0.50MG TABLETS 30S', qty: 4, tp: 178.5, product_id: 5 });
+  assert.deepEqual(diffs.map((d) => d.field).sort(), ['invoice_name', 'qty']);
+  const corrections = [
+    { normalized: normalizeName('ZENTH 0.50MG TABLETS 30S').raw, field: 'invoice_name',
+      scanned_value: 'ZENTH 0.50MG TABLETS 30S', corrected_value: 'ZENITH 0.50MG TABLETS 30S', times_seen: 2 },
+    { normalized: normalizeName('ZENTH 0.50MG TABLETS 30S').raw, field: 'qty',
+      scanned_value: '1', corrected_value: '4', times_seen: 1 },
+  ];
+  const out = learning.applyCorrections(
+    [{ invoice_name: 'ZENTH 0.50MG TABLETS 30S', qty: 1, flags: [] }], corrections);
+  assert.equal(out.applied, 1);
+  assert.equal(out.hints, 1);
+  assert.equal(out.rows[0].invoice_name, 'ZENITH 0.50MG TABLETS 30S');
+  assert.equal(out.rows[0].qty, 1, 'money/qty correction NEVER auto-applied');
+  assert.ok(out.rows[0].flags.some((f) => /learned correction/.test(f)));
+  assert.ok(out.rows[0].flags.some((f) => /corrected qty .* before/.test(f)));
+});
+
+test('phase3 wiring: learn/warmup routes, duplicate exists+severity, schema', () => {
+  const route = fs.readFileSync(path.join(REPO, 'server/src/routes/purchaseOcr.js'), 'utf8');
+  assert.match(route, /router\.post\('\/learn'/);
+  assert.match(route, /router\.post\('\/warmup'/);
+  assert.match(route, /Promise\.all\(\s*imageBuffers\.map/, 'pages OCR in parallel');
+  const review = fs.readFileSync(path.join(REPO, 'server/src/services/purchaseOcr/review.js'), 'utf8');
+  assert.match(review, /exists: true/);
+  assert.match(review, /severity/);
+  assert.match(review, /preselected/);
+  assert.match(review, /buildProductIndex\(products\)/);
+  assert.match(review, /learnFromReview/);
+  for (const f of ['server/schema.sql', 'server/schema.sqlite.sql',
+    'server/migrations/2026-12-23-purchase-ocr-learning.sql',
+    'server/migrations-sqlite/2026-12-23-purchase-ocr-learning.sql']) {
+    const sql = fs.readFileSync(path.join(REPO, f), 'utf8');
+    assert.match(sql, /CREATE TABLE IF NOT EXISTS ocr_supplier_templates/, f);
+    assert.match(sql, /CREATE TABLE IF NOT EXISTS ocr_corrections/, f);
+  }
+});
+
+const capture = require('../src/services/purchaseOcr/captureSessions');
+const { capturePageHtml } = require('../src/services/purchaseOcr/capturePage');
+const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+
+test('capture: LAN IP picks private 192.168 first, never public', () => {
+  const ifaces = {
+    eth0: [{ family: 'IPv4', internal: false, address: '203.0.113.9' }],
+    wlan0: [{ family: 'IPv4', internal: false, address: '192.168.1.20' }],
+    lo: [{ family: 'IPv4', internal: true, address: '127.0.0.1' }],
+  };
+  assert.equal(capture.pickLanIp(ifaces), '192.168.1.20');
+  assert.deepEqual(capture.lanAddresses(ifaces).map((a) => a.ip), ['192.168.1.20']);
+});
+
+test('capture: token+code, approval gate, multi-page, one phone', () => {
+  const { session, token, url } = capture.createSession({ userId: 1, port: 3001 });
+  assert.match(token, /^[a-f0-9]{32}$/);
+  assert.match(session.code, /^\d{6}$/);
+  if (url) assert.match(url, /\/api\/purchase-ocr\/capture\/[a-f0-9]{32}$/);
+  assert.equal(capture.getByToken(token).id, session.id);
+  assert.equal(capture.getByToken('deadbeef'.repeat(4)), null);
+  // Upload before connect/approve is refused.
+  assert.equal(capture.addPage(session, 'phone1', { buffer: JPEG }).ok, false);
+  assert.equal(capture.phoneConnect(session, 'phone1').ok, true);
+  assert.equal(session.status, 'phone_connected');
+  assert.equal(capture.phoneConnect(session, 'phone2').ok, false, 'second phone refused');
+  assert.equal(capture.addPage(session, 'phone1', { buffer: JPEG }).ok, false, 'not approved yet');
+  assert.equal(capture.approve(session).ok, true);
+  assert.equal(capture.addPage(session, 'phone2', { buffer: JPEG }).ok, false, 'wrong phone');
+  assert.equal(capture.addPage(session, 'phone1', { name: 'p1.jpg', buffer: JPEG }).pages_received, 1);
+  assert.equal(capture.addPage(session, 'phone1', { name: 'p2.jpg', buffer: JPEG }).pages_received, 2);
+  assert.equal(capture.addPage(session, 'phone1', { buffer: Buffer.from('not an image') }).ok, false);
+  capture.cancel(session);
+  assert.equal(capture.getByToken(token), null, 'cancel kills token');
+});
+
+test('capture: expiry kills token and pages', () => {
+  const t0 = Date.now();
+  const { session, token } = capture.createSession({ now: t0 });
+  capture.phoneConnect(session, 'p');
+  capture.approve(session);
+  capture.addPage(session, 'p', { buffer: JPEG });
+  assert.equal(capture.getByToken(token, t0 + capture.SESSION_TTL_MS + 1000), null);
+  assert.equal(session.status, 'expired');
+  assert.equal(session.pages.length, 0);
+});
+
+test('capture: phone page uses native camera input, shows code', () => {
+  const html = capturePageHtml({ code: '123456' });
+  assert.match(html, /capture="environment"/);
+  assert.match(html, /accept="image\/\*"/);
+  assert.match(html, /123456/);
+  assert.doesNotMatch(html, /https?:\/\//, 'no external assets');
+  assert.match(html, /Send Invoice Photo/);
+  assert.doesNotMatch(html, /bhejein|chunein|karein|ho gaya|mil gaya|intezar|dabayein|Photo lein|Bhej dein/);
+});
+
+test('capture wiring: public token routes before auth, desktop session routes', () => {
+  const route = fs.readFileSync(path.join(REPO, 'server/src/routes/purchaseOcr.js'), 'utf8');
+  const pub = route.indexOf("router.get('/capture/:token'");
+  const auth = route.indexOf('router.use(authMiddleware)');
+  assert.ok(pub > 0 && auth > pub, 'phone routes token-gated before login auth');
+  assert.match(route, /router\.post\('\/capture-session'/);
+  assert.match(route, /capture-session\/:id\/approve/);
+  assert.match(route, /scanFiles\(session\.pages/, 'phone pages reuse scan core');
+  const panel = fs.readFileSync(path.join(REPO, 'resources/js/components/PurchaseOcrPanel.jsx'), 'utf8');
+  assert.match(panel, /Scan with Phone/);
+  assert.match(panel, /qr_data_url/);
+  assert.match(panel, /Codes Match — Approve/);
+});

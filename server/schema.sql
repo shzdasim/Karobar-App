@@ -416,6 +416,7 @@ CREATE TABLE IF NOT EXISTS settings (
   purchase_tax_adv_default TINYINT(1) NOT NULL DEFAULT 1,
   purchase_tax_fed_default TINYINT(1) NOT NULL DEFAULT 1,
   purchase_tax_wht_default TINYINT(1) NOT NULL DEFAULT 1,
+  purchase_ocr_enabled TINYINT(1) NOT NULL DEFAULT 0,
   advance_tax_enabled TINYINT(1) NOT NULL DEFAULT 0,
   advance_tax_shop_atl TINYINT(1) NOT NULL DEFAULT 0,
   advance_tax_atl_rate DECIMAL(5,2) NOT NULL DEFAULT 0.5,
@@ -2985,4 +2986,44 @@ CREATE TABLE IF NOT EXISTS customer_app_feedback (
   updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY customer_app_feedback_relay_unique (relay_doc_id),
   KEY customer_app_feedback_status_idx (status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS ocr_product_aliases (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  supplier_id BIGINT UNSIGNED NOT NULL,
+  invoice_name_raw VARCHAR(255) NOT NULL,
+  normalized VARCHAR(255) NOT NULL,
+  product_id BIGINT UNSIGNED NOT NULL,
+  times_used INT NOT NULL DEFAULT 0,
+  last_used_at DATETIME NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY ocr_product_aliases_supplier_normalized_unique (supplier_id, normalized),
+  KEY ocr_product_aliases_product_id_index (product_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+-- ---------- ocr_supplier_templates + ocr_corrections (OCR Phase 3, 2026-12-23) ----------
+CREATE TABLE IF NOT EXISTS ocr_supplier_templates (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  supplier_id BIGINT UNSIGNED NOT NULL,
+  format VARCHAR(32) NOT NULL,
+  supplier_name_key VARCHAR(255) NULL,
+  profile_json TEXT NULL,
+  times_confirmed INT NOT NULL DEFAULT 0,
+  last_invoice_number VARCHAR(64) NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY ocr_supplier_templates_supplier_format_unique (supplier_id, format),
+  KEY ocr_supplier_templates_name_key_index (supplier_name_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS ocr_corrections (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  supplier_id BIGINT UNSIGNED NOT NULL,
+  normalized VARCHAR(255) NOT NULL,
+  field VARCHAR(32) NOT NULL,
+  scanned_value VARCHAR(255) NULL,
+  corrected_value VARCHAR(255) NULL,
+  times_seen INT NOT NULL DEFAULT 1,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY ocr_corrections_unique (supplier_id, normalized, field, scanned_value)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
