@@ -14,6 +14,7 @@
     "dev": "vite",
     "whatsapp:agent": "node scripts/whatsapp-agent.mjs",
     "electron:dev": "electron .",
+    "ocr:models": "node scripts/fetch-ocr-models.mjs",
     "electron:build": "npm run build && electron-builder",
     "test": "node --test \"tests/Frontend/*.test.mjs\" \"server/tests/*.test.mjs\"",
     "test:whatsapp": "node --test server/tests/whatsapp-agent-lib.test.mjs server/tests/whatsapp-phase1.test.mjs"

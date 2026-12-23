@@ -171,6 +171,24 @@ test('chooseDetMax: page-like dense table 2048, tall strip 1600', () => {
   assert.equal(ocrEngine.chooseDetMax(0, 0), 1600);
 });
 
+test('modelsSource: dev checkout vs installed shell vs packaged (Mac pull guidance)', () => {
+  // Fresh git pull, plain node server: models gitignored, guidance
+  // must be `npm run ocr:models`, never "install the full update".
+  assert.equal(ocrEngine.modelsSource({}), 'dev');
+  // electron:dev on a pulled repo (main.cjs sets KAROBAR_DEV=1).
+  assert.equal(ocrEngine.modelsSource({ KAROBAR_DEV: '1', KAROBAR_STORAGE_DIR: '/tmp/x' }), 'dev');
+  // Packaged app, pre-OCR shell patch-updated: full update is right.
+  assert.equal(ocrEngine.modelsSource({ KAROBAR_STORAGE_DIR: '/tmp/x' }), 'installed');
+  // Full installer: main.cjs passes the bundled models dir.
+  assert.equal(ocrEngine.modelsSource({ KAROBAR_OCR_MODELS_DIR: '/res/ocr-models', KAROBAR_STORAGE_DIR: '/tmp/x' }), 'packaged');
+  // Panel + package script carry the dev command.
+  const panel = fs.readFileSync(path.join(REPO, 'resources/js/components/PurchaseOcrPanel.jsx'), 'utf8');
+  assert.match(panel, /models_source === "dev"/);
+  assert.match(panel, /npm run ocr:models/);
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8'));
+  assert.equal(pkg.scripts['ocr:models'], 'node scripts/fetch-ocr-models.mjs');
+});
+
 test('arabic dual-read skips numeric/short/high-conf lines', () => {
   assert.equal(ocrEngine.isArabicCandidate('209.12', 0.5), false);
   assert.equal(ocrEngine.isArabicCandidate('0', 0.5), false);

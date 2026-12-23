@@ -302,6 +302,10 @@ async function startBackend(config) {
     KAROBAR_UPLOAD_DIR: path.join(config.storageDir, 'uploads'),
     KAROBAR_STAGING_DIR: path.join(config.storageDir, 'imports', 'sqlite'),
     KAROBAR_MACHINE_ID: getMachineId(),
+    // Dev checkout (electron:dev / pulled repo): OCR panel must say
+    // "npm run ocr:models", not "install the full update" — the
+    // .onnx models are gitignored and never arrive with a pull.
+    ...(app.isPackaged ? {} : { KAROBAR_DEV: '1' }),
     ...(fs.existsSync(unpackedSidecar)
       ? { WHATSAPP_AGENT_SCRIPT: unpackedSidecar }
       : {}),

@@ -52,6 +52,24 @@ function modelsPresent() {
   });
 }
 
+// Where would the models come from on this machine? Drives the panel
+// guidance when they are missing (2026-12-23: a fresh git pull on a
+// dev Mac showed "install the full update", which is wrong there —
+// the .onnx files are gitignored, so a checkout never has them until
+// `npm run ocr:models` downloads them).
+//   'packaged' — full installer: main.cjs found resources/ocr-models
+//                and passed KAROBAR_OCR_MODELS_DIR.
+//   'dev'      — git checkout: Electron unpackaged (KAROBAR_DEV=1
+//                from main.cjs) or plain `node server/...` (the
+//                packaged app always sets KAROBAR_STORAGE_DIR).
+//   'installed'— packaged app whose shell predates OCR (patch update
+//                cannot carry models): full update is the fix.
+function modelsSource(env = process.env) {
+  if (env.KAROBAR_OCR_MODELS_DIR) return 'packaged';
+  if (env.KAROBAR_DEV === '1' || !env.KAROBAR_STORAGE_DIR) return 'dev';
+  return 'installed';
+}
+
 function loadDict(ymlPath) {
   const chars = [];
   let inDict = false;
@@ -763,7 +781,7 @@ async function extractPdfImages(buffer, { maxImages = 6 } = {}) {
 }
 
 module.exports = {
-  MODELS_DIR, MODEL_FILES, modelsPresent, engineReady, loadSessions, warmup,
+  MODELS_DIR, MODEL_FILES, modelsPresent, modelsSource, engineReady, loadSessions, warmup,
   ocrImage, extractPdfText, extractPdfImages, detBoxes,
   chooseDetMax, isArabicCandidate,
   _internals: { bilinearCropToTensor, ctcDecode, recWidth, undoPredictor, recognizeBatch, secondReads, scanPdfStreams, REC_H },

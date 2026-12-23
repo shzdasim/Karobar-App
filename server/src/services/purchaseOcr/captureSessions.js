@@ -183,6 +183,11 @@ function addPage(session, phoneKey, { name = 'invoice-photo.jpg', buffer } = {})
   }
   const mime = sniffType(buffer);
   if (!mime) {
+    const brand = buffer.length >= 12 ? buffer.subarray(8, 12).toString('latin1') : '';
+    if (buffer.subarray(4, 8).toString('latin1') === 'ftyp' &&
+        /^(heic|heix|hevc|mif1|mif2|msf1|heim|heis|hevm|hevs)$/.test(brand)) {
+      return { ok: false, status: 422, message: 'This is an iPhone HEIC photo and could not be converted. Please choose the photo again, or set iPhone Camera format to Most Compatible.' };
+    }
     return { ok: false, status: 422, message: 'Only JPG/PNG photos or PDF are accepted.' };
   }
   const safeName = String(name).replace(/[^\w.\- ]+/g, '_').slice(0, 80) || 'invoice-photo.jpg';
