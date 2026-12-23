@@ -335,3 +335,5 @@ router.post('/:id/convert-home-use', authMiddleware, requirePerm(...CREATE),
   });
 
 module.exports = router;
+
+// Retrigger release build (macOS runner cancelled - infra, 2026-12-23)
