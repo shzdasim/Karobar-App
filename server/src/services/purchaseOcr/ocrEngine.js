@@ -796,9 +796,32 @@ async function rotateImage(buffer, degrees) {
     .jpeg({ quality: 92 }).toBuffer();
 }
 
+// Enlarged table-region crop for the rigorous second pass: when the
+// first parse flags missing batch/expiry or qty repairs, re-OCR just
+// the table at 2x with sharpening — small batch/expiry/qty glyphs
+// read cleaner enlarged (Al Aziz 0631312 expiries 202E -> 2028).
+async function cropTableRegion(buffer, lines) {
+  let sharp;
+  try { sharp = require('sharp'); } catch (_) {
+    throw new Error('sharp is not installed in this build (purchase OCR unavailable).');
+  }
+  const meta = await sharp(buffer).rotate().metadata();
+  const header = lines.find((l) => /item name|description/i.test(l.text));
+  const footer = lines.find((l) => /total items|total for|grand total/i.test(l.text));
+  const top = Math.max(0, Math.floor((header ? header.y : 0) - 30));
+  const bottom = Math.min(meta.height, Math.ceil((footer ? footer.y : meta.height) + 90));
+  const left = Math.max(0, Math.floor(Math.min(...lines.map((l) => l.x)) - 20));
+  const right = Math.min(meta.width, Math.ceil(Math.max(...lines.map((l) => l.x1 || l.x)) + 20));
+  if (bottom - top < 80 || right - left < 200) return null;
+  return sharp(buffer).rotate()
+    .extract({ left, top, width: right - left, height: bottom - top })
+    .resize((right - left) * 2, (bottom - top) * 2)
+    .sharpen().jpeg({ quality: 94 }).toBuffer();
+}
+
 module.exports = {
   MODELS_DIR, MODEL_FILES, modelsPresent, modelsSource, engineReady, loadSessions, warmup,
-  ocrImage, rotateImage, extractPdfText, extractPdfImages, detBoxes,
+  ocrImage, rotateImage, cropTableRegion, extractPdfText, extractPdfImages, detBoxes,
   chooseDetMax, isArabicCandidate,
   _internals: { bilinearCropToTensor, ctcDecode, recWidth, undoPredictor, recognizeBatch, secondReads, scanPdfStreams, REC_H },
 };

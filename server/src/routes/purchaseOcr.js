@@ -467,6 +467,49 @@ async function scanFiles(files, supplierId) {
     const parsed = pdfParsed && !pages.length
       ? pdfParsed
       : parseInvoicePages(pages);
+    // Rigorous second pass (single photo): flagged batch/expiry/qty
+    // rows get an enlarged table-crop re-read; only those fields
+    // merge, matched by batch or row order, and every merge is
+    // flagged. Money fields never change from the crop read.
+    if (!pdfParsed && imageBuffers.length === 1 && parsed.rows.length &&
+        parsed.rows.some((r) => (r.flags || []).some((f) =>
+          /batch missing|expiry missing|expiry year repaired|qty repaired|qty derived|amount mismatch/.test(f)))) {
+      try {
+        const crop = await ocrEngine.cropTableRegion(imageBuffers[0], pages[0]);
+        if (crop) {
+          const second = parseInvoicePages([(await ocrEngine.ocrImage(crop)).lines]);
+          let merged = 0;
+          parsed.rows.forEach((row, i) => {
+            const cand = second.rows.find((r) => row.batch && r.batch === row.batch) ||
+              (second.rows.length === parsed.rows.length ? second.rows[i] : null);
+            if (!cand) return;
+            const flagged = (re) => (row.flags || []).some((f) => re.test(f));
+            if (cand.batch && (!row.batch || flagged(/batch missing/))) {
+              if (row.batch !== cand.batch) { row.batch = cand.batch; merged++; }
+              row.flags = row.flags.filter((f) => !/batch missing/.test(f));
+            }
+            if (cand.expiry && (!row.expiry || flagged(/expiry missing|expiry year repaired/))) {
+              if (row.expiry !== cand.expiry) {
+                row.flags.push(`expiry confirmed by enlarged second read (${row.expiry || 'missing'} -> ${cand.expiry}) — check invoice`);
+                row.expiry = cand.expiry; merged++;
+              }
+              row.flags = row.flags.filter((f) => !/expiry missing|expiry year repaired/.test(f));
+            }
+            if (cand.qty != null && flagged(/qty repaired|qty derived/) &&
+                row.tp > 0 && row.amount != null &&
+                Math.abs(cand.qty * row.tp - row.amount) <= 1.5 &&
+                cand.qty !== row.qty) {
+              row.flags.push(`qty confirmed by enlarged second read (${row.qty} -> ${cand.qty}) — check invoice`);
+              row.qty = cand.qty; merged++;
+            }
+          });
+          if (merged) {
+            parsed.warnings.push(
+              'Enlarged second read checked batch/expiry/quantity — please check flagged rows.');
+          }
+        }
+      } catch (_) { /* second pass is best-effort; first parse stands */ }
+    }
     if (pdfParsed && pages.length) {
       parsed.warnings.push('PDF page(s) in the same scan were ignored — scan PDF and photos separately');
     }
