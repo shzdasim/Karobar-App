@@ -843,6 +843,10 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
 
       // Server-authoritative purchase totals (same calc as purchase invoices).
       const calc = await calculateAndValidatePurchase({
+        // Typed supplier Bill Amt rides through calc (never replaced
+        // by the PO/goods amount when it is greater).
+        invoice_amount: body.invoice_amount,
+        total_amount: body.total_amount,
         items: invoiceItems,
         discount_amount: body.discount_amount,
         discount_percentage: body.discount_percentage,

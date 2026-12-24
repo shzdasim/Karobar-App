@@ -46,7 +46,7 @@ export default function CreatePurchaseInvoice() {
     toast.success(
       data.purchase_order
         ? data.purchase_order.status === "partially_received"
-          ? `Purchase Invoice ${data.posted_number} created from Purchase Order ${data.purchase_order.number}. Undelivered items added to User Demands.`
+          ? `Purchase Invoice ${data.posted_number} created from Purchase Order ${data.purchase_order.number}. Undelivered items remain on the Purchase Order.`
           : `Purchase Invoice ${data.posted_number} created from Purchase Order ${data.purchase_order.number}.`
         : "Purchase invoice created"
     );
