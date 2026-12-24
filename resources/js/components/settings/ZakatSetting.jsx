@@ -6,7 +6,7 @@
 // with a label, and the snapshot freezes the choices used that year.
 import React from "react";
 import { Link } from "react-router-dom";
-import { ScaleIcon } from "@heroicons/react/24/solid";
+import { IconScale as ScaleIcon } from "@tabler/icons-react";
 import { ClinicalToggle } from "@/components/settings/PharmacyClinicalSetting.jsx";
 import {
   VALUATION_BASES, NISAB_BASES, LIABILITIES_MODES, ANNIVERSARY_TYPES,

@@ -1,17 +1,7 @@
 // resources/js/components/settings/SaleSystemSetting.jsx
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { GlassInput } from "@/components/Glass.jsx";
-import {
-  ShoppingCartIcon,
-  BanknotesIcon,
-  ScaleIcon,
-  CheckIcon,
-  CheckBadgeIcon,
-  ArrowTrendingUpIcon,
-  InformationCircleIcon,
-  BeakerIcon,
-  BuildingStorefrontIcon,
-} from "@heroicons/react/24/solid";
+import { IconShoppingCart as ShoppingCartIcon, IconCash as BanknotesIcon, IconScale as ScaleIcon, IconCheck as CheckIcon, IconRosetteDiscountCheck as CheckBadgeIcon, IconTrendingUp as ArrowTrendingUpIcon, IconInfoCircle as InformationCircleIcon, IconFlask as BeakerIcon, IconBuildingStore as BuildingStorefrontIcon } from "@tabler/icons-react";
 
 // Feature sets shown for each sale system mode
 const FEATURES = {

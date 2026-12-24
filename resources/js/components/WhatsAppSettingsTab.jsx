@@ -21,10 +21,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  ArrowDownOnSquareIcon,
-  Cog6ToothIcon,
-} from "@heroicons/react/24/outline";
+import { IconDownload as ArrowDownOnSquareIcon, IconSettings as Cog6ToothIcon } from "@tabler/icons-react";
 import { usePermissions } from "@/api/usePermissions";
 import WhatsAppSetting from "@/components/settings/WhatsAppSetting.jsx";
 import WhatsAppBusinessSettings from "./WhatsAppBusinessSettings.jsx";

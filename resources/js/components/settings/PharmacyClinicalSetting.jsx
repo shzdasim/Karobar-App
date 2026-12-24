@@ -16,7 +16,7 @@
 import { useMemo } from "react";
 import Select from "react-select";
 import { GlassInput } from "@/components/Glass.jsx";
-import { BeakerIcon, TagIcon, PrinterIcon } from "@heroicons/react/24/solid";
+import { IconFlask as BeakerIcon, IconTag as TagIcon, IconPrinter as PrinterIcon } from "@tabler/icons-react";
 import { printHtmlViaIframe } from "@/utils/printHelper.js";
 import { resolvePrintGeometry, printMetaTag } from "@/utils/printGeometry.js";
 import ClinicalInteractionRules from "./ClinicalInteractionRules.jsx";

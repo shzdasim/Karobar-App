@@ -6,11 +6,7 @@
 // the send is blocked with the reason and a Retry, never sent blind.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
-import {
-  ExclamationTriangleIcon,
-  PaperAirplaneIcon,
-  XMarkIcon,
-} from "@heroicons/react/24/solid";
+import { IconAlertTriangle as ExclamationTriangleIcon, IconSend as PaperAirplaneIcon, IconX as XMarkIcon } from "@tabler/icons-react";
 import { interpretAgentStatus } from "@/utils/whatsappDocumentSend.js";
 import {
   canConfirmSend,

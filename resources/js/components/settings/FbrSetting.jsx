@@ -23,16 +23,7 @@ import React, { useState, useEffect, useCallback, useMemo } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
-import {
-  ShieldCheckIcon,
-  KeyIcon,
-  CheckCircleIcon,
-  ExclamationTriangleIcon,
-  ArrowPathIcon,
-  EyeIcon,
-  EyeSlashIcon,
-  ArrowTopRightOnSquareIcon,
-} from "@heroicons/react/24/outline";
+import { IconShieldCheck as ShieldCheckIcon, IconKey as KeyIcon, IconCircleCheck as CheckCircleIcon, IconAlertTriangle as ExclamationTriangleIcon, IconRefresh as ArrowPathIcon, IconEye as EyeIcon, IconEyeOff as EyeSlashIcon, IconExternalLink as ArrowTopRightOnSquareIcon } from "@tabler/icons-react";
 import { GlassInput } from "@/components/Glass.jsx";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import { ClinicalToggle } from "@/components/settings/PharmacyClinicalSetting.jsx";

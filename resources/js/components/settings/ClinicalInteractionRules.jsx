@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import { PlusIcon, PencilSquareIcon, TrashIcon } from "@heroicons/react/24/solid";
+import { IconPlus as PlusIcon, IconPencil as PencilSquareIcon, IconTrash as TrashIcon } from "@tabler/icons-react";
 import { ClinicalToggle } from "./PharmacyClinicalSetting.jsx";
 import {
   INTERACTION_SEVERITIES,

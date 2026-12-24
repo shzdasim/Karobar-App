@@ -16,7 +16,7 @@ import { printUrlViaIframe } from "@/utils/printHelper.js";
 import PrintTemplateGallery from "@/components/settings/PrintTemplateGallery.jsx";
 import { BUSINESS_PRINT_FIELDS, getAutoOpenPrintPopup, setAutoOpenPrintPopup } from "@/utils/printTemplates.js";
 import { ScaledPagePreviewFrame, SignedPrintPreviewFrame, fetchSignedPrintUrl } from "@/components/SignedPrintPreview.jsx";
-import { PrinterIcon, DocumentTextIcon, EyeIcon, ScaleIcon, IdentificationIcon } from "@heroicons/react/24/solid";
+import { IconPrinter as PrinterIcon, IconFileText as DocumentTextIcon, IconEye as EyeIcon, IconScale as ScaleIcon, IconId as IdentificationIcon } from "@tabler/icons-react";
 
 // Every common thermal roll + Auto; any other width can be typed.
 const PAPER_SIZE_PILLS = [

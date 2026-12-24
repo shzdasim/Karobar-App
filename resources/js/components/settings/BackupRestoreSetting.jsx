@@ -7,18 +7,7 @@ import FilePondPluginImagePreview from "filepond-plugin-image-preview";
 import "filepond/dist/filepond.min.css";
 import { usePermissions, Guard } from "@/api/usePermissions";
 import { DeleteIcon, ReceiptsIcon } from "@/components/ActionIcons.jsx";
-import {
-  CloudArrowDownIcon,
-  CloudArrowUpIcon,
-  ArrowPathIcon,
-  ServerIcon,
-  FolderIcon,
-  CogIcon,
-  CheckCircleIcon,
-  XCircleIcon,
-  DocumentIcon,
-  ExclamationTriangleIcon,
-} from "@heroicons/react/24/solid";
+import { IconCloudDownload as CloudArrowDownIcon, IconCloudUpload as CloudArrowUpIcon, IconRefresh as ArrowPathIcon, IconServer as ServerIcon, IconFolder as FolderIcon, IconSettings as CogIcon, IconCircleCheck as CheckCircleIcon, IconCircleX as XCircleIcon, IconFile as DocumentIcon, IconAlertTriangle as ExclamationTriangleIcon } from "@tabler/icons-react";
 
 registerPlugin(FilePondPluginImagePreview);
 

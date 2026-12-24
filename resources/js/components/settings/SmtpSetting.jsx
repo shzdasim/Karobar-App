@@ -4,15 +4,7 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
 import { GlassInput } from "@/components/Glass.jsx";
-import {
-  EnvelopeIcon,
-  PaperAirplaneIcon,
-  EyeIcon,
-  EyeSlashIcon,
-  CheckCircleIcon,
-  ShieldCheckIcon,
-  ServerStackIcon,
-} from "@heroicons/react/24/solid";
+import { IconMail as EnvelopeIcon, IconSend as PaperAirplaneIcon, IconEye as EyeIcon, IconEyeOff as EyeSlashIcon, IconCircleCheck as CheckCircleIcon, IconShieldCheck as ShieldCheckIcon, IconServer2 as ServerStackIcon } from "@tabler/icons-react";
 import { useTheme } from "@/context/ThemeContext";
 
 const SMTP_PRESETS = [

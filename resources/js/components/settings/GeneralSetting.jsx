@@ -8,7 +8,7 @@ import FilePondPluginFileValidateType from "filepond-plugin-file-validate-type";
 import "filepond/dist/filepond.min.css";
 import "filepond-plugin-image-preview/dist/filepond-plugin-image-preview.css";
 import { GlassInput } from "@/components/Glass.jsx";
-import { BuildingStorefrontIcon, BanknotesIcon, SparklesIcon } from "@heroicons/react/24/solid";
+import { IconBuildingStore as BuildingStorefrontIcon, IconCash as BanknotesIcon, IconSparkles as SparklesIcon } from "@tabler/icons-react";
 import { useTheme } from "@/context/ThemeContext";
 import {
   GuideBotAvatar,

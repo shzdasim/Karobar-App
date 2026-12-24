@@ -6,13 +6,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  LockClosedIcon,
-  LockOpenIcon,
-  ShieldCheckIcon,
-  ExclamationTriangleIcon,
-  KeyIcon,
-} from "@heroicons/react/24/solid";
+import { IconLock as LockClosedIcon, IconLockOpen as LockOpenIcon, IconShieldCheck as ShieldCheckIcon, IconAlertTriangle as ExclamationTriangleIcon, IconKey as KeyIcon } from "@tabler/icons-react";
 
 const inputCls =
   "w-full text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500";
