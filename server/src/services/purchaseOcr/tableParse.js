@@ -1063,6 +1063,23 @@ function parseGenericPage(lines, state) {
 
 // ---- Entry ---------------------------------------------------------------
 function parseInvoicePages(pages) {
+  // Separate invoices uploaded together (Health Linkers A88253 +
+  // A71053, 2026-12-24): pages carrying different printed invoice
+  // numbers are different invoices — never merge their rows/totals.
+  // Show the first, warn plainly, scan the other separately.
+  if (pages.length > 1) {
+    const numbers = pages.map((lines) => extractHeader(lines).number);
+    const distinct = [...new Set(numbers.filter(Boolean))];
+    if (distinct.length > 1) {
+      const firstIdx = numbers.findIndex((n) => n === distinct[0]);
+      const first = parseInvoicePages([pages[firstIdx]]);
+      first.separate_invoices = distinct;
+      first.warnings.unshift(
+        `These photos are ${distinct.length} separate invoices (${distinct.join(' and ')}) — ` +
+        `only invoice ${distinct[0]} is shown below. Scan invoice ${distinct.slice(1).join(', ')} separately.`);
+      return first;
+    }
+  }
   const all = pages.flat();
   const header = extractHeader(all);
   const state = { rows: [], warnings: [], brand: null, printed: {}, invoiceDate: header.date };

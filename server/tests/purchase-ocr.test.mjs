@@ -388,7 +388,7 @@ test('phase3 wiring: learn/warmup routes, duplicate exists+severity, schema', ()
   const route = fs.readFileSync(path.join(REPO, 'server/src/routes/purchaseOcr.js'), 'utf8');
   assert.match(route, /router\.post\('\/learn'/);
   assert.match(route, /router\.post\('\/warmup'/);
-  assert.match(route, /Promise\.all\(\s*imageBuffers\.map/, 'pages OCR in parallel');
+  assert.match(route, /Sequential pages/, 'pages OCR sequentially, no thread thrash');
   const review = fs.readFileSync(path.join(REPO, 'server/src/services/purchaseOcr/review.js'), 'utf8');
   assert.match(review, /exists: true/);
   assert.match(review, /severity/);
@@ -468,7 +468,7 @@ test('capture wiring: public token routes before auth, desktop session routes', 
   assert.ok(pub > 0 && auth > pub, 'phone routes token-gated before login auth');
   assert.match(route, /router\.post\('\/capture-session'/);
   assert.match(route, /capture-session\/:id\/approve/);
-  assert.match(route, /scanFiles\(session\.pages/, 'phone pages reuse scan core');
+  assert.match(route, /scanFiles\(pages/, 'phone pages reuse scan core');
   const panel = fs.readFileSync(path.join(REPO, 'resources/js/components/PurchaseOcrPanel.jsx'), 'utf8');
   assert.match(panel, /Scan with Phone/);
   assert.match(panel, /qr_data_url/);
@@ -667,4 +667,47 @@ test('parser: Sameel 0118866 batch/expiry never shift rows', () => {
     assert.match(parsed.rows[0].invoice_name, /Gaviscon/);
     assert.match(parsed.rows[4].invoice_name, /2Sum/);
   }
+});
+
+// 2026-12-24: 2 phone photos, OCR took ~5 min, desktop said
+// "Phone capture ended" while phone said Done. Session must never
+// expire once Send is pressed; result kept for poll; activity
+// extends the join/upload window.
+test('capture: OCR session never expires mid-read, result retained', () => {
+  const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0]);
+  const t0 = Date.now();
+  const { session, token } = capture.createSession({ userId: 1, port: 3444, now: t0 });
+  capture.phoneConnect(session, 'phone1');
+  capture.approve(session);
+  capture.addPage(session, 'phone1', { name: 'p1.jpg', buffer: JPEG });
+  capture.addPage(session, 'phone1', { name: 'p2.jpg', buffer: JPEG });
+  capture.beginOcr(session, t0 + 4 * 60 * 1000);
+  // 20 minutes later (well past 5-min TTL) still reading, not expired:
+  const later = t0 + 20 * 60 * 1000;
+  assert.equal(capture.getById(session.id, later).status, 'ocr');
+  assert.equal(capture.getByToken(token, later).id, session.id);
+  assert.equal(capture.publicStatus(session).pages_total, 2);
+  capture.finishOcr(session, { result: { rows: [] } }, later);
+  assert.equal(capture.getById(session.id, later + 10 * 60 * 1000).status, 'done');
+  assert.equal(capture.getById(session.id, later + 31 * 60 * 1000), null);
+});
+
+// Two separate Health Linkers invoices uploaded together must not
+// merge: A88253 total 2206 (6 items) + A71053 total 1482 (3 items).
+test('parser: separate invoices together are split with warning, never merged', () => {
+  const page = (num, total, names) => [
+    { x: 10, y: 10, x1: 300, y1: 30, text: 'HEALTH LINKERS', conf: 1 },
+    { x: 10, y: 40, x1: 300, y1: 60, text: `Invoice No: ${num}`, conf: 1 },
+    ...names.map((n, i) => ({ x: 10, y: 100 + i * 30, x1: 600, y1: 120 + i * 30,
+      text: `${i + 1} ${n} B${i} 01/01/2028 1 100 100`, conf: 1 })),
+    { x: 10, y: 500, x1: 300, y1: 520, text: `Net Payable ${total}`, conf: 1 },
+  ];
+  const a = page('A88253', 2206, ['PANADOL TAB', 'BRUFEN TAB', 'FLAGYL TAB', 'AUGMENTIN TAB', 'CALPOL SYP', 'ARINAC TAB']);
+  const b = page('A71053', 1482, ['DISPRIN TAB', 'GAVISCON SYP', 'COLOFAC TAB']);
+  const parsed = parseInvoicePages([a, b]);
+  assert.deepEqual(parsed.separate_invoices, ['A88253', 'A71053']);
+  assert.match(parsed.warnings[0], /separate invoices.*A88253.*A71053.*only invoice A88253/);
+  assert.equal(parsed.invoice.number, 'A88253');
+  assert.ok(!parsed.rows.some((r) => /DISPRIN|GAVISCON|COLOFAC/.test(r.invoice_name)),
+    'second invoice rows must not merge into first');
 });

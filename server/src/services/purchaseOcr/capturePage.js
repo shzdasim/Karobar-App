@@ -130,12 +130,26 @@ function onPick(input){
 }
 document.getElementById('camera').onchange = function(){ onPick(this); };
 document.getElementById('gallery').onchange = function(){ onPick(this); };
+function pollResult(){
+  fetch('/api/purchase-ocr/capture/' + token + '/status', {credentials:'same-origin'})
+    .then(readJson)
+    .then(function(d){
+      if (d.status === 'done') { setStatus('Done. Please check the invoice on the computer.'); return; }
+      if (d.status === 'error') { setStatus(d.error || 'The invoice could not be read. Please show a new QR code and try again.'); return; }
+      var p = d.progress;
+      setStatus(p && p.pages > 1
+        ? p.stage + ' — page ' + p.page + ' of ' + p.pages + '. Please wait…'
+        : 'The computer is reading the invoice. Please wait…');
+      setTimeout(pollResult, 2000);
+    })
+    .catch(function(){ setTimeout(pollResult, 3000); });
+}
 document.getElementById('sendBtn').onclick = function(){
   this.disabled = true;
   setStatus('The computer is reading the invoice…');
   fetch('/api/purchase-ocr/capture/' + token + '/finish', {method:'POST', credentials:'same-origin'})
     .then(function(r){ return r.json().then(function(d){ if(!r.ok) throw new Error(d.message || 'Failed'); return d; }); })
-    .then(function(){ setStatus('Done. Please check the invoice on the computer.'); })
+    .then(function(){ pollResult(); })
     .catch(function(e){ setStatus(e.message); document.getElementById('sendBtn').disabled = false; });
 };
 </script></body></html>`;

@@ -154,7 +154,9 @@ router.get('/capture/:token/status', (req, res) => {
   const key = phoneKey(req, res);
   const joined = capture.phoneConnect(session, key);
   if (!joined.ok) return res.status(joined.status).json({ message: joined.message });
-  return res.json({ approved: joined.approved, pages_received: session.pages.length, status: session.status });
+  return res.json({ approved: joined.approved, pages_received: session.pages.length,
+    pages_total: session.pagesTotal || session.pages.length, status: session.status,
+    progress: session.progress, error: session.error });
 });
 
 router.post('/capture/:token/upload',
@@ -198,14 +200,16 @@ router.post('/capture/:token/finish', async (req, res) => {
     return res.status(422).json({ message: 'Please take a photo first.' });
   }
   if (session.status === 'ocr' || session.status === 'done') return res.json({ ok: true });
-  session.status = 'ocr';
-  // OCR runs in background; desktop polls the session for the review.
-  scanFiles(session.pages, session.supplierId)
-    .then((out) => { session.result = out; session.status = 'done'; session.pages = []; })
-    .catch((e) => {
-      session.error = (e && e.message) || 'OCR failed. Please try a clearer photo.';
-      session.status = 'error'; session.pages = [];
-    });
+  // From here the session cannot expire: it stays until the review
+  // is ready or OCR fails, however long reading takes. Phone and
+  // desktop both poll progress; neither is told "Done" early.
+  capture.beginOcr(session);
+  const pages = session.pages;
+  scanFiles(pages, session.supplierId, (progress) => { session.progress = progress; })
+    .then((out) => capture.finishOcr(session, { result: out }))
+    .catch((e) => capture.finishOcr(session, {
+      error: (e && e.message) || 'OCR failed. Please try a clearer photo.',
+    }));
   return res.json({ ok: true });
 });
 
@@ -384,10 +388,11 @@ function pdfTextToParsed(text) {
 // 2026-12-24: upright 12 rows, rotated 0). Retries run only on a
 // 0-row page, sequentially, stopping at the first orientation that
 // yields rows, so normal scans pay nothing.
-async function ocrPageWithOrientation(buffer, scanWarnings) {
+async function ocrPageWithOrientation(buffer, scanWarnings, onRetry = null) {
   const first = await ocrEngine.ocrImage(buffer);
   if (parseInvoicePages([first.lines]).rows.length > 0) return first;
   for (const degrees of [90, -90, 180]) {
+    if (onRetry) onRetry();
     let rotated;
     try {
       rotated = await ocrEngine.rotateImage(buffer, degrees);
@@ -408,7 +413,8 @@ async function ocrPageWithOrientation(buffer, scanWarnings) {
 
 // Shared scan core: desktop drag-drop and QR phone capture both end
 // here. files: [{name, mime, buffer}]. Throws {status, message}.
-async function scanFiles(files, supplierId) {
+async function scanFiles(files, supplierId, onProgress = null) {
+    const progress = (stage, page = 0, pages = 0) => { try { if (onProgress) onProgress({ stage, page, pages }); } catch (_) {} };
     if (!files.length) {
       throw Object.assign(new Error('Send at least one invoice photo or PDF.'), { status: 422 });
     }
@@ -457,8 +463,15 @@ async function scanFiles(files, supplierId) {
       }
       imageBuffers.push(buffer);
     }
-    const ocrResults = await Promise.all(
-      imageBuffers.map((b) => ocrPageWithOrientation(b, scanWarnings)));
+    // Sequential pages: each OCR already uses every CPU thread, so
+    // parallel pages only thrash and slow each other down.
+    const ocrResults = [];
+    for (let i = 0; i < imageBuffers.length; i++) {
+      progress('Reading invoice', i + 1, imageBuffers.length);
+      ocrResults.push(await ocrPageWithOrientation(imageBuffers[i], scanWarnings,
+        () => progress('Photo looks sideways — trying another way', i + 1, imageBuffers.length)));
+    }
+    progress('Checking rows and matching products', imageBuffers.length, imageBuffers.length);
     const pages = ocrResults.map((r) => r.lines);
     const pageTimings = ocrResults.map((r) => ({
       seconds: r.seconds, detMax: r.detMax, timing: r.timing,
@@ -516,6 +529,7 @@ async function scanFiles(files, supplierId) {
     parsed.warnings.push(...scanWarnings);
     const out = await review.buildReview(parsed, { supplierId: supplierId || null });
     out.format = parsed.format;
+    if (parsed.separate_invoices) out.separate_invoices = parsed.separate_invoices;
     out.page_timings = pageTimings;
     out.seconds = Math.round((Date.now() - t0) / 10) / 100;
     return out;

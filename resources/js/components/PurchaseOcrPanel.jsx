@@ -191,7 +191,9 @@ export default function PurchaseOcrPanel({ onApply }) {
 
   // QR phone capture: desktop shows QR, phone (same Wi-Fi) scans it,
   // desktop approves the 6-digit code, photos upload, OCR review
-  // opens here automatically. Token expires in 5 minutes.
+  // opens here automatically. Join/upload window is 5 minutes
+  // (extended by activity); once Send is pressed the session stays
+  // until the review is ready or OCR fails — never expires mid-read.
   const stopCapturePoll = () => { clearTimeout(captureTimer.current); captureTimer.current = null; };
   const pollCapture = (id) => {
     stopCapturePoll();
@@ -558,7 +560,9 @@ export default function PurchaseOcrPanel({ onApply }) {
                   {capture.status === "phone_connected" && "Phone connected. Confirm the code matches, then approve."}
                   {capture.status === "approved" && "Approved. Take the invoice photo on the phone."}
                   {capture.status === "receiving" && `Photo received (${capture.pages_received || 0} page${capture.pages_received === 1 ? "" : "s"}). Press Send on the phone when all pages are added.`}
-                  {capture.status === "ocr" && "Reading invoice…"}
+                  {capture.status === "ocr" && (capture.progress?.pages > 1
+                    ? `${capture.progress.stage} — page ${capture.progress.page} of ${capture.progress.pages}. Please wait…`
+                    : "Reading invoice… please wait.")}
                 </p>
                 <div className="mt-2 flex gap-2">
                   {capture.status === "phone_connected" && (

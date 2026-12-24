@@ -14,7 +14,8 @@
 const crypto = require('crypto');
 const os = require('os');
 
-const SESSION_TTL_MS = 5 * 60 * 1000;
+const SESSION_TTL_MS = 5 * 60 * 1000; // join/upload window, extended by activity
+const RESULT_RETENTION_MS = 30 * 60 * 1000; // done/error kept for desktop+phone poll
 const MAX_PAGES = 6;
 const MAX_PAGE_BYTES = 15 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 40 * 1024 * 1024;
@@ -68,6 +69,10 @@ function createSession({
     phoneKey: null, // cookie value of the one approved/pending phone
     result: null,
     error: null,
+    progress: null, // {stage,page,pages} while OCR runs
+    ocrStartedAt: null,
+    finishedAt: null,
+    pagesTotal: 0,
     createdAt: now,
     expiresAt: now + SESSION_TTL_MS,
   };
@@ -80,18 +85,54 @@ function createSession({
 
 function sweep(now = Date.now()) {
   for (const s of sessions.values()) {
-    if (now > s.expiresAt && !['done', 'error', 'cancelled'].includes(s.status)) {
+    // Once the phone presses Send, OCR owns the session: it must
+    // NEVER expire mid-read (2026-12-24: 2 photos, ~5 min OCR,
+    // desktop said "Phone capture ended" while phone said Done).
+    // The 5-minute window only limits joining/uploading.
+    if (s.status === 'ocr') continue;
+    if (['done', 'error'].includes(s.status)) {
+      if (now > (s.finishedAt || s.expiresAt) + RESULT_RETENTION_MS) {
+        sessions.delete(s.id);
+        byTokenHash.delete(s.tokenHash);
+      }
+      continue;
+    }
+    if (now > s.expiresAt && s.status !== 'cancelled') {
       s.status = 'expired';
       s.pages = [];
       byTokenHash.delete(s.tokenHash);
     }
-    // Keep finished sessions briefly so desktop can poll the result,
-    // then drop them (and their page buffers) entirely.
     if (now > s.expiresAt + SESSION_TTL_MS) {
       sessions.delete(s.id);
       byTokenHash.delete(s.tokenHash);
     }
   }
+}
+
+// Any real activity (phone joins, approval, each uploaded page)
+// restarts the join/upload window, so a slow photo session is not
+// cut off at 5 minutes from QR creation.
+function touch(session, now = Date.now()) {
+  if (session && !['ocr', 'done', 'error', 'expired', 'cancelled'].includes(session.status)) {
+    session.expiresAt = Math.max(session.expiresAt, now + SESSION_TTL_MS);
+  }
+}
+
+function beginOcr(session, now = Date.now()) {
+  session.status = 'ocr';
+  session.ocrStartedAt = now;
+  session.pagesTotal = session.pages.length;
+  session.progress = { stage: 'Reading invoice', page: 0, pages: session.pagesTotal };
+  session.error = null;
+}
+
+function finishOcr(session, { result = null, error = null } = {}, now = Date.now()) {
+  session.result = result;
+  session.error = error;
+  session.status = error ? 'error' : 'done';
+  session.finishedAt = now;
+  session.progress = null;
+  session.pages = [];
 }
 
 function getById(id, now = Date.now()) {
@@ -112,6 +153,9 @@ function publicStatus(session) {
     code: session.code,
     status: session.status,
     pages_received: session.pages.length,
+    pages_total: session.pagesTotal || session.pages.length,
+    progress: session.progress,
+    ocr_started_at: session.ocrStartedAt ? new Date(session.ocrStartedAt).toISOString() : null,
     expires_at: new Date(session.expiresAt).toISOString(),
     error: session.error,
     result: session.status === 'done' ? session.result : null,
@@ -129,6 +173,7 @@ function phoneConnect(session, phoneKey) {
   }
   session.phoneKey = phoneKey;
   if (session.status === 'waiting') session.status = 'phone_connected';
+  touch(session);
   return { ok: true, approved: ['approved', 'receiving'].includes(session.status), code: session.code };
 }
 
@@ -138,6 +183,7 @@ function approve(session) {
     return { ok: false, status: 409, message: 'No phone is waiting for approval.' };
   }
   session.status = 'approved';
+  touch(session);
   return { ok: true };
 }
 
@@ -199,6 +245,7 @@ function addPage(session, phoneKey, { name = 'invoice-photo.jpg', buffer } = {})
   });
   session.totalBytes += buffer.length;
   session.status = 'receiving';
+  touch(session);
   return { ok: true, pages_received: session.pages.length };
 }
 
@@ -206,6 +253,7 @@ module.exports = {
   SESSION_TTL_MS, MAX_PAGES, MAX_PAGE_BYTES,
   lanAddresses, pickLanIp, createSession, getById, getByToken,
   publicStatus, phoneConnect, approve, cancel, addPage, sniffType,
+  touch, beginOcr, finishOcr, RESULT_RETENTION_MS,
   _sessions: sessions,
 };
 
