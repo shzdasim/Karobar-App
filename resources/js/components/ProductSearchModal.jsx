@@ -382,7 +382,7 @@ export default function ProductSearchModal({ isOpen, onClose }) {
           onClose && onClose();
         }
       }}
-      className="fixed inset-0 z-50 flex items-start justify-center pt-16 sm:pt-20 p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150 cursor-default"
+      className="fixed inset-0 z-50 flex items-start justify-center pt-16 sm:pt-20 p-3 sm:p-4 bg-black/25 animate-in fade-in duration-150 cursor-default"
       ref={modalRef}
       tabIndex={-1}
       role="dialog"
