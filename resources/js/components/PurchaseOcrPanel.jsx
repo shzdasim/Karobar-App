@@ -106,6 +106,7 @@ export default function PurchaseOcrPanel({ onApply }) {
   const [dragOver, setDragOver] = useState(false);
   const [status, setStatus] = useState(null);
   const [scanning, setScanning] = useState(false);
+  const [scanProgress, setScanProgress] = useState("");
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState(null); // raw /scan response
@@ -255,19 +256,53 @@ export default function PurchaseOcrPanel({ onApply }) {
     }
   };
 
+  // Multi-page safe scan: pages upload one by one, OCR runs as a
+  // background job with progress (a 30-50 page invoice cannot ride
+  // one JSON request). Falls back to the single-request scan only
+  // when the job endpoint is missing (older server).
   const scan = async () => {
     if (!files.length || scanning) return;
-    setScanning(true); setError("");
+    if (files.length > 60) { setError("Maximum 60 pages per scan."); return; }
+    setScanning(true); setError(""); setScanProgress("");
     try {
-      const { data } = await axios.post("/api/purchase-ocr/scan", {
-        files: files.map(({ name, mime, dataBase64 }) => ({ name, mime, dataBase64 })),
+      const { data: job } = await axios.post("/api/purchase-ocr/scan-jobs", {
         ...(supplier?.id ? { supplier_id: supplier.id } : {}),
       });
-      acceptScanResult(data);
+      for (let i = 0; i < files.length; i++) {
+        setScanProgress(`Sending page ${i + 1} of ${files.length}…`);
+        const f = files[i];
+        const bytes = Uint8Array.from(atob(f.dataBase64), (c) => c.charCodeAt(0));
+        await axios.post(
+          `/api/purchase-ocr/scan-jobs/${job.id}/pages?name=${encodeURIComponent(f.name)}&mime=${encodeURIComponent(f.mime || "")}`,
+          bytes, { headers: { "Content-Type": "application/octet-stream" } });
+      }
+      await axios.post(`/api/purchase-ocr/scan-jobs/${job.id}/start`);
+      for (;;) {
+        const { data } = await axios.get(`/api/purchase-ocr/scan-jobs/${job.id}`);
+        if (data.status === "done" && data.result) { acceptScanResult(data.result); break; }
+        if (data.status === "error") throw new Error(data.error || "Scan failed.");
+        const pr = data.progress;
+        setScanProgress(pr && pr.pages > 1
+          ? `${pr.stage} — page ${pr.page} of ${pr.pages}…`
+          : "Reading invoice…");
+        await new Promise((r) => setTimeout(r, 1500));
+      }
     } catch (e) {
-      setError(errText(e, "Scan failed. Please try a clearer photo."));
+      if (e?.response?.status === 404 && files.length <= 6) {
+        try {
+          const { data } = await axios.post("/api/purchase-ocr/scan", {
+            files: files.map(({ name, mime, dataBase64 }) => ({ name, mime, dataBase64 })),
+            ...(supplier?.id ? { supplier_id: supplier.id } : {}),
+          });
+          acceptScanResult(data);
+        } catch (e2) {
+          setError(errText(e2, "Scan failed. Please try a clearer photo."));
+        }
+      } else {
+        setError(errText(e, "Scan failed. Please try a clearer photo."));
+      }
     } finally {
-      setScanning(false);
+      setScanning(false); setScanProgress("");
     }
   };
 
@@ -589,7 +624,7 @@ export default function PurchaseOcrPanel({ onApply }) {
               ))}
               <button type="button" disabled={scanning || engineBlocked} onClick={scan}
                 className="g-btn-primary disabled:opacity-50">
-                {scanning ? "Reading invoice…" : `Scan ${files.length} page${files.length > 1 ? "s" : ""}`}
+                {scanning ? (scanProgress || "Reading invoice…") : `Scan ${files.length} page${files.length > 1 ? "s" : ""}`}
               </button>
               <button type="button" disabled={scanning} onClick={() => { setFiles([]); setError(""); }} className="g-btn-secondary">
                 Clear

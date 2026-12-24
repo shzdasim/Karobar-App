@@ -769,3 +769,18 @@ test('parser: Health Linkers A71053 all 3 exact, short batch kept', () => {
   assert.equal(p.invoice.total, 1482);
   assert.equal(p.invoice.advance_tax, 7.37);
 });
+
+// Multi-page capacity (2026-12-24): 30-50 page invoices must fit.
+// Desktop uses async scan-jobs (per-page upload + progress), phone
+// capture and PDF extraction share the same 60-page ceiling.
+test('multi-page: 60-page ceiling everywhere, scan-jobs present', () => {
+  const capture = require('../src/services/purchaseOcr/captureSessions.js');
+  assert.equal(capture.MAX_PAGES, 60);
+  const route = fs.readFileSync(
+    path.join(__dirname, '..', 'src', 'routes', 'purchaseOcr.js'), 'utf8');
+  assert.match(route, /Maximum 60 pages per scan/);
+  assert.match(route, /maxImages: 60/);
+  assert.match(route, /\/scan-jobs\/:id\/pages/);
+  assert.match(route, /200 \* 1024 \* 1024/);
+  assert.doesNotMatch(route, /Maximum 6 pages/);
+});
