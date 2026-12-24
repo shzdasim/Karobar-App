@@ -956,3 +956,48 @@ test('special prices: taxed row — GST shrinks with special price to match tota
   assert.equal(entry.row.amount, 800);
   assert.equal(entry.row.net, 944);
 });
+
+// Malik 2026-12-24 (10-scenario training set): expiry MM/YY, MM/YYYY
+// and Sep-28 were missed, GST% read as rate, plain Amount column not
+// captured, plain Bonus column missed, and bare-integer special
+// prices at row start/middle/end were not candidates. All are
+// general layout classes, proven here on synthetic OCR lines.
+test('parser: expiry formats, GST%, plain Amount/Bonus, bare specials start/mid/end', () => {
+  const L = (x, y, text, w = 90) => ({ x, y, x1: x + w, y1: y + 30, text, conf: 0.99 });
+  const lines = [
+    L(700, 40, 'TEST DISTRIBUTOR', 400),
+    L(50, 100, 'Invoice No: 9001 Date: 24/12/2026', 600),
+    L(185, 175, 'Item Name', 160), L(730, 175, 'Batch', 95),
+    L(880, 175, 'Expiry', 105), L(1200, 175, 'Qty', 55),
+    L(1290, 175, 'Bonus', 85), L(1420, 175, 'Rate', 70),
+    L(1560, 175, 'GST%', 75), L(1680, 175, 'Amount', 120),
+    // row 1: special at start (serial glued), expiry MM/YYYY
+    L(44, 247, '1 87', 107), L(185, 247, 'ASCARD TABLET 75MG', 330),
+    L(730, 247, 'G552', 80), L(880, 247, '09/2028', 115),
+    L(1200, 247, '8', 28), L(1420, 247, '150.00', 100),
+    L(1560, 247, '18', 33), L(1680, 247, '1,200.00', 125),
+    // row 2: special in expiry gap (middle), expiry Sep-28, bonus 1
+    L(185, 313, 'CANESTEN VAGINAL TAB', 380), L(730, 313, 'H209', 80),
+    L(880, 313, 'Sep-28', 95), L(1075, 313, '100', 60),
+    L(1200, 313, '3', 28), L(1290, 313, '1', 28),
+    L(1420, 313, '159.00', 100), L(1560, 313, '1', 20),
+    L(1680, 313, '477.00', 110),
+    // row 3: special at end, expiry MM/YY
+    L(185, 379, 'ULCENIL SYRUP 60ML', 340), L(730, 379, 'J731', 80),
+    L(880, 379, '03/29', 80), L(1200, 379, '5', 28),
+    L(1420, 379, '230.00', 100), L(1680, 379, '1,150.00', 125),
+    L(1900, 379, '136', 60),
+    L(50, 470, 'Total Items: 3', 300),
+    L(1200, 470, 'Net Payable: 2,540', 330),
+  ];
+  const p = parseInvoicePages([lines]);
+  assert.equal(p.rows.length, 3);
+  assert.deepEqual(p.rows.map((r) => r.expiry), ['9-28', '9-28', '3-29']);
+  assert.deepEqual(p.rows.map((r) => r.special_prices), [[87], [100], [136]]);
+  assert.equal(p.rows[0].amount, 1200); // plain Amount captured
+  assert.equal(p.rows[0].gst, 216); // GST 18% of amount, not rate 18
+  assert.equal(p.rows[0].tp, 150);
+  assert.equal(p.rows[1].bonus, 1); // plain Bonus column
+  assert.equal(p.rows[1].gst, 4.77);
+  assert.equal(p.invoice.total, 2540); // printed total kept as evidence
+});

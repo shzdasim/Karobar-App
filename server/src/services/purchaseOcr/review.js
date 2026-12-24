@@ -542,6 +542,7 @@ async function buildReview(parsed, { supplierId = null } = {}) {
       printedNet: parsed.totals.printed ? parsed.totals.printed.net : null,
       advanceTax: parsed.invoice.advance_tax ?? null,
       advInNet: parsed.invoice.adv_in_net,
+      billDiscount: parsed.invoice.bill_discount ?? null,
     });
   if (specialResult.totalMatched) {
     warnings.push(
