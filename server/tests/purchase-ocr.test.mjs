@@ -814,3 +814,54 @@ test('parser: Hafiz 339974 ISO E/Date expiry, same-batch merge, total 4428', () 
   assert.equal(p.totals.amount, 8726.36);
   assert.ok(p.rows[1].flags.some((f) => /same batch printed twice/.test(f)));
 });
+
+// Special deal prices (Malik 2026-12-24, Hafiz 339974): unnamed deal
+// column prints SHINE-D 51.00 (Rate 170.00), PD-CRAN 90.00 (340.00),
+// CESTONIL bonus "1" (2+1). Pick = closest to saved price (SHINE D3
+// saved 50, CRAN PD saved 90) and/or printed Adjustment 4320 exact:
+// 30x(170-51) + 3x(340-90) = 4320. Gross 8726.36 -> 4406.36.
+test('special prices: Hafiz 51/90 picked, Cestonil bonus 1, Adjustment reconciles', () => {
+  const { applySpecialPrices } = require('../src/services/purchaseOcr/specialPrices');
+  const lines = loadLines('hafiz-339974.ocr.json');
+  const p = parseInvoicePages([lines]);
+  assert.equal(p.invoice.adjustment, 4320);
+  assert.deepEqual(p.rows[1].special_prices, [51]);
+  assert.deepEqual(p.rows[3].special_prices, [90]);
+  assert.deepEqual(p.rows[4].bonus_candidates, [1]);
+  const saved = {
+    'SHINE-D INJ': { pack_size: 1, pack_purchase_price: 50, avg_price: 50 },
+    'PD-CRAN SACHET': { pack_size: 10, pack_purchase_price: 90, avg_price: 9 },
+    'CESTONIL PLUS 120ML SYP': { pack_size: 1, pack_purchase_price: 257, avg_price: 171.33 },
+  };
+  const entries = p.rows.map((row) => ({ row: { ...row, flags: [...row.flags] },
+    product: saved[row.invoice_name] || null }));
+  const res = applySpecialPrices(entries, p.invoice.adjustment);
+  assert.equal(res.appliedSaving, 4320);
+  const shine = entries[1].row; const pd = entries[3].row; const cest = entries[4].row;
+  assert.equal(shine.tp, 51); assert.equal(shine.amount, 1530); assert.equal(shine.net, 1530);
+  assert.equal(shine.printed_tp, 170);
+  assert.equal(pd.tp, 90); assert.equal(pd.amount, 270);
+  assert.equal(cest.bonus, 1); assert.equal(cest.qty, 2);
+  assert.ok(shine.flags.some((f) => /special price 51\.00 picked/.test(f)));
+  assert.ok(cest.flags.some((f) => /bonus 1 picked/.test(f)));
+  const gross = entries.reduce((s, e) => s + e.row.amount, 0);
+  assert.equal(Math.round(gross * 100) / 100, 4406.36);
+});
+
+test('special prices: closest-to-saved picks without Adjustment; far candidate not picked', () => {
+  const { applySpecialPrices } = require('../src/services/purchaseOcr/specialPrices');
+  const mk = (special, savedPrice) => ({ row: { qty: 10, tp: 170, amount: 1700, net: 1700,
+    bonus: 0, special_prices: special, flags: [] },
+    product: { pack_size: 1, pack_purchase_price: savedPrice } });
+  const a = mk([51], 50);
+  applySpecialPrices([a], null);
+  assert.equal(a.row.tp, 51); // closest to saved 50, printed 170 far
+  const b = mk([51], 165);
+  applySpecialPrices([b], null);
+  assert.equal(b.row.tp, 170); // saved near printed rate: 51 not picked
+  assert.ok(b.row.flags.some((f) => /not picked/.test(f)));
+  const c = { row: { qty: 2, tp: 257.13, amount: 514.26, net: 514.26, bonus: 0,
+    special_prices: [], bonus_deal: { buy: 2, free: 1 }, flags: [] }, product: null };
+  applySpecialPrices([c], null);
+  assert.equal(c.row.bonus, 1); // literal 2+1 anywhere on the row
+});

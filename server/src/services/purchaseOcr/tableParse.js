@@ -848,6 +848,37 @@ function parseGenericPage(lines, state) {
     else if (anchors.batch && /[A-Z]{2,}\d{3,}$/.test(text) && l.x > anchors.batch.x - 110 && l.x < (anchors.expiry ? anchors.expiry.x + 40 : Infinity)) col = 'batch';
     if (/^\d+(?:\.\d+)?\s*(?:''S|'S|S|ML|MG|GM|G)$/i.test(text) &&
         (col === 'batch' || col === 'name' || col === 'pack')) col = 'pack';
+    // Special-price / deal column (Hafiz 339974, Malik 2026-12-24):
+    // an unnamed column between Description and Pack prints the real
+    // deal rate (SHINE-D 51.00 vs Rate 170.00, PD-CRAN 90.00 vs
+    // 340.00) or a free-bonus count (CESTONIL "1" = 2+1). It can sit
+    // at the start, middle or end of the row, so capture any numeric
+    // box that belongs to no known column as a candidate; review
+    // decides intelligently (closest to the product's saved price /
+    // printed Adjustment reconciliation) — never blindly here.
+    const deal = text.match(/^(\d{1,3})\s*\+\s*(\d{1,3})$/);
+    if (deal) { pushCell('special', { ...l, text: `deal:${deal[1]}+${deal[2]}` }); continue; }
+    const moneyPack = text.match(/^([\d,]+\.\d{2})\s+(\d+\s*(?:\*|x|×)?\s*(?:''S|'S|S|ML|MG|GM|G|TAB|CAP))$/i);
+    if (moneyPack && (col === 'pack' || col === 'name' || col === 'code')) {
+      pushCell('special', { ...l, text: `price:${moneyPack[1]}` });
+      pushCell('pack', { ...l, text: moneyPack[2] });
+      continue;
+    }
+    const knownRight = cols.some((c) => RIGHT_COLS.has(c.key) &&
+      Math.abs((l.x1 || l.x) - (c.right + 0.03 * Math.max(0, l.y - (c.hy || nameLine.y)))) <= 55);
+    if (/^[\d,]+\.\d{2}$/.test(text) && !knownRight &&
+        (col === 'name' || col === 'code' || col === 'pack' || !col)) {
+      pushCell('special', { ...l, text: `price:${text}` });
+      continue;
+    }
+    // Lone small integer in the gap right of the description (before
+    // Pack/Batch): free-bonus candidate (CESTONIL 2+1 prints "1").
+    if (/^\d{1,3}$/.test(text) && (col === 'name' || col === 'pack') &&
+        l.x > nameCol.x + 120 && (!anchors.pack || l.x < anchors.pack.x + 30) &&
+        (!anchors.batch || l.x < anchors.batch.x - 60)) {
+      pushCell('special', { ...l, text: `bonus:${text}` });
+      continue;
+    }
     if (!col || col === 'name' || col === 'code') continue;
     // Pack + TP glued ("20''S391.00", "3 ×10 654.50", "25 ML194.65").
     if (col === 'pack' || col === 'tp') {
@@ -901,7 +932,7 @@ function parseGenericPage(lines, state) {
   // nearest slope-predicted row, closest cell wins per row/column.
   const rowCells = candidates.map(() => ({}));
   for (const [col, cells] of Object.entries(cellsByCol)) {
-    const usable = cells.filter((c) => col === 'batch' || col === 'expiry' || col === 'pack' ||
+    const usable = cells.filter((c) => col === 'batch' || col === 'expiry' || col === 'pack' || col === 'special' ||
       (/^[✓Vv]?\s*[-–—\d][\d.,\s]*$/.test(c.text.trim()) &&
        num(c.text.replace(/^[✓Vv]\s*/, '')) != null));
     // Row anchoring is by y-position ONLY, never by zip order: one
@@ -921,6 +952,10 @@ function parseGenericPage(lines, state) {
         if (d < bd) { bd = d; bi = i; }
       });
       if (bi < 0 || bd > Math.max(20, rowPitch * 0.62)) continue; // outlier: header/footer leak, never shifts rows
+      if (col === 'special') { // a row can carry price + bonus candidates
+        (rowCells[bi].special = rowCells[bi].special || []).push({ ...c, _d: bd });
+        continue;
+      }
       const prev = rowCells[bi][col];
       if (!prev || bd < prev._d) rowCells[bi][col] = { ...c, _d: bd };
     }
@@ -982,8 +1017,35 @@ function parseGenericPage(lines, state) {
         if (g) batch = g[1];
       }
     }
+    // Special candidates captured from the unnamed deal column, plus
+    // a deal price glued to the start/end of the description itself.
+    const specialPrices = []; const bonusCandidates = []; let bonusDeal = null;
+    for (const c of cells.special || []) {
+      let m = c.text.match(/^price:([\d,]+\.\d{2})$/);
+      if (m) { const v = num(m[1]); if (v > 0 && !specialPrices.includes(v)) specialPrices.push(v); continue; }
+      m = c.text.match(/^bonus:(\d{1,3})$/);
+      if (m) { bonusCandidates.push(Number(m[1])); continue; }
+      m = c.text.match(/^deal:(\d{1,3})\+(\d{1,3})$/);
+      if (m) bonusDeal = { buy: Number(m[1]), free: Number(m[2]) };
+    }
+    {
+      const lead = name.match(/^([\d,]+\.\d{2})\s+(?=[A-Za-z])/);
+      const trail = name.match(/\s([\d,]+\.\d{2})$/);
+      if (lead) { const v = num(lead[1]); if (v > 0 && !specialPrices.includes(v)) specialPrices.push(v); name = name.slice(lead[0].length).trim(); }
+      else if (trail && /[A-Za-z]{3,}/.test(name.slice(0, trail.index))) {
+        const v = num(trail[1]); if (v > 0 && !specialPrices.includes(v)) specialPrices.push(v);
+        name = name.slice(0, trail.index).trim();
+      }
+      const dealInName = name.match(/\b(\d{1,3})\s*\+\s*(\d{1,3})\b/);
+      if (dealInName && !bonusDeal) {
+        bonusDeal = { buy: Number(dealInName[1]), free: Number(dealInName[2]) };
+        name = name.replace(dealInName[0], ' ').replace(/\s+/g, ' ').trim();
+      }
+    }
     const row = {
       invoice_name: name, brand: state.brand || null,
+      special_prices: specialPrices, bonus_candidates: bonusCandidates,
+      bonus_deal: bonusDeal,
       pack: packFromText(cells.pack ? cells.pack.text : null, name),
       mrp: cellNum('mrp'), tp: cellNum('tp') ?? gluedTp,
       qty: (() => { const v = cellNum('qty'); return v != null && Number.isInteger(v) && v <= 9999 ? v : null; })(),
@@ -1133,6 +1195,12 @@ function parseGenericPage(lines, state) {
   if (advFooter != null) state.printed.advance_tax = advFooter;
   const amountFooter = footerValue(/gross amount/i);
   if (amountFooter != null) state.printed.amount = amountFooter;
+  // Printed Adjustment (Hafiz "Gross Value: 8726.36 - Adjustment
+  // 4320"): the special-price savings total. Review reconciles the
+  // picked special prices against it exactly.
+  const adj = sorted.map((l) => l.text).join(' ')
+    .match(/adjustment\s*[:\-]?\s*([\d,]+(?:\.\d+)?)/i);
+  if (adj && num(adj[1]) > 0) state.printed.adjustment = num(adj[1]);
   return true;
 }
 
@@ -1187,6 +1255,12 @@ function parseInvoicePages(pages) {
         if (r[k] != null) sameBatch[k] = r2((sameBatch[k] || 0) + r[k]);
       }
       if (sameBatch.tp != null) sameBatch.amount = r2(sameBatch.qty * sameBatch.tp);
+      for (const v of r.special_prices || []) {
+        sameBatch.special_prices = sameBatch.special_prices || [];
+        if (!sameBatch.special_prices.includes(v)) sameBatch.special_prices.push(v);
+      }
+      sameBatch.bonus_candidates = [...(sameBatch.bonus_candidates || []), ...(r.bonus_candidates || [])];
+      if (!sameBatch.bonus_deal && r.bonus_deal) sameBatch.bonus_deal = r.bonus_deal;
       sameBatch.flags.push('same product + same batch printed twice — quantities added');
       continue;
     }
@@ -1295,6 +1369,7 @@ function parseInvoicePages(pages) {
       number: header.number, date: header.date, total: grand,
       gst: totals.gst, further: totals.further, add_gst: totals.add_gst,
       advance_tax: advanceTax, adv_in_net: advInNet,
+      adjustment: state.printed.adjustment ?? null,
     },
     rows, totals, warnings: state.warnings,
   };
