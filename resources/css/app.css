@@ -157,7 +157,7 @@
   --chart-compare: #93A3AB;
 
   /* Layout & Motion */
-  --sidebar-w-expanded: 216px;
+  --sidebar-w-expanded: 234px; /* +18px so longest labels fit beside +/star/badge slots (2026-12-24) */
   --sidebar-w-collapsed: 60px;
   --topbar-h: 52px;
   --motion-fast: 140ms ease-out;
@@ -694,132 +694,62 @@ body:has(.workspace-shell) { transform: none; }
   padding-block: 4px;
 }
 
-/* macOS Dock Smooth Pop-Up Magnification Wave for Sidebar Items */
+/* Sidebar nav rows — Graphite flat. Fixed right-hand slots for
+   quick-create (+), star and count badge: the label truncates before
+   them and they never overlap (Malik photo 2026-12-24). */
 .workspace-nav-row {
   position: relative;
   z-index: 1;
   margin-block: 1px;
-  /* Mandatory identity transform properties so stacking context is stable before hover */
-  translate: 0px 0px;
-  scale: 1;
-  transform-origin: center center;
-  transition:
-    scale 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    translate 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    margin-block 220ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.workspace-nav-icon,
-.workspace-nav-title {
-  translate: 0px 0px;
-  scale: 1;
-  transform-origin: center center;
-  transition:
-    scale 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    translate 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    color 160ms ease-out;
 }
 .workspace-nav-title, #app .workspace-sidebar .workspace-nav-title {
-  display: inline-block;
-  transform-origin: left center;
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12.5px;
   font-weight: 600;
   letter-spacing: -0.01em;
 }
-
-/* Pop-up Star & Quick-Create Action Pill inside the magnified item */
+/* Reserve both action slots (+ and star) on every expanded row so the
+   star and badge columns line up in Starred and group rows alike.
+   !important on purpose: the .workspace-nav-item padding shorthand
+   below has equal/higher specificity and later order, and Tailwind
+   pr-* utilities are layered — both lost, so the label and badge ran
+   under the actions (Malik photo 2026-12-24). */
+.workspace-nav-item--actions, #app .workspace-sidebar .workspace-nav-item--actions {
+  padding-right: 48px !important;
+}
+.workspace-nav-badge {
+  min-width: 20px;
+  text-align: center;
+  line-height: 1.35;
+}
 .workspace-nav-actions {
+  width: 42px;
+  justify-content: flex-end;
   opacity: 0;
   pointer-events: none;
-  scale: 0.78;
-  transform-origin: center center;
-  transition:
-    opacity 180ms ease-out,
-    scale 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 150ms ease-out;
 }
 .workspace-nav-actions.has-fav {
-  opacity: 0.9;
+  opacity: 0.95;
   pointer-events: auto;
-  scale: 0.92;
 }
 .workspace-nav-row:hover .workspace-nav-actions,
 .workspace-nav-row:focus-within .workspace-nav-actions {
   opacity: 1;
   pointer-events: auto;
-  scale: 1.05;
 }
 @media (hover: none) {
   .workspace-nav-actions {
-    opacity: 0.92;
+    opacity: 0.95;
     pointer-events: auto;
-    scale: 0.94;
   }
 }
 .workspace-nav-action-btn {
-  scale: 1;
-  transform-origin: center center;
-  transition:
-    scale 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 150ms ease-out,
-    color 150ms ease-out;
-}
-.workspace-nav-action-btn:hover {
-  scale: 1.24;
-}
-
-@supports (translate: 0px) {
-  /* Primary hovered item pops up smoothly from center like macOS */
-  .workspace-nav-row:hover,
-  .workspace-nav-row:focus-within {
-    z-index: 10;
-    scale: 1.038;
-    translate: 0px -1px;
-    margin-block: 3px;
-  }
-  .workspace-nav-row:hover .workspace-nav-icon,
-  .workspace-nav-row:focus-within .workspace-nav-icon {
-    scale: 1.22;
-    translate: 0px -0.5px;
-    color: var(--nav-accent, var(--workspace-accent));
-  }
-  .workspace-nav-row:hover .workspace-nav-title,
-  .workspace-nav-row:focus-within .workspace-nav-title {
-    scale: 1.035;
-    translate: 1.5px 0px;
-  }
-
-  /* Immediate neighbor rows (1 step away) gently swell from center */
-  .workspace-nav-row:has(+ .workspace-nav-row:hover),
-  .workspace-nav-row:hover + .workspace-nav-row {
-    z-index: 5;
-    scale: 1.018;
-  }
-  .workspace-nav-row:has(+ .workspace-nav-row:hover) .workspace-nav-icon,
-  .workspace-nav-row:hover + .workspace-nav-row .workspace-nav-icon {
-    scale: 1.09;
-  }
-
-  /* Second-degree neighbor rows (2 steps away) subtle lift */
-  .workspace-nav-row:has(+ .workspace-nav-row + .workspace-nav-row:hover),
-  .workspace-nav-row:hover + .workspace-nav-row + .workspace-nav-row {
-    z-index: 2;
-    scale: 1.007;
-  }
-}
-
-@supports not (translate: 0px) {
-  .workspace-nav-row:hover,
-  .workspace-nav-row:focus-within {
-    z-index: 10;
-    transform: translate(0px, -1px) scale(1.038);
-  }
-  .workspace-nav-row:hover .workspace-nav-icon,
-  .workspace-nav-row:focus-within .workspace-nav-icon {
-    transform: translate(0px, -0.5px) scale(1.22);
-  }
-  .workspace-nav-row:hover .workspace-nav-title,
-  .workspace-nav-row:focus-within .workspace-nav-title {
-    transform: translate(1.5px, 0px) scale(1.035);
-  }
+  transition: background-color 150ms ease-out, color 150ms ease-out;
 }
 
 .workspace-nav-item, #app .workspace-sidebar .workspace-nav-item { position: relative; display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 5px 9px; margin: 0; border: 1px solid transparent; border-radius: 9px; color: color-mix(in srgb, var(--workspace-ink) 88%, var(--workspace-muted)); font-size: 12.5px; font-weight: 600; transition: background-color 160ms ease-out, color 160ms ease-out, border-color 160ms ease-out, box-shadow 200ms ease-out; }
