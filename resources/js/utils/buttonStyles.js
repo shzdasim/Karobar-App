@@ -1,12 +1,7 @@
 // resources/js/utils/buttonStyles.js
 
 export const BUTTON_RADIUS_MAP = {
-  modern: 'rounded-[10px]',
-  rounded: 'rounded-[6px]',
-  'rounded-sm': 'rounded-[4px]',
-  soft: 'rounded-[10px]',
-  pill: 'rounded-full',
-  outlined: 'rounded-[6px]',
+  rounded: 'rounded-[5px]',
 };
 
 function parseHex(color) {
@@ -222,78 +217,33 @@ export function validateThemeContrast(primaryHex) {
   return { valid: failures.length === 0, failures };
 }
 
-export function getThemeButtonClasses(buttonStyle = 'modern', themeColors = {}, isDark = false) {
-  const style = buttonStyle || 'modern';
-  const radiusClass = BUTTON_RADIUS_MAP[style] || 'rounded-[6px]';
-
-  const primary = themeColors.primary || '#0F766E';
-  const primaryHover = themeColors.primaryHover || (isDark ? '#115E59' : '#0D645D');
-  const primaryText = getButtonTextColor(primary);
-
-  const secondary = themeColors.secondary || (isDark ? '#64748B' : '#334155');
-  const secondaryHover = themeColors.secondaryHover || (isDark ? '#94A3B8' : '#1E293B');
-  const secondaryText = getButtonTextColor(secondary);
-
-  const tertiary = themeColors.tertiary || (isDark ? '#38BDF8' : '#0369A1');
-  const tertiaryHover = themeColors.tertiaryHover || (isDark ? '#0284C7' : '#075985');
-  const tertiaryText = getButtonTextColor(tertiary);
-
-  const danger = themeColors.danger || '#B91C1C';
-  const dangerHover = themeColors.dangerHover || '#991B1B';
-  const dangerText = getButtonTextColor(danger);
-
-  const success = themeColors.success || themeColors.emerald || '#15803D';
-  const successHover = themeColors.successHover || themeColors.emeraldHover || '#166534';
-  const successText = getButtonTextColor(success);
-
-  const isNeumorphism =
-    typeof document !== 'undefined' &&
-    document.documentElement?.getAttribute('data-theme') === 'neumorphism';
-
-  const styleClassMap = {
-    modern: 'btn-glass font-semibold',
-    rounded: 'btn-neu font-medium',
-    'rounded-sm': 'btn-neu font-medium',
-    soft: 'btn-slide font-semibold',
-    pill: 'btn-cascade font-bold',
-    outlined: 'btn-lift font-medium',
-  };
-  const activeStyleClass = isNeumorphism
-    ? 'font-semibold'
-    : (styleClassMap[style] || 'btn-glass font-semibold');
-
-  const makeRoleVariant = (roleClass, color, hoverColor, inkColor) => ({
-    className: `${radiusClass} ${roleClass} ${activeStyleClass}`,
-    style: color
-      ? {
-          '--btn-accent': color,
-          '--btn-accent-hover': hoverColor || color,
-          '--btn-accent-ink': inkColor,
-        }
-      : {},
+export function getThemeButtonClasses(_buttonStyle = 'rounded', themeColors = {}, isDark = false) {
+  // Graphite Signal: one button design. Legacy style ids are ignored.
+  const radiusClass = 'rounded-[5px]';
+  const primary = themeColors.primary || (isDark ? '#12809F' : '#0E7490');
+  const primaryHover = themeColors.primaryHover || (isDark ? '#0E7490' : '#0B5F75');
+  const secondary = themeColors.secondary || (isDark ? '#A7B6BE' : '#37434B');
+  const secondaryHover = themeColors.secondaryHover || (isDark ? '#E9EFF2' : '#262E34');
+  const tertiary = themeColors.tertiary || primary;
+  const tertiaryHover = themeColors.tertiaryHover || primaryHover;
+  const danger = themeColors.danger || '#B42318';
+  const dangerHover = themeColors.dangerHover || '#912018';
+  const success = themeColors.success || themeColors.emerald || '#067647';
+  const successHover = themeColors.successHover || themeColors.emeraldHover || '#05603A';
+  const makeRoleVariant = (roleClass, color, hoverColor) => ({
+    className: `${radiusClass} ${roleClass} font-semibold`,
+    style: color ? { '--btn-accent': color, '--btn-accent-hover': hoverColor || color, '--btn-accent-ink': getButtonTextColor(color) } : {},
   });
-
-  const successVariant = makeRoleVariant(
-    'theme-btn-success',
-    (themeColors.success || themeColors.emerald) ? success : null,
-    successHover,
-    successText
-  );
-  const glassVariant = makeRoleVariant(
-    'theme-btn-secondary',
-    themeColors.secondary ? secondary : null,
-    secondaryHover,
-    secondaryText
-  );
-
+  const successVariant = makeRoleVariant('theme-btn-success', success, successHover);
+  const secondaryVariant = makeRoleVariant('theme-btn-secondary', secondary, secondaryHover);
   return {
-    primary: makeRoleVariant('theme-btn-primary', themeColors.primary ? primary : null, primaryHover, primaryText),
-    secondary: makeRoleVariant('theme-btn-secondary', themeColors.secondary ? secondary : null, secondaryHover, secondaryText),
-    tertiary: makeRoleVariant('theme-btn-tertiary', themeColors.tertiary ? tertiary : null, tertiaryHover, tertiaryText),
-    danger: makeRoleVariant('theme-btn-danger', themeColors.danger ? danger : null, dangerHover, dangerText),
+    primary: makeRoleVariant('theme-btn-primary', primary, primaryHover),
+    secondary: secondaryVariant,
+    tertiary: makeRoleVariant('theme-btn-tertiary', tertiary, tertiaryHover),
+    danger: makeRoleVariant('theme-btn-danger', danger, dangerHover),
     success: successVariant,
     emerald: successVariant,
-    glass: glassVariant,
-    outlined: glassVariant,
+    glass: secondaryVariant,
+    outlined: secondaryVariant,
   };
 }

@@ -278,15 +278,15 @@ function spaHtml() {
     <link rel="icon" href="/favicon.ico">
     <script>
       try {
-        if (localStorage.getItem('theme_mode') === 'dark') {
+        var m = localStorage.getItem('theme_mode'); if (m === 'dark' || (m !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
           document.documentElement.classList.add('dark');
         }
       } catch (_) {}
     </script>
     <style>
       html, body { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
-      body { margin: 0; background-color: #f3f6fb; color: #0f172a; font-family: system-ui, -apple-system, sans-serif; }
-      html.dark body { background-color: #0b1220; color: #f1f5f9; }
+      body { margin: 0; background-color: #EEF1F3; color: #161D21; font-family: system-ui, -apple-system, sans-serif; }
+      html.dark body { background-color: #0E1316; color: #E9EFF2; }
       #app { min-height: 100dvh; display: flex; align-items: center; justify-content: center; }
       .boot-loading { color: #64748b; font-size: 15px; }
     </style>

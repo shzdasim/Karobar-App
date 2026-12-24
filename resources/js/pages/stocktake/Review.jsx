@@ -4,17 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, Link } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  ClipboardDocumentListIcon,
-  ArrowLeftIcon,
-  CheckCircleIcon,
-  ArrowPathIcon,
-  ExclamationTriangleIcon,
-  ArrowTrendingUpIcon,
-  ArrowTrendingDownIcon,
-  InformationCircleIcon,
-  PrinterIcon,
-} from "@heroicons/react/24/solid";
+import { IconClipboardList as ClipboardDocumentListIcon, IconArrowLeft as ArrowLeftIcon, IconCircleCheck as CheckCircleIcon, IconRefresh as ArrowPathIcon, IconAlertTriangle as ExclamationTriangleIcon, IconTrendingUp as ArrowTrendingUpIcon, IconTrendingDown as ArrowTrendingDownIcon, IconInfoCircle as InformationCircleIcon, IconPrinter as PrinterIcon } from "@tabler/icons-react";
 import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import { GlassCard, GlassSectionHeader } from "@/components";

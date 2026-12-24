@@ -25,7 +25,6 @@ function ratio(a, b) {
 
 test("filled active tab pairs background and ink from the same tokens", () => {
   assert.match(contract, /\.karobar-tab:is\(\.is-active, \[aria-selected="true"\]\) \{[^}]*background-color: var\(--btn-primary-bg\);[^}]*color: var\(--btn-primary-ink\);/s);
-  assert.match(contract, /html\[data-theme="glass"\] \.karobar-tab:is\(\.is-active, \[aria-selected="true"\]\) \{[^}]*background: var\(--glass-gradient\);[^}]*color: #FFFFFF;/s);
   assert.match(contract, /\.karobar-tab \{[^}]*color: var\(--color-text-secondary\);/s, "inactive ink token");
   assert.match(contract, /\.karobar-tab-underline:is\(\.is-active, \[aria-selected="true"\]\) \{[^}]*background: transparent;[^}]*color: var\(--color-brand-primary-ink\);/s);
   assert.match(contract, /\.karobar-tab-surface:is\(\.is-active, \[aria-selected="true"\]\) \{[^}]*background: var\(--color-surface\);[^}]*color: var\(--color-text-primary\);/s);
@@ -88,29 +87,22 @@ test("every hub/page tab bar uses the shared contract", () => {
   }
 });
 
-test("representative active pairs clear WCAG AA 4.5:1 in every theme family", () => {
+test("representative active pairs clear WCAG AA 4.5:1 in Graphite light+dark", () => {
   const pairs = [
-    ["#FFFFFF", "#0F766E", "default teal fill"],
-    ["#FFFFFF", "#0067C0", "windows light accent"],
-    ["#000000", "#4CC2FF", "windows dark accent (dark ink, not white)"],
-    ["#FFFFFF", "#2D4CC8", "neumorphism light brand"],
-    ["#0B1020", "#7B96FF", "neumorphism dark brand ink pair"],
-    ["#1B1B1B", "#FFFFFF", "windows light selected surface"],
-    ["#FFFFFF", "#3A3A3A", "windows dark selected surface"],
+    ["#FFFFFF", "#0E7490", "graphite light primary"],
+    ["#FFFFFF", "#12809F", "graphite dark primary"],
+    ["#161D21", "#FFFFFF", "graphite light ink on surface"],
+    ["#E9EFF2", "#171E23", "graphite dark ink on surface"],
+    ["#EDF2F5", "#262E34", "table header light"],
+    ["#DDE7EC", "#20282E", "table header dark"],
   ];
   for (const [ink, bg, label] of pairs) {
     assert.ok(ratio(ink, bg) >= 4.5, `${label}: ${ratio(ink, bg).toFixed(2)}:1`);
   }
 });
 
-test("white ink clears AA on both gradient stops of every Glass gem", () => {
-  const gems = read("resources/js/utils/glassWorkspaces.js");
-  const bases = [...gems.matchAll(/accentBase:\s*'(#[0-9A-Fa-f]{6})'/g)].map((m) => m[1]);
-  const deeps = [...gems.matchAll(/accentDeep:\s*'(#[0-9A-Fa-f]{6})'/g)].map((m) => m[1]);
-  assert.ok(bases.length >= 10 && deeps.length >= 10, `10 gems parsed (${bases.length}/${deeps.length})`);
-  for (const hex of [...bases, ...deeps]) {
-    assert.ok(ratio("#FFFFFF", hex) >= 4.5, `white on ${hex} = ${ratio("#FFFFFF", hex).toFixed(2)}:1`);
-  }
+test("glass gem workspaces are removed", () => {
+  assert.throws(() => read("resources/js/utils/glassWorkspaces.js"));
 });
 
 test("dashboard New Sale opens standard retail invoice, cards removed", () => {

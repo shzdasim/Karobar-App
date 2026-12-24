@@ -5,12 +5,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { Link, useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
-import {
-  HandRaisedIcon,
-  PlusIcon,
-  TrashIcon,
-  UserIcon,
-} from "@heroicons/react/24/outline";
+import { IconHandStop as HandRaisedIcon, IconPlus as PlusIcon, IconTrash as TrashIcon, IconUser as UserIcon } from "@tabler/icons-react";
 import { usePermissions } from "@/api/usePermissions.js";
 import ProductSearchInput from "@/components/ProductSearchInput.jsx";
 import CustomerSearch from "@/components/CustomerSearch.jsx";

@@ -64,11 +64,9 @@ test("hr: five lazy tab chunks, ?tab= + legacy names preserved", () => {
   }
 });
 
-test("theme css: app.css bundles no theme sheet, loader covers 3 themes", () => {
+test("theme css: single Graphite theme, no theme sheets or loader", () => {
   const appCss = read("resources/css/app.css");
   assert.doesNotMatch(appCss, /@import '\.\/themes\//);
-  const loader = read("resources/js/utils/themeCss.js");
-  for (const t of ["neumorphism", "windows", "glass"]) {
-    assert.match(loader, new RegExp(`${t}: \\(\\) => import\\("\\.\\.\\/\\.\\.\\/css\\/themes\\/${t}\\.css"\\)`));
-  }
+  assert.match(appCss, /--color-brand-primary: #0E7490/);
+  assert.throws(() => read("resources/js/utils/themeCss.js"));
 });

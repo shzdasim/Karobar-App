@@ -14,12 +14,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { useNavigate } from "react-router-dom";
-import {
-  ChatBubbleLeftRightIcon,
-  PaperAirplaneIcon,
-  ArrowPathIcon,
-  Cog6ToothIcon,
-} from "@heroicons/react/24/outline";
+import { IconMessages as ChatBubbleLeftRightIcon, IconSend as PaperAirplaneIcon, IconRefresh as ArrowPathIcon, IconSettings as Cog6ToothIcon } from "@tabler/icons-react";
 import { usePermissions } from "@/api/usePermissions";
 import { currentWhatsAppToastEnabled } from "@/utils/whatsappToastRule.js";
 

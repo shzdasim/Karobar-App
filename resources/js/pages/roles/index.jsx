@@ -6,12 +6,7 @@ import { Link, useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
 import axios from "axios";
 import { listRoles, deleteRole } from "@/api/roles";
-import {
-  PlusCircleIcon,
-  ArrowPathIcon,
-  UserGroupIcon,
-  ShieldCheckIcon,
-} from "@heroicons/react/24/solid";
+import { IconCirclePlus as PlusCircleIcon, IconRefresh as ArrowPathIcon, IconUsersGroup as UserGroupIcon, IconShieldCheck as ShieldCheckIcon } from "@tabler/icons-react";
 
 // permissions
 import { usePermissions, Guard } from "@/api/usePermissions.js";

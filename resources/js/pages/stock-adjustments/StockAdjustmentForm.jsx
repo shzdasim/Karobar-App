@@ -4,7 +4,7 @@ import { invoiceBaseline, invoiceFormDirty } from "@/utils/dirtyFormGuardCore.js
 import { useEffect, useRef, useState, useMemo } from "react";
 import ModernDatePicker, { KeyboardDateInput } from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
-import { PlusIcon, XMarkIcon, ClipboardDocumentListIcon } from "@heroicons/react/24/solid";
+import { IconPlus as PlusIcon, IconX as XMarkIcon, IconClipboardList as ClipboardDocumentListIcon } from "@tabler/icons-react";
 import toast from "react-hot-toast";
 import ProductSearchInput from "../../components/ProductSearchInput.jsx";
 import BatchSearchInput from "../../components/BatchSearchInput.jsx";

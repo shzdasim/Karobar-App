@@ -3,15 +3,7 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import { Link, useNavigate } from "react-router-dom";
 import { DeleteIcon } from "@/components/ActionIcons.jsx";
-import {
-  PlusCircleIcon,
-  ArrowPathIcon,
-  HandRaisedIcon,
-  CheckCircleIcon,
-  ShoppingCartIcon,
-  XCircleIcon,
-  CubeIcon,
-} from "@heroicons/react/24/solid";
+import { IconCirclePlus as PlusCircleIcon, IconRefresh as ArrowPathIcon, IconHandStop as HandRaisedIcon, IconCircleCheck as CheckCircleIcon, IconShoppingCart as ShoppingCartIcon, IconCircleX as XCircleIcon, IconBox as CubeIcon } from "@tabler/icons-react";
 import { usePermissions } from "@/api/usePermissions.js";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import { DeleteConfirmationModal } from "@/components";

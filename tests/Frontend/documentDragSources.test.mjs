@@ -191,10 +191,9 @@ test('DraggableDocument: draggable, copy effect, grip + hint, testids', () => {
   assert.match(src, /setDocumentDragPayload\(event, doc\)/);
   assert.match(src, /notifyDocumentDragStart\(doc\)/);
   assert.match(src, /notifyDocumentDragEnd\(\)/);
-  // Six-dot grip glyph (GripVertical does not exist in @heroicons/react
-  // 2.2.0 — see the comment in the component; no heroicons import here).
-  assert.match(src, /<circle cx="2\.5" cy="2\.5"/);
-  assert.doesNotMatch(src, /from "@heroicons\/react/);
+  // Grip glyph from the single Tabler pack (IconGripVertical).
+  assert.match(src, /IconGripVertical/);
+  assert.match(src, /IconGripVertical/); assert.doesNotMatch(src, /heroicons/);
   // Dragging must not leave a text selection behind.
   assert.match(src, /removeAllRanges/);
   // No document yet → children render plain, no grip, no drag.

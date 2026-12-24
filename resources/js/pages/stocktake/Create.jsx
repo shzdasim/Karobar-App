@@ -6,11 +6,7 @@ import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
-import {
-  ClipboardDocumentListIcon,
-  ArrowLeftIcon,
-  InformationCircleIcon,
-} from "@heroicons/react/24/solid";
+import { IconClipboardList as ClipboardDocumentListIcon, IconArrowLeft as ArrowLeftIcon, IconInfoCircle as InformationCircleIcon } from "@tabler/icons-react";
 import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import { GlassCard, GlassSectionHeader } from "@/components";

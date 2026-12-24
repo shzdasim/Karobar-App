@@ -4,18 +4,7 @@ import { Link, useNavigate } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { DeleteIcon, ReceiptsIcon, ViewIcon } from "@/components/ActionIcons.jsx";
-import {
-  MagnifyingGlassIcon,
-  PlusCircleIcon,
-  ArrowPathIcon,
-  CalendarIcon,
-  ClipboardDocumentListIcon,
-  CurrencyDollarIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  ChevronDoubleLeftIcon,
-  ChevronDoubleRightIcon,
-} from "@heroicons/react/24/solid";
+import { IconSearch as MagnifyingGlassIcon, IconCirclePlus as PlusCircleIcon, IconRefresh as ArrowPathIcon, IconCalendar as CalendarIcon, IconClipboardList as ClipboardDocumentListIcon, IconCoin as CurrencyDollarIcon, IconChevronLeft as ChevronLeftIcon, IconChevronRight as ChevronRightIcon, IconChevronsLeft as ChevronDoubleLeftIcon, IconChevronsRight as ChevronDoubleRightIcon } from "@tabler/icons-react";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { hasShortcutModifier } from "@/utils/shortcutRegistry.js";
 

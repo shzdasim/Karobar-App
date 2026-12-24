@@ -8,14 +8,7 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
 import { AllocateIcon, DeleteIcon, EditIcon } from "@/components/ActionIcons.jsx";
-import {
-  MagnifyingGlassIcon,
-  PlusIcon,
-  ArrowPathIcon,
-  GiftIcon,
-  CheckCircleIcon,
-  XCircleIcon,
-} from "@heroicons/react/24/outline";
+import { IconSearch as MagnifyingGlassIcon, IconPlus as PlusIcon, IconRefresh as ArrowPathIcon, IconGift as GiftIcon, IconCircleCheck as CheckCircleIcon, IconCircleX as XCircleIcon } from "@tabler/icons-react";
 import { useTheme } from "@/context/ThemeContext";
 import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
 import { usePermissions } from "@/api/usePermissions.js";

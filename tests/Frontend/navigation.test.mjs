@@ -1,6 +1,6 @@
 // Prototype 1 cleaned familiar sidebar (Malik approved 2026-12-17):
 // one shared menu definition (utils/navigation.js) drives
-// ClassicSidebar and the Glass dock More menu. Familiar section
+// ClassicSidebar (Glass dock removed with Graphite Signal). Familiar section
 // names, daily hub pages split into their own ?tab= deep-link
 // entries, search aliases, tab-aware active highlight. No Online
 // Orders here (City Pharmacy customer app only).
@@ -185,7 +185,7 @@ test('legacy starred/dock hub paths resolve to split entries', () => {
   assert.equal(resolveNavPath('/catalog-masters'), '/catalog-masters');
 });
 
-test('sidebar and Glass dock More both render the shared definition', () => {
+test('sidebar renders the shared definition (Glass dock removed)', () => {
   const sidebar = read('resources/js/components/sidebar-templates/ClassicSidebar.jsx');
   assert.match(sidebar, /from "@\/utils\/navigation\.js"/);
   assert.match(sidebar, /NAV_SECTIONS\.map/);
@@ -196,12 +196,7 @@ test('sidebar and Glass dock More both render the shared definition', () => {
   assert.match(sidebar, /rovingNextIndex/);
   assert.match(sidebar, /focusElement\(itemRefs\.current\[key\]\)/);
   assert.ok(!sidebar.includes('Bookers & Schemes'), 'old scattered section gone');
-  const dock = read('resources/js/components/GlassBottomDock.jsx');
-  assert.match(dock, /from "@\/utils\/navigation\.js"/);
-  assert.match(dock, /NAV_SECTIONS\.map/);
-  assert.match(dock, /dockItemMatches\(item, pathname, search\)/);
-  assert.match(dock, /resolveNavPath/);
-  assert.ok(!dock.includes('Bookers & Schemes'), 'dock old section gone');
+  assert.throws(() => read('resources/js/components/GlassBottomDock.jsx'), 'glass dock removed');
 });
 
 test('PageSearchModal aliases and split entries', () => {
@@ -224,7 +219,6 @@ test('no Online Orders in nodejs navigation (City Pharmacy only)', () => {
   for (const rel of [
     'resources/js/utils/navigation.js',
     'resources/js/components/sidebar-templates/ClassicSidebar.jsx',
-    'resources/js/components/GlassBottomDock.jsx',
     'resources/js/components/PageSearchModal.jsx',
   ]) {
     const src = read(rel);

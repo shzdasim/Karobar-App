@@ -10,12 +10,7 @@
 // search because it held every doc's content in memory).
 import React, { useEffect, useMemo, useState } from "react";
 import axios from "axios";
-import {
-  BookOpenIcon,
-  MagnifyingGlassIcon,
-  ArrowTopRightOnSquareIcon,
-  LanguageIcon,
-} from "@heroicons/react/24/outline";
+import { IconBook as BookOpenIcon, IconSearch as MagnifyingGlassIcon, IconExternalLink as ArrowTopRightOnSquareIcon, IconLanguage as LanguageIcon } from "@tabler/icons-react";
 import { useTheme } from "@/context/ThemeContext.jsx";
 
 const GITHUB_DOCS_URL =
