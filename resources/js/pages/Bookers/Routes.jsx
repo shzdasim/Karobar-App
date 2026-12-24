@@ -1,14 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  MapIcon,
-  TruckIcon,
-  PlusIcon,
-  TrashIcon,
-  MagnifyingGlassIcon,
-  CheckIcon,
-} from "@heroicons/react/24/outline";
+import { IconMap as MapIcon, IconTruck as TruckIcon, IconPlus as PlusIcon, IconTrash as TrashIcon, IconSearch as MagnifyingGlassIcon, IconCheck as CheckIcon } from "@tabler/icons-react";
 import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
 

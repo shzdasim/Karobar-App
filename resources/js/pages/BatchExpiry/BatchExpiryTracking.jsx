@@ -9,20 +9,7 @@ import { usePermissions } from "@/api/usePermissions.js";
 import SupplierSearch from "@/components/SupplierSearch.jsx";
 import BrandSearch from "@/components/BrandSearch.jsx";
 import { EditIcon, HistoryIcon } from "@/components/ActionIcons.jsx";
-import {
-  ExclamationTriangleIcon,
-  ShieldExclamationIcon,
-  CheckCircleIcon,
-  ArrowPathIcon,
-  MagnifyingGlassIcon,
-  ArrowUturnDownIcon,
-  Cog6ToothIcon,
-  XMarkIcon,
-  CurrencyDollarIcon,
-  BuildingStorefrontIcon,
-  TagIcon,
-  ArrowsRightLeftIcon,
-} from "@heroicons/react/24/outline";
+import { IconAlertTriangle as ExclamationTriangleIcon, IconShieldExclamation as ShieldExclamationIcon, IconCircleCheck as CheckCircleIcon, IconRefresh as ArrowPathIcon, IconSearch as MagnifyingGlassIcon, IconArrowBackUp as ArrowUturnDownIcon, IconSettings as Cog6ToothIcon, IconX as XMarkIcon, IconCoin as CurrencyDollarIcon, IconBuildingStore as BuildingStorefrontIcon, IconTag as TagIcon, IconArrowsExchange as ArrowsRightLeftIcon } from "@tabler/icons-react";
 import {
   MoveBatchLocationModal,
   ManageStorageLocationsModal,

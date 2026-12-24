@@ -6,15 +6,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  TruckIcon,
-  ArrowPathIcon,
-  MagnifyingGlassIcon,
-  CheckCircleIcon,
-  DocumentTextIcon,
-  ClockIcon,
-  XCircleIcon,
-} from "@heroicons/react/24/outline";
+import { IconTruck as TruckIcon, IconRefresh as ArrowPathIcon, IconSearch as MagnifyingGlassIcon, IconCircleCheck as CheckCircleIcon, IconFileText as DocumentTextIcon, IconClock as ClockIcon, IconCircleX as XCircleIcon } from "@tabler/icons-react";
 import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
 import { useCurrency } from "@/context/CurrencyContext.jsx";

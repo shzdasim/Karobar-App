@@ -8,27 +8,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from
 import { useSearchParams } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  PlusIcon,
-  KeyIcon,
-  DevicePhoneMobileIcon,
-  ArrowPathIcon,
-  XCircleIcon,
-  CheckCircleIcon,
-  MagnifyingGlassIcon,
-  CloudIcon,
-  ShieldCheckIcon,
-  ClipboardDocumentIcon,
-  XMarkIcon,
-  BookOpenIcon,
-  SignalIcon,
-  UserGroupIcon,
-  ClipboardDocumentListIcon,
-  BuildingStorefrontIcon,
-  TruckIcon,
-  MapPinIcon,
-  MapIcon,
-} from "@heroicons/react/24/outline";
+import { IconPlus as PlusIcon, IconKey as KeyIcon, IconDeviceMobile as DevicePhoneMobileIcon, IconRefresh as ArrowPathIcon, IconCircleX as XCircleIcon, IconCircleCheck as CheckCircleIcon, IconSearch as MagnifyingGlassIcon, IconCloud as CloudIcon, IconShieldCheck as ShieldCheckIcon, IconClipboard as ClipboardDocumentIcon, IconX as XMarkIcon, IconBook as BookOpenIcon, IconAntennaBars5 as SignalIcon, IconUsersGroup as UserGroupIcon, IconClipboardList as ClipboardDocumentListIcon, IconBuildingStore as BuildingStorefrontIcon, IconTruck as TruckIcon, IconMapPin as MapPinIcon, IconMap as MapIcon } from "@tabler/icons-react";
 import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
 import BookerOrderRequests from "./OrderRequests.jsx";

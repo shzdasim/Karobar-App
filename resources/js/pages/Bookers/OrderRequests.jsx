@@ -19,16 +19,7 @@ import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { HistoryIcon, ReceiptsIcon, ViewIcon } from "@/components/ActionIcons.jsx";
-import {
-  ClipboardDocumentListIcon,
-  ArrowPathIcon,
-  XCircleIcon,
-  CheckCircleIcon,
-  MagnifyingGlassIcon,
-  XMarkIcon,
-  ExclamationTriangleIcon,
-  TruckIcon,
-} from "@heroicons/react/24/outline";
+import { IconClipboardList as ClipboardDocumentListIcon, IconRefresh as ArrowPathIcon, IconCircleX as XCircleIcon, IconCircleCheck as CheckCircleIcon, IconSearch as MagnifyingGlassIcon, IconX as XMarkIcon, IconAlertTriangle as ExclamationTriangleIcon, IconTruck as TruckIcon } from "@tabler/icons-react";
 import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
 import { mapDeskOrderToInvoiceRequest } from "./orderRequestInvoiceItems.js";
