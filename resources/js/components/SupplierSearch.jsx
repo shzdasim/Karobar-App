@@ -1,13 +1,7 @@
 // resources/js/components/SupplierSearch.jsx
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import axios from "axios";
-import {
-  MagnifyingGlassIcon,
-  ArrowPathIcon,
-  BuildingStorefrontIcon,
-  MapPinIcon,
-  PhoneIcon,
-} from "@heroicons/react/24/solid";
+import { IconSearch as MagnifyingGlassIcon, IconRefresh as ArrowPathIcon, IconBuildingStore as BuildingStorefrontIcon, IconMapPin as MapPinIcon, IconPhone as PhoneIcon } from "@tabler/icons-react";
 import { GlassCard, GlassToolbar } from "@/components/Glass";
 
 /* ─────────────── Helpers ─────────────── */

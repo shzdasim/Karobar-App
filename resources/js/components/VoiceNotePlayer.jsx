@@ -14,7 +14,7 @@
 // pseudo-waveform seeded by message id (pseudoWaveform), so the track is
 // never a flat line and never changes shape between renders.
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { MicrophoneIcon, PauseIcon, PlayIcon } from "@heroicons/react/24/solid";
+import { IconMicrophone as MicrophoneIcon, IconPlayerPause as PauseIcon, IconPlayerPlay as PlayIcon } from "@tabler/icons-react";
 import { formatVoiceTime, pseudoWaveform, samplePeaks } from "./voiceNoteUtils.js";
 
 const BAR_COUNT = 40;

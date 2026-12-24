@@ -1,10 +1,5 @@
 import React, { useRef, useEffect } from "react";
-import {
-  ExclamationTriangleIcon,
-  BanknotesIcon,
-  XMarkIcon,
-  ArrowRightIcon,
-} from "@heroicons/react/24/solid";
+import { IconAlertTriangle as ExclamationTriangleIcon, IconCash as BanknotesIcon, IconX as XMarkIcon, IconArrowRight as ArrowRightIcon } from "@tabler/icons-react";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import { useTheme } from "@/context/ThemeContext.jsx";
 

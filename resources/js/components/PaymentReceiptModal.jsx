@@ -1,12 +1,5 @@
 import React, { useMemo, useRef, useState } from "react";
-import {
-  XMarkIcon,
-  PrinterIcon,
-  CheckCircleIcon,
-  ArrowUturnLeftIcon,
-  DocumentTextIcon,
-  ShareIcon,
-} from "@heroicons/react/24/solid";
+import { IconX as XMarkIcon, IconPrinter as PrinterIcon, IconCircleCheck as CheckCircleIcon, IconArrowBackUp as ArrowUturnLeftIcon, IconFileText as DocumentTextIcon, IconShare as ShareIcon } from "@tabler/icons-react";
 import { GlassCard } from "@/components/Glass.jsx";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import { useTheme } from "@/context/ThemeContext.jsx";

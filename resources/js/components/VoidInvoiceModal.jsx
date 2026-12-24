@@ -1,9 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import {
-  ExclamationTriangleIcon,
-  XMarkIcon,
-  ArrowPathIcon,
-} from "@heroicons/react/24/outline";
+import { IconAlertTriangle as ExclamationTriangleIcon, IconX as XMarkIcon, IconRefresh as ArrowPathIcon } from "@tabler/icons-react";
 
 export default function VoidInvoiceModal({
   isOpen,

@@ -3,12 +3,7 @@ import axios from "axios";
 import Select from "react-select";
 import toast from "react-hot-toast";
 import { DeleteIcon, EditIcon } from "@/components/ActionIcons.jsx";
-import {
-  XMarkIcon,
-  ArrowsRightLeftIcon,
-  BuildingStorefrontIcon,
-  PlusIcon,
-} from "@heroicons/react/24/outline";
+import { IconX as XMarkIcon, IconArrowsExchange as ArrowsRightLeftIcon, IconBuildingStore as BuildingStorefrontIcon, IconPlus as PlusIcon } from "@tabler/icons-react";
 import { GlassInput } from "@/components/Glass.jsx";
 
 export const LOCATION_TYPE_OPTIONS = [

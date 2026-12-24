@@ -3,19 +3,7 @@ import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
 import { scheduleSearchFocus } from "@/utils/searchModalFocus.js";
 import React, { useEffect, useRef, useState } from "react";
 import axios from "axios";
-import {
-  MagnifyingGlassIcon,
-  ArrowPathIcon,
-  ExclamationTriangleIcon,
-  ArrowTopRightOnSquareIcon,
-  PhotoIcon,
-  TagIcon,
-  FolderIcon,
-  Squares2X2Icon,
-  XMarkIcon,
-  CubeIcon,
-  BuildingStorefrontIcon,
-} from "@heroicons/react/24/solid";
+import { IconSearch as MagnifyingGlassIcon, IconRefresh as ArrowPathIcon, IconAlertTriangle as ExclamationTriangleIcon, IconExternalLink as ArrowTopRightOnSquareIcon, IconPhoto as PhotoIcon, IconTag as TagIcon, IconFolder as FolderIcon, IconLayoutGrid as Squares2X2Icon, IconX as XMarkIcon, IconBox as CubeIcon, IconBuildingStore as BuildingStorefrontIcon } from "@tabler/icons-react";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import { useTheme } from "@/context/ThemeContext.jsx";
 

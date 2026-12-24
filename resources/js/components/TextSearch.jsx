@@ -1,4 +1,4 @@
-import { MagnifyingGlassIcon } from "@heroicons/react/24/solid";
+import { IconSearch as MagnifyingGlassIcon } from "@tabler/icons-react";
 import { GlassInput } from "./Glass.jsx";
 
 /**

@@ -1,16 +1,7 @@
 import React, { useState, useEffect } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  XMarkIcon,
-  PaperAirplaneIcon,
-  CheckCircleIcon,
-  ExclamationTriangleIcon,
-  ArrowPathIcon,
-  BellAlertIcon,
-  CalendarDaysIcon,
-  LanguageIcon,
-} from "@heroicons/react/24/solid";
+import { IconX as XMarkIcon, IconSend as PaperAirplaneIcon, IconCircleCheck as CheckCircleIcon, IconAlertTriangle as ExclamationTriangleIcon, IconRefresh as ArrowPathIcon, IconBellRinging as BellAlertIcon, IconCalendarStats as CalendarDaysIcon, IconLanguage as LanguageIcon } from "@tabler/icons-react";
 import { GlassInput } from "@/components/Glass.jsx";
 import DraggableDocument from "@/components/DraggableDocument.jsx";
 

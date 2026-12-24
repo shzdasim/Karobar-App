@@ -24,15 +24,7 @@ import {
   DEFAULT_STICKER_CONFIG,
 } from "@/components/settings/PharmacyClinicalSetting.jsx";
 import { printHtmlViaIframe, printUrlViaIframe } from "@/utils/printHelper.js";
-import {
-  PrinterIcon,
-  XMarkIcon,
-  DocumentTextIcon,
-  PhotoIcon,
-  TrashIcon,
-  CheckCircleIcon,
-  ArrowTopRightOnSquareIcon,
-} from "@heroicons/react/24/outline";
+import { IconPrinter as PrinterIcon, IconX as XMarkIcon, IconFileText as DocumentTextIcon, IconPhoto as PhotoIcon, IconTrash as TrashIcon, IconCircleCheck as CheckCircleIcon, IconExternalLink as ArrowTopRightOnSquareIcon } from "@tabler/icons-react";
 
 const FREQUENCY_OPTIONS = [
   { value: "1 + 0 + 1", label: "1+0+1 • صبح اور شام (Morning & Night)" },

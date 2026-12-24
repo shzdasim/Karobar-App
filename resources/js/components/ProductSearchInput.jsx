@@ -10,12 +10,7 @@ import React, {
 } from "react";
 import axios from "axios";
 import { createPortal } from "react-dom";
-import {
-  MagnifyingGlassIcon,
-  CubeIcon,
-  TagIcon,
-  XMarkIcon,
-} from "@heroicons/react/24/solid";
+import { IconSearch as MagnifyingGlassIcon, IconBox as CubeIcon, IconTag as TagIcon, IconX as XMarkIcon } from "@tabler/icons-react";
 import { GlassToolbar } from "@/components/Glass";
 import { scheduleSearchFocus } from "@/utils/searchModalFocus.js";
 import {

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import { PaperAirplaneIcon, XMarkIcon } from "@heroicons/react/24/outline";
+import { IconSend as PaperAirplaneIcon, IconX as XMarkIcon } from "@tabler/icons-react";
 
 // ShareDocumentModal — small send popup (Malik, 2026-12-17: "only number
 // popup + Send"). Opening it fetches document METADATA only (recipient

@@ -3,17 +3,7 @@ import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
-import {
-  XMarkIcon,
-  BanknotesIcon,
-  CreditCardIcon,
-  BuildingLibraryIcon,
-  DocumentCheckIcon,
-  DevicePhoneMobileIcon,
-  EllipsisHorizontalCircleIcon,
-  CheckIcon,
-  SparklesIcon,
-} from "@heroicons/react/24/solid";
+import { IconX as XMarkIcon, IconCash as BanknotesIcon, IconCreditCard as CreditCardIcon, IconBuildingBank as BuildingLibraryIcon, IconFileCheck as DocumentCheckIcon, IconDeviceMobile as DevicePhoneMobileIcon, IconDotsCircleHorizontal as EllipsisHorizontalCircleIcon, IconCheck as CheckIcon, IconSparkles as SparklesIcon } from "@tabler/icons-react";
 import { GlassCard, GlassInput } from "@/components/Glass.jsx";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import { useTheme } from "@/context/ThemeContext.jsx";

@@ -24,7 +24,7 @@ import FilePondPluginFileValidateType from "filepond-plugin-file-validate-type";
 import FilePondPluginFileValidateSize from "filepond-plugin-file-validate-size";
 import "filepond/dist/filepond.min.css";
 import "filepond-plugin-image-preview/dist/filepond-plugin-image-preview.css";
-import { DocumentIcon, TrashIcon, EyeIcon, ArrowDownTrayIcon, XMarkIcon, PlusIcon, ChevronDownIcon, PaperClipIcon } from "@heroicons/react/24/outline";
+import { IconFile as DocumentIcon, IconTrash as TrashIcon, IconEye as EyeIcon, IconDownload as ArrowDownTrayIcon, IconX as XMarkIcon, IconPlus as PlusIcon, IconChevronDown as ChevronDownIcon, IconPaperclip as PaperClipIcon } from "@tabler/icons-react";
 import PdfViewerModal from "./PdfViewerModal.jsx";
 
 registerPlugin(FilePondPluginImagePreview, FilePondPluginFileValidateType, FilePondPluginFileValidateSize);

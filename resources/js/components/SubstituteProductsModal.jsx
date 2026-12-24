@@ -1,13 +1,6 @@
 import React, { useEffect, useState } from "react";
 import axios from "axios";
-import {
-  XMarkIcon,
-  ArrowsRightLeftIcon,
-  PlusIcon,
-  CubeIcon,
-  SparklesIcon,
-  MapPinIcon,
-} from "@heroicons/react/24/solid";
+import { IconX as XMarkIcon, IconArrowsExchange as ArrowsRightLeftIcon, IconPlus as PlusIcon, IconBox as CubeIcon, IconSparkles as SparklesIcon, IconMapPin as MapPinIcon } from "@tabler/icons-react";
 import { useTheme } from "@/context/ThemeContext";
 import { useCurrency } from "@/context/CurrencyContext";
 
