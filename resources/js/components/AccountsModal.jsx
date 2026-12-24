@@ -2,24 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from "react"
 import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
 import axios from "axios";
 import Select from "react-select";
-import {
-  XMarkIcon,
-  BanknotesIcon,
-  BuildingLibraryIcon,
-  CreditCardIcon,
-  DevicePhoneMobileIcon,
-  ArrowsRightLeftIcon,
-  ArrowDownLeftIcon,
-  ArrowUpRightIcon,
-  PlusCircleIcon,
-  DocumentTextIcon,
-  ArrowPathIcon,
-  CheckCircleIcon,
-  ExclamationTriangleIcon,
-  MagnifyingGlassIcon,
-  SparklesIcon,
-  TrashIcon,
-} from "@heroicons/react/24/solid";
+import { IconX as XMarkIcon, IconCash as BanknotesIcon, IconBuildingBank as BuildingLibraryIcon, IconCreditCard as CreditCardIcon, IconDeviceMobile as DevicePhoneMobileIcon, IconArrowsExchange as ArrowsRightLeftIcon, IconArrowDownLeft as ArrowDownLeftIcon, IconArrowUpRight as ArrowUpRightIcon, IconCirclePlus as PlusCircleIcon, IconFileText as DocumentTextIcon, IconRefresh as ArrowPathIcon, IconCircleCheck as CheckCircleIcon, IconAlertTriangle as ExclamationTriangleIcon, IconSearch as MagnifyingGlassIcon, IconSparkles as SparklesIcon, IconTrash as TrashIcon } from "@tabler/icons-react";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import AccountIcon from "./AccountIcon.jsx";

@@ -1,11 +1,5 @@
 import React from "react";
-import {
-  BanknotesIcon,
-  BuildingLibraryIcon,
-  CreditCardIcon,
-  DevicePhoneMobileIcon,
-  WalletIcon,
-} from "@heroicons/react/24/solid";
+import { IconCash as BanknotesIcon, IconBuildingBank as BuildingLibraryIcon, IconCreditCard as CreditCardIcon, IconDeviceMobile as DevicePhoneMobileIcon, IconWallet as WalletIcon } from "@tabler/icons-react";
 
 // SVG Brand Logos & Emblems for Pakistani Banks and Digital Wallets
 export function AccountIcon({ icon, code, type, className = "w-6 h-6", size = 24 }) {
