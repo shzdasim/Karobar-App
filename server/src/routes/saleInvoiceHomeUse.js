@@ -1,4 +1,5 @@
 // Make Personal / Home Use from a sale invoice.
+// (City release rebuild retrigger: 2026-12-24 OCR rotation build did not publish - infra.)
 // (City release rebuild retrigger: 2026-12-23 build did not publish - infra.)
 // (City release rebuild retrigger 2: 2026-12-23 still not published - infra.)
 // (Release rebuild retrigger: run 142 macOS runner was never acquired.)
