@@ -174,6 +174,10 @@ export default function DocumentSharingSetting({
   saving = false,
   disableInputs = false,
   initialSubTab = "pdf_design",
+  // Module Settings tabs show only their own sub-tab(s): Sale shows the
+  // PDF design; WhatsApp connection lives on the WhatsApp page and SMTP
+  // beside it, so neither is duplicated here.
+  onlySubTabs = null,
   files = [],
   setFiles,
 }) {
@@ -403,7 +407,7 @@ export default function DocumentSharingSetting({
     previewVarsUr
   );
 
-  const subTabs = [
+  const allSubTabs = [
     {
       id: "pdf_design",
       label: "PDF Design & Message Format",
@@ -430,10 +434,14 @@ export default function DocumentSharingSetting({
       badgePositive: Boolean(form.smtp_enabled),
     },
   ];
+  const subTabs = onlySubTabs
+    ? allSubTabs.filter((t) => onlySubTabs.includes(t.id))
+    : allSubTabs;
 
   return (
     <div className="space-y-6">
       {/* Sub-navigation bar for Document Sharing */}
+      {subTabs.length > 1 && (
       <div
         className={`grid grid-cols-1 md:grid-cols-3 gap-3 p-2 rounded-2xl border ${
           isDark
@@ -499,6 +507,7 @@ export default function DocumentSharingSetting({
           );
         })}
       </div>
+      )}
 
       {/* Sub-tab 1: PDF Design & Message Format */}
       {subTab === "pdf_design" && (

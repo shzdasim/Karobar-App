@@ -23,16 +23,23 @@ test("datepicker: react-datepicker only in the lazy calendar chunk", () => {
 
 test("settings: every tab component is lazy, shell keeps tabs/search/hash", () => {
   const s = read("resources/js/pages/Setting.jsx");
+  const panel = read("resources/js/components/settings/ModuleSettingsPanel.jsx");
   for (const name of [
-    "GeneralSetting", "SaleSystemSetting", "ThemeSetting", "PrinterSetting",
-    "ServerDashboard", "UserManual", "DocumentSharingSetting", "CubeAiSetting",
-    "ImageFinderSetting", "LicenseSetting", "OperatorPinSetting",
-    "PharmacyClinicalSetting", "FbrSetting", "LoyaltySetting",
-    "InsuranceSetting", "HomeUseSetting", "AdvanceTaxSetting",
-    "ZakatSetting", "RefillSetting",
+    "GeneralSetting", "ThemeSetting",
+    "ServerDashboard", "UserManual", "CubeAiSetting", "LicenseSetting",
   ]) {
     assert.match(s, new RegExp(`const ${name} = lazy\\(`), name);
     assert.doesNotMatch(s, new RegExp(`^import ${name} from`, "m"), name);
+  }
+  // Module Settings sections are lazy in the module panel.
+  for (const name of [
+    "SaleSystemSetting", "PrinterSetting", "DocumentSharingSetting",
+    "ImageFinderSetting", "OperatorPinSetting", "PharmacyClinicalSetting",
+    "FbrSetting", "LoyaltySetting", "InsuranceSetting", "HomeUseSetting",
+    "AdvanceTaxSetting", "ZakatSetting", "RefillSetting",
+  ]) {
+    assert.match(panel, new RegExp(`const ${name} = lazy\\(`), name);
+    assert.doesNotMatch(panel, new RegExp(`^import ${name} from`, "m"), name);
   }
   assert.doesNotMatch(s, /from "react-filepond"/);
   assert.match(s, /<Suspense/);

@@ -136,9 +136,9 @@ test('Settings: Clinical Checks Off/Warn/Enforce cards, default Off, rules edito
   // Old standalone toggle is gone (legacy flag only kept in step).
   assert.doesNotMatch(pharmacy, /"Drug Interaction Warnings"/);
 
-  const page = read('resources/js/pages/Setting.jsx');
+  const page = read('resources/js/components/settings/settingsForm.js');
   assert.match(page, /clinical_check_mode: "off"/);
-  assert.match(page, /fd\.append\("clinical_check_mode"/);
+  assert.match(page, /appendField\(fd, fields, "clinical_check_mode"/);
 
   const rules = read('resources/js/components/settings/ClinicalInteractionRules.jsx');
   assert.match(rules, /axios\.get\("\/api\/clinical\/interaction-rules"\)/);

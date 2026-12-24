@@ -4,7 +4,7 @@ import axios from "axios";
 import Select from "react-select";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import toast from "react-hot-toast";
-import { IconCirclePlus as PlusCircleIcon, IconUpload as ArrowUpTrayIcon, IconLayoutGrid as Squares2X2Icon, IconRefresh as ArrowPathIcon, IconBox as CubeIcon, IconAlertTriangle as ExclamationTriangleIcon, IconX as XMarkIcon, IconPhoto as PhotoIcon } from "@tabler/icons-react";
+import { IconCirclePlus as PlusCircleIcon, IconUpload as ArrowUpTrayIcon, IconLayoutGrid as Squares2X2Icon, IconRefresh as ArrowPathIcon, IconBox as CubeIcon, IconAlertTriangle as ExclamationTriangleIcon, IconX as XMarkIcon, IconPhoto as PhotoIcon, IconSettings as CogIcon } from "@tabler/icons-react";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { hasShortcutModifier } from "@/utils/shortcutRegistry.js";
 
@@ -27,6 +27,10 @@ import useRovingTabs from "@/hooks/useRovingTabs.js";
 // Lazy so the products list does not pay for it until the tab is opened.
 const ProductImagesBatch = lazy(() =>
   import("../ImageFinder/index.jsx").then((m) => ({ default: m.ImageFinderBatch }))
+);
+// Settings tab beside Products: pharmacy/Rx, stickers, refills, image finder.
+const ProductSettingsTab = lazy(() =>
+  import("@/components/settings/ModuleSettingsPanel.jsx")
 );
 
 /** ---- helpers ---- */
@@ -75,10 +79,14 @@ export default function ProductsIndex() {
   // search filters
   const [search, setSearch] = useState("");
 
-  // Tabs: Products | Product Images (?tab=images; /image-finder redirects here)
+  // Tabs: Products | Product Images | Settings (?tab=images|settings;
+  // /image-finder redirects here)
   const [searchParams] = useSearchParams();
-  const activeTab = searchParams.get("tab") === "images" ? "images" : "products";
+  const activeTab = ["images", "settings"].includes(searchParams.get("tab"))
+    ? searchParams.get("tab")
+    : "products";
   const isImagesTab = activeTab === "images";
+  const isSettingsTab = activeTab === "settings";
 
   // Low-stock filter (enabled via /products?low_stock=1)
   const [lowStockOnly, setLowStockOnly] = useState(() => searchParams.get("low_stock") === "1");
@@ -392,7 +400,7 @@ useEffect(() => {
     || has("brand.view") || has("brand.update"));
   const switchTab = (tab) => {
     const sp = new URLSearchParams(searchParams);
-    if (tab === "images") sp.set("tab", "images");
+    if (tab === "images" || tab === "settings") sp.set("tab", tab);
     else sp.delete("tab");
     const qs = sp.toString();
     navigate(`/products${qs ? `?${qs}` : ""}`);
@@ -402,6 +410,7 @@ useEffect(() => {
       {[
         ["products", "Products", CubeIcon],
         ["images", "Product Images", PhotoIcon],
+        ["settings", "Settings", CogIcon],
       ].map(([value, label, Icon]) => (
         <button
           key={value}
@@ -429,6 +438,16 @@ useEffect(() => {
   );
 
   if (permsLoading) return <div className="p-6">Loading…</div>;
+  if (isSettingsTab) {
+    return (
+      <div className="products-page">
+        {tabsBar}
+        <Suspense fallback={<div className="p-6 text-sm font-semibold">Loading Product Settings…</div>}>
+          <ProductSettingsTab module="products" />
+        </Suspense>
+      </div>
+    );
+  }
   if (isImagesTab) {
     return (
       <div className="products-page">

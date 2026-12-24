@@ -184,7 +184,7 @@ export default function RefillsPage() {
           Enable them in Settings → Pharmacy &amp; Compliance to detect due
           refills and work the queue. Nothing is ever sent automatically.
         </p>
-        <Link to="/settings#pharmacy_clinical" className={`${btn} bg-teal-600 text-white`}>Open Settings</Link>
+        <Link to="/products?tab=settings" className={`${btn} bg-teal-600 text-white`}>Open Settings</Link>
       </div>
     );
   }

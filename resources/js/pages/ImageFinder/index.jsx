@@ -327,7 +327,7 @@ export function ImageFinderBatch({ embedded = false } = {}) {
           <button type="button" className={btnGhost} onClick={() => loadBatch({ resetExclude: true })} disabled={loading || Boolean(busy)}>
             Start over
           </button>
-          <Link to="/settings#cube" className={btnGhost}>
+          <Link to="/products?tab=settings" className={btnGhost}>
             <Cog6ToothIcon className="w-4 h-4" /> Settings
           </Link>
         </div>
@@ -346,11 +346,11 @@ export function ImageFinderBatch({ embedded = false } = {}) {
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-sm">
           <ExclamationTriangleIcon className="w-5 h-5 shrink-0 text-amber-700 dark:text-amber-300" />
           <p className="flex-1">
-            Image Finder is switched <strong>off</strong>. Turn it on in Settings
+            Image Finder is switched <strong>off</strong>. Turn it on in Products → Settings
             before searching — the default no-API chain needs no key, no signup
             and no setup.
           </p>
-          <Link to="/settings#cube" className={`${btn} bg-amber-600 hover:bg-amber-700 text-white`}>
+          <Link to="/products?tab=settings" className={`${btn} bg-amber-600 hover:bg-amber-700 text-white`}>
             Open Image Finder settings
           </Link>
         </div>

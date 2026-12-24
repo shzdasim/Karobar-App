@@ -90,12 +90,12 @@ test('Settings has no WhatsApp connection panel; PDF sharing under Printing', ()
 
 // --- (3b) Settings must not clobber whatsapp_* connection fields --------
 test('Settings form does not post whatsapp connection fields (no clobber)', () => {
-  const setting = readSrc('resources/js/pages/Setting.jsx');
-  assert.doesNotMatch(setting, /fd\.append\("whatsapp_enabled"/);
-  assert.doesNotMatch(setting, /fd\.append\("whatsapp_provider"/);
-  assert.doesNotMatch(setting, /fd\.append\(\s*"whatsapp_media_retention_days"/);
-  // Message templates (PDF sharing) still save from Settings.
-  assert.match(setting, /fd\.append\("whatsapp_message_en"/);
+  const setting = readSrc('resources/js/components/settings/settingsForm.js');
+  assert.doesNotMatch(setting, /appendField\(fd, fields, "whatsapp_enabled"/);
+  assert.doesNotMatch(setting, /appendField\(fd, fields, "whatsapp_provider"/);
+  assert.doesNotMatch(setting, /appendField\(fd, fields,\s*"whatsapp_media_retention_days"/);
+  // Message templates (PDF sharing) still save from Sale Settings.
+  assert.match(setting, /appendField\(fd, fields, "whatsapp_message_en"/);
 });
 
 // --- (1b/2b) Server data path + auto-start rule, pinned at the source -------

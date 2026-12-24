@@ -51,8 +51,8 @@ test('FBR settings: default saleType/rate/uom fields + honest copy + 72h IRIS', 
   assert.match(src, /only after FBR\s+accepts|Only after FBR/);
 });
 
-test('Setting.jsx loads + saves the FBR defaults', () => {
-  const src = read('resources/js/pages/Setting.jsx');
+test('settings form loads + saves the FBR defaults (Finance Tax & FBR tab)', () => {
+  const src = read('resources/js/components/settings/settingsForm.js');
   for (const f of ['fbr_default_sale_type', 'fbr_default_rate', 'fbr_default_uom']) {
     assert.ok((src.match(new RegExp(f, 'g')) || []).length >= 3, f);
   }
