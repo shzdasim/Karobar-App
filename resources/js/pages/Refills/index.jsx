@@ -9,15 +9,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { Link, useNavigate } from "react-router-dom";
-import {
-  ArrowPathIcon,
-  ChatBubbleLeftRightIcon,
-  PhoneIcon,
-  CheckCircleIcon,
-  ShoppingCartIcon,
-  ChartBarIcon,
-  PlusIcon,
-} from "@heroicons/react/24/solid";
+import { IconRefresh as ArrowPathIcon, IconMessages as ChatBubbleLeftRightIcon, IconPhone as PhoneIcon, IconCircleCheck as CheckCircleIcon, IconShoppingCart as ShoppingCartIcon, IconChartBar as ChartBarIcon, IconPlus as PlusIcon } from "@tabler/icons-react";
 import { dueLabel, BUCKET_LABELS } from "@/utils/refill.js";
 import useDebouncedValue from "@/hooks/useDebouncedValue.js";
 import WhatsAppSendConfirm from "@/components/WhatsAppSendConfirm.jsx";

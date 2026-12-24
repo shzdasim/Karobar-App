@@ -5,27 +5,7 @@ import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "
 import { Link, useNavigate } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  ArrowPathIcon,
-  ArrowUturnLeftIcon,
-  BanknotesIcon,
-  BuildingStorefrontIcon,
-  CalculatorIcon,
-  ClipboardDocumentListIcon,
-  CubeIcon,
-  ExclamationTriangleIcon,
-  HandRaisedIcon,
-  MagnifyingGlassIcon,
-  MinusIcon,
-  PlayCircleIcon,
-  PlusIcon,
-  PrinterIcon,
-  ShoppingCartIcon,
-  SparklesIcon,
-  TagIcon,
-  TruckIcon,
-  XMarkIcon,
-} from "@heroicons/react/24/outline";
+import { IconRefresh as ArrowPathIcon, IconArrowBackUp as ArrowUturnLeftIcon, IconCash as BanknotesIcon, IconBuildingStore as BuildingStorefrontIcon, IconCalculator as CalculatorIcon, IconClipboardList as ClipboardDocumentListIcon, IconBox as CubeIcon, IconAlertTriangle as ExclamationTriangleIcon, IconHandStop as HandRaisedIcon, IconSearch as MagnifyingGlassIcon, IconMinus as MinusIcon, IconPlayerPlay as PlayCircleIcon, IconPlus as PlusIcon, IconPrinter as PrinterIcon, IconShoppingCart as ShoppingCartIcon, IconSparkles as SparklesIcon, IconTag as TagIcon, IconTruck as TruckIcon, IconX as XMarkIcon } from "@tabler/icons-react";
 import { usePermissions } from "@/api/usePermissions.js";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import BrandSearch from "../components/BrandSearch.jsx";

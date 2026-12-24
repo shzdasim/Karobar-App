@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import { ReceiptPercentIcon } from "@heroicons/react/24/solid";
+import { IconReceiptTax as ReceiptPercentIcon } from "@tabler/icons-react";
 import { ATL_LABELS, normalizeAtlStatus } from "@/utils/advanceTax.js";
 
 const fmtRs = (v) =>

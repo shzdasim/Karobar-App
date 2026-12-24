@@ -11,22 +11,7 @@ import { usePermissions } from "@/api/usePermissions";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import ProductSearchInput from "../components/ProductSearchInput";
-import {
-  ClipboardDocumentListIcon,
-  PlusIcon,
-  BuildingStorefrontIcon,
-  MagnifyingGlassIcon,
-  ArrowsUpDownIcon,
-  CalendarIcon,
-  TruckIcon,
-  BanknotesIcon,
-  CubeIcon,
-  ExclamationTriangleIcon,
-  CheckCircleIcon,
-  XMarkIcon,
-  ArrowPathIcon,
-  CalculatorIcon,
-} from "@heroicons/react/24/outline";
+import { IconClipboardList as ClipboardDocumentListIcon, IconPlus as PlusIcon, IconBuildingStore as BuildingStorefrontIcon, IconSearch as MagnifyingGlassIcon, IconArrowsSort as ArrowsUpDownIcon, IconCalendar as CalendarIcon, IconTruck as TruckIcon, IconCash as BanknotesIcon, IconBox as CubeIcon, IconAlertTriangle as ExclamationTriangleIcon, IconCircleCheck as CheckCircleIcon, IconX as XMarkIcon, IconRefresh as ArrowPathIcon, IconCalculator as CalculatorIcon } from "@tabler/icons-react";
 import SupplierSearch from "../components/SupplierSearch";
 import ShareDocumentModal from "../components/ShareDocumentModal";
 import RowActionsMenu from "@/components/RowActionsMenu.jsx";

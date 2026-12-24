@@ -8,7 +8,7 @@ import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 import { useState, useEffect, useRef, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
-import { TrashIcon, PlusIcon, ArrowUturnLeftIcon } from "@heroicons/react/24/outline";
+import { IconTrash as TrashIcon, IconPlus as PlusIcon, IconArrowBackUp as ArrowUturnLeftIcon } from "@tabler/icons-react";
 import toast from "react-hot-toast";
 import Select from "react-select";
 
