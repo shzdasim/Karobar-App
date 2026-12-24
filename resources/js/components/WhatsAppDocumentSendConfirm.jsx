@@ -20,12 +20,7 @@ import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  XMarkIcon,
-  ArrowPathIcon,
-  CheckCircleIcon,
-  PaperAirplaneIcon,
-} from "@heroicons/react/24/outline";
+import { IconX as XMarkIcon, IconRefresh as ArrowPathIcon, IconCircleCheck as CheckCircleIcon, IconSend as PaperAirplaneIcon } from "@tabler/icons-react";
 import { documentTypeLabel } from "@/utils/karobarDocumentDrag.js";
 import {
   buildShareWhatsAppPayload,

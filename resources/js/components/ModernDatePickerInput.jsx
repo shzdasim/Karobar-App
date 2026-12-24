@@ -2,7 +2,7 @@
 // lightweight placeholder, and again inside react-datepicker once the
 // calendar chunk loads — identical markup/classes either way.
 import React from "react";
-import { CalendarDaysIcon } from "@heroicons/react/24/outline";
+import { IconCalendarStats as CalendarDaysIcon } from "@tabler/icons-react";
 
 export const SIZE_CLASS_MAP = {
   h6: "modern-datepicker-input-h6",

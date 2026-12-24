@@ -1,11 +1,5 @@
 import React from "react";
-import {
-  ArrowPathIcon,
-  CheckCircleIcon,
-  ExclamationCircleIcon,
-  BookmarkSquareIcon,
-  ClockIcon,
-} from "@heroicons/react/24/outline";
+import { IconRefresh as ArrowPathIcon, IconCircleCheck as CheckCircleIcon, IconAlertCircle as ExclamationCircleIcon, IconBookmark as BookmarkSquareIcon, IconClock as ClockIcon } from "@tabler/icons-react";
 import { useTheme } from "@/context/ThemeContext.jsx";
 
 export default function InvoiceDraftIndicator({

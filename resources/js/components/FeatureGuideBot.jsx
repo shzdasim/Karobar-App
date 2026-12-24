@@ -10,33 +10,7 @@ import React, {
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
 import axios from "axios";
-import {
-  SparklesIcon,
-  XMarkIcon,
-  Squares2X2Icon,
-  CheckCircleIcon,
-  CheckIcon,
-  BoltIcon,
-  CommandLineIcon,
-  ArrowTopRightOnSquareIcon,
-  MagnifyingGlassIcon,
-  PaperAirplaneIcon,
-  ArrowPathIcon,
-  QuestionMarkCircleIcon,
-  ArrowsPointingOutIcon,
-  ArrowsPointingInIcon,
-  ChevronLeftIcon,
-  ExclamationTriangleIcon,
-  LightBulbIcon,
-  ChatBubbleLeftRightIcon,
-  BookOpenIcon,
-  ShieldCheckIcon,
-  PencilSquareIcon,
-  ClipboardDocumentIcon,
-  PlayIcon,
-  MapPinIcon,
-  BeakerIcon,
-} from "@heroicons/react/24/outline";
+import { IconSparkles as SparklesIcon, IconX as XMarkIcon, IconLayoutGrid as Squares2X2Icon, IconCircleCheck as CheckCircleIcon, IconCheck as CheckIcon, IconBolt as BoltIcon, IconTerminal2 as CommandLineIcon, IconExternalLink as ArrowTopRightOnSquareIcon, IconSearch as MagnifyingGlassIcon, IconSend as PaperAirplaneIcon, IconRefresh as ArrowPathIcon, IconHelpCircle as QuestionMarkCircleIcon, IconArrowsMaximize as ArrowsPointingOutIcon, IconArrowsMinimize as ArrowsPointingInIcon, IconChevronLeft as ChevronLeftIcon, IconAlertTriangle as ExclamationTriangleIcon, IconBulb as LightBulbIcon, IconMessages as ChatBubbleLeftRightIcon, IconBook as BookOpenIcon, IconShieldCheck as ShieldCheckIcon, IconPencil as PencilSquareIcon, IconClipboard as ClipboardDocumentIcon, IconPlayerPlay as PlayIcon, IconMapPin as MapPinIcon, IconFlask as BeakerIcon } from "@tabler/icons-react";
 import FormulationFinderPanel from "./FormulationFinderPanel.jsx";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import {

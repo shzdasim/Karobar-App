@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import { ChevronDownIcon, ChevronUpIcon, DocumentMagnifyingGlassIcon, XMarkIcon } from "@heroicons/react/24/solid";
+import { IconChevronDown as ChevronDownIcon, IconChevronUp as ChevronUpIcon, IconFileSearch as DocumentMagnifyingGlassIcon, IconX as XMarkIcon } from "@tabler/icons-react";
 
 /*
  * Purchase invoice OCR (Phase 1 frontend).

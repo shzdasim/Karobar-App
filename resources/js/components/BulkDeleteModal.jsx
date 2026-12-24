@@ -1,7 +1,7 @@
 import { useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import { ShieldExclamationIcon, XMarkIcon } from "@heroicons/react/24/solid";
+import { IconShieldExclamation as ShieldExclamationIcon, IconX as XMarkIcon } from "@tabler/icons-react";
 import { GlassCard, GlassSectionHeader, GlassInput, GlassBtn } from "./Glass.jsx";
 
 /**

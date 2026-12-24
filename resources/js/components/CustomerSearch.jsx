@@ -2,14 +2,7 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  MagnifyingGlassIcon,
-  ArrowPathIcon,
-  UserIcon,
-  MapPinIcon,
-  PhoneIcon,
-  PlusCircleIcon,
-} from "@heroicons/react/24/solid";
+import { IconSearch as MagnifyingGlassIcon, IconRefresh as ArrowPathIcon, IconUser as UserIcon, IconMapPin as MapPinIcon, IconPhone as PhoneIcon, IconCirclePlus as PlusCircleIcon } from "@tabler/icons-react";
 import { GlassCard, GlassToolbar } from "@/components/Glass";
 
 /* ─────────────── List Row ─────────────── */

@@ -2,21 +2,7 @@
 import React, { Suspense, lazy, useEffect, useRef, useState, useMemo, useCallback } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext.jsx";
-import {
-  ClockIcon,
-  BellIcon,
-  Bars3Icon,
-  BanknotesIcon,
-  BuildingLibraryIcon,
-  MagnifyingGlassIcon,
-  CommandLineIcon,
-  ChatBubbleLeftRightIcon,
-  CubeIcon,
-  ExclamationTriangleIcon,
-  HandRaisedIcon,
-  XMarkIcon,
-  ArrowPathIcon,
-} from "@heroicons/react/24/solid";
+import { IconClock as ClockIcon, IconBell as BellIcon, IconMenu2 as Bars3Icon, IconCash as BanknotesIcon, IconBuildingBank as BuildingLibraryIcon, IconSearch as MagnifyingGlassIcon, IconTerminal2 as CommandLineIcon, IconMessages as ChatBubbleLeftRightIcon, IconBox as CubeIcon, IconAlertTriangle as ExclamationTriangleIcon, IconHandStop as HandRaisedIcon, IconX as XMarkIcon, IconRefresh as ArrowPathIcon } from "@tabler/icons-react";
 import toast from "react-hot-toast";
 import { useLicense } from "@/context/LicenseContext.jsx";
 import { useTheme } from "@/context/ThemeContext.jsx";

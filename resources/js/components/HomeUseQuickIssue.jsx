@@ -4,7 +4,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import { HomeIcon, MagnifyingGlassIcon, TrashIcon, XMarkIcon } from "@heroicons/react/24/solid";
+import { IconHome as HomeIcon, IconSearch as MagnifyingGlassIcon, IconTrash as TrashIcon, IconX as XMarkIcon } from "@tabler/icons-react";
 import { TREATMENT_HINTS, formatRs, lineCostEstimate, lineUnits, needsPin } from "@/utils/homeUse.js";
 
 const inputClass =

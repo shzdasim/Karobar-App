@@ -1,7 +1,7 @@
 // src/components/ProductFormModal.jsx
 import React, { useEffect, useRef, useState, forwardRef, useImperativeHandle, useMemo } from "react";
 import axios from "axios";
-import { CubeIcon, XMarkIcon } from "@heroicons/react/24/outline";
+import { IconBox as CubeIcon, IconX as XMarkIcon } from "@tabler/icons-react";
 import Select from "react-select";
 import AsyncSelect from "react-select/async";
 import CreatableSelect from "react-select/creatable";

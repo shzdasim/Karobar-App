@@ -2,7 +2,7 @@ import { useState, useMemo, useEffect } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import AsyncSelect from "react-select/async";
-import { XMarkIcon } from "@heroicons/react/24/solid";
+import { IconX as XMarkIcon } from "@tabler/icons-react";
 import { GlassCard, GlassSectionHeader, GlassBtn } from "./Glass.jsx";
 import { useTheme } from "@/context/ThemeContext";
 

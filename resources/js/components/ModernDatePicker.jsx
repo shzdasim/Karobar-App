@@ -1,6 +1,6 @@
 // src/components/ModernDatePicker.jsx
 import React, { useCallback, useMemo, useRef, useState } from "react";
-import { XMarkIcon } from "@heroicons/react/24/outline";
+import { IconX as XMarkIcon } from "@tabler/icons-react";
 import DatePickerInput from "./ModernDatePickerInput.jsx";
 
 // Perf Batch 5: react-datepicker (+date-fns, ~150 kB) lives in

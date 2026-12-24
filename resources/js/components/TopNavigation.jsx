@@ -1,37 +1,6 @@
 import React, { Suspense, lazy, useState, useRef, useEffect, useMemo } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import {
-  HomeIcon,
-  BuildingStorefrontIcon,
-  UsersIcon,
-  Squares2X2Icon,
-  TagIcon,
-  CubeIcon,
-  ClipboardDocumentListIcon,
-  ArrowUturnLeftIcon,
-  DocumentCurrencyDollarIcon,
-  ArrowUturnDownIcon,
-  ClipboardDocumentCheckIcon,
-  ArrowsRightLeftIcon,
-  BanknotesIcon,
-  ChartBarIcon,
-  Cog6ToothIcon,
-  UserGroupIcon,
-  KeyIcon,
-  ChevronDownIcon,
-  ShoppingCartIcon,
-  UserPlusIcon,
-  TruckIcon,
-  CurrencyDollarIcon,
-  ClipboardDocumentIcon,
-  DocumentTextIcon,
-  ArrowPathIcon,
-  CalculatorIcon,
-  ClipboardDocumentListIcon as ReportIcon,
-  ClockIcon,
-  ServerIcon,
-  QrCodeIcon,
-} from "@heroicons/react/24/outline";
+import { IconHome as HomeIcon, IconBuildingStore as BuildingStorefrontIcon, IconUsers as UsersIcon, IconLayoutGrid as Squares2X2Icon, IconTag as TagIcon, IconBox as CubeIcon, IconClipboardList as ClipboardDocumentListIcon, IconArrowBackUp as ArrowUturnLeftIcon, IconFileInvoice as DocumentCurrencyDollarIcon, IconArrowBackUp as ArrowUturnDownIcon, IconClipboardCheck as ClipboardDocumentCheckIcon, IconArrowsExchange as ArrowsRightLeftIcon, IconCash as BanknotesIcon, IconChartBar as ChartBarIcon, IconSettings as Cog6ToothIcon, IconUsersGroup as UserGroupIcon, IconKey as KeyIcon, IconChevronDown as ChevronDownIcon, IconShoppingCart as ShoppingCartIcon, IconUserPlus as UserPlusIcon, IconTruck as TruckIcon, IconCoin as CurrencyDollarIcon, IconClipboard as ClipboardDocumentIcon, IconFileText as DocumentTextIcon, IconRefresh as ArrowPathIcon, IconCalculator as CalculatorIcon, IconClipboardList as ReportIcon, IconClock as ClockIcon, IconServer as ServerIcon, IconQrcode as QrCodeIcon } from "@tabler/icons-react";
 import { usePermissions } from "@/api/usePermissions";
 import { useTheme } from "@/context/ThemeContext";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";

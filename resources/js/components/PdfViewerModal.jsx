@@ -13,7 +13,7 @@
 // Close: X button, Escape key, or clicking the backdrop around the panel.
 import React, { useEffect } from "react";
 import { createPortal } from "react-dom";
-import { XMarkIcon, ArrowDownTrayIcon } from "@heroicons/react/24/outline";
+import { IconX as XMarkIcon, IconDownload as ArrowDownTrayIcon } from "@tabler/icons-react";
 
 export default function PdfViewerModal({ src, name, size, onClose }) {
   useEffect(() => {

@@ -15,7 +15,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import axios from "axios";
-import { XMarkIcon, MagnifyingGlassIcon } from "@heroicons/react/24/outline";
+import { IconX as XMarkIcon, IconSearch as MagnifyingGlassIcon } from "@tabler/icons-react";
 import WhatsAppAvatar from "./WhatsAppAvatar.jsx";
 import {
   filterPickerContacts,

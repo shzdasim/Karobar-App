@@ -2,11 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  ClockIcon,
-  ArrowRightOnRectangleIcon,
-  ShieldCheckIcon,
-} from "@heroicons/react/24/outline";
+import { IconClock as ClockIcon, IconLogout as ArrowRightOnRectangleIcon, IconShieldCheck as ShieldCheckIcon } from "@tabler/icons-react";
 import { useAuth } from "../context/AuthContext.jsx";
 import { saveLastVisitedPath } from "../utils/lastVisitedPage.js";
 

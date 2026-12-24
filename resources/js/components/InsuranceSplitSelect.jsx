@@ -12,7 +12,7 @@
 // cash sale is never billed to a payer by accident.
 import React, { useEffect, useRef, useState } from "react";
 import axios from "axios";
-import { ShieldCheckIcon } from "@heroicons/react/24/solid";
+import { IconShieldCheck as ShieldCheckIcon } from "@tabler/icons-react";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { fmtRs, insuranceSplit, isPolicyValidOn } from "@/utils/insurance.js";
 import { isWalkInCustomerName } from "@/utils/loyalty.js";

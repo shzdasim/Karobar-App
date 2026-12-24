@@ -6,18 +6,4 @@
 // These are the app's existing Heroicons 24 solid icons — the set already
 // used across the sidebar and tables — re-exported under action names.
 // Do not add outline, emoji, unicode, or hand-drawn icons for table actions.
-export {
-  EyeIcon as ViewIcon,
-  PencilSquareIcon as EditIcon,
-  ShareIcon,
-  PrinterIcon as PrintIcon,
-  TrashIcon as DeleteIcon,
-  ClockIcon as HistoryIcon,
-  ArrowUturnLeftIcon as VoidIcon,
-  EllipsisVerticalIcon as MoreIcon,
-  ArrowDownTrayIcon as ReceiveIcon,
-  DocumentTextIcon as ReceiptsIcon,
-  QrCodeIcon as BarcodeIcon,
-  HomeIcon as HomeIssueIcon,
-  SparklesIcon as AllocateIcon,
-} from "@heroicons/react/24/solid";
+export { IconEye as ViewIcon, IconPencil as EditIcon, IconShare as ShareIcon, IconPrinter as PrintIcon, IconTrash as DeleteIcon, IconClock as HistoryIcon, IconArrowBackUp as VoidIcon, IconDotsVertical as MoreIcon, IconDownload as ReceiveIcon, IconFileText as ReceiptsIcon, IconQrcode as BarcodeIcon, IconHome as HomeIssueIcon, IconSparkles as AllocateIcon } from "@tabler/icons-react";

@@ -27,10 +27,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  SparklesIcon,
-  XMarkIcon,
-} from "@heroicons/react/24/outline";
+import { IconSparkles as SparklesIcon, IconX as XMarkIcon } from "@tabler/icons-react";
 import { GlassCard, GlassSectionHeader } from "./Glass.jsx";
 
 const UPDATE_DISMISSED_UNTIL_KEY = "karobar_update_dismissed_until";

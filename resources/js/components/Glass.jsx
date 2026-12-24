@@ -1,7 +1,7 @@
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 
-// Compatibility wrappers delegating to Theme 1 <Card> and <Button> primitives
+// Compatibility wrappers delegating to Graphite Signal <Card> and <Button> primitives
 export function GlassCard({ className = "", children, ...props }) {
   return (
     <Card variant="standard" className={["g-card", className].join(" ")} {...props}>

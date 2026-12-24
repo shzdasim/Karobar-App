@@ -1,12 +1,6 @@
 // src/components/KeyboardShortcutsModal.jsx
 import React, { useState, useEffect, useRef, useMemo } from "react";
-import {
-  CommandLineIcon,
-  XMarkIcon,
-  MagnifyingGlassIcon,
-  SparklesIcon,
-  KeyIcon,
-} from "@heroicons/react/24/solid";
+import { IconTerminal2 as CommandLineIcon, IconX as XMarkIcon, IconSearch as MagnifyingGlassIcon, IconSparkles as SparklesIcon, IconKey as KeyIcon } from "@tabler/icons-react";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import { guideCategories } from "@/utils/shortcutRegistry.js";
 import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";

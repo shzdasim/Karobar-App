@@ -26,6 +26,7 @@
 // When there is no concrete document yet, children render plain with no
 // grip and no drag behaviour, so call sites can wrap unconditionally.
 import React, { useEffect, useRef } from "react";
+import { IconGripVertical } from "@tabler/icons-react";
 import {
   DOCUMENT_DRAG_MIME,
   setDocumentDragPayload,
@@ -73,28 +74,8 @@ function clearSelection() {
   }
 }
 
-// Six-dot grip — the GripVertical glyph. GripVertical does not exist in
-// the installed @heroicons/react 2.2.0 (it is a Lucide icon), so the same
-// 2×3-dot glyph is drawn as a tiny inline SVG; no new dependency needed.
-function GripDots({ className }) {
-  return (
-    <svg
-      className={className}
-      width="10"
-      height="16"
-      viewBox="0 0 10 16"
-      fill="currentColor"
-      aria-hidden="true"
-    >
-      <circle cx="2.5" cy="2.5" r="1.5" />
-      <circle cx="7.5" cy="2.5" r="1.5" />
-      <circle cx="2.5" cy="8" r="1.5" />
-      <circle cx="7.5" cy="8" r="1.5" />
-      <circle cx="2.5" cy="13.5" r="1.5" />
-      <circle cx="7.5" cy="13.5" r="1.5" />
-    </svg>
-  );
-}
+// Six-dot grip from the single Tabler pack.
+const GripDots = IconGripVertical;
 
 export default function DraggableDocument({
   documentType,

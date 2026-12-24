@@ -1,13 +1,7 @@
 // src/components/SaleInvoiceSearch.jsx
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import axios from "axios";
-import {
-  MagnifyingGlassIcon,
-  ArrowPathIcon,
-  DocumentTextIcon,
-  UserIcon,
-  CurrencyDollarIcon,
-} from "@heroicons/react/24/solid";
+import { IconSearch as MagnifyingGlassIcon, IconRefresh as ArrowPathIcon, IconFileText as DocumentTextIcon, IconUser as UserIcon, IconCoin as CurrencyDollarIcon } from "@tabler/icons-react";
 import { GlassCard, GlassInput, GlassToolbar } from "@/components/Glass";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 

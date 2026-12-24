@@ -1,11 +1,7 @@
 // resources/js/components/BrandSearch.jsx
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import axios from "axios";
-import {
-  MagnifyingGlassIcon,
-  ArrowPathIcon,
-  TagIcon,
-} from "@heroicons/react/24/solid";
+import { IconSearch as MagnifyingGlassIcon, IconRefresh as ArrowPathIcon, IconTag as TagIcon } from "@tabler/icons-react";
 import { GlassCard, GlassToolbar } from "@/components/Glass";
 
 /* ─────────────── List Row ─────────────── */

@@ -8,14 +8,7 @@ import React, {
   useCallback,
 } from "react";
 import { createPortal } from "react-dom";
-import {
-  XMarkIcon,
-  CheckCircleIcon,
-  SparklesIcon,
-  ArrowTopRightOnSquareIcon,
-  BoltIcon,
-  CursorArrowRaysIcon,
-} from "@heroicons/react/24/outline";
+import { IconX as XMarkIcon, IconCircleCheck as CheckCircleIcon, IconSparkles as SparklesIcon, IconExternalLink as ArrowTopRightOnSquareIcon, IconBolt as BoltIcon, IconClick as CursorArrowRaysIcon } from "@tabler/icons-react";
 import { GuideBotAvatar } from "./GuideBotTrigger.jsx";
 
 /**
