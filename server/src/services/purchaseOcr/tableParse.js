@@ -520,7 +520,7 @@ const GENERIC_ANCHORS = [
   ['gst', /s\.tax|sales tax|sale tax|\bsales?\b/i],
   ['further', /f\.tax|\bfurther\b/i],
   ['add_gst', /add\.?\s*(gst|tax)/i],
-  ['adv', /ad\.t\b|adv\.?\s*tax|advance\s*tax|\badvance\b|\badv\b/i],
+  ['adv', /ad\.t\b|adv\.?\s*tax|advance\s*tax|\badvance\b|\badv\b|\bawh\b|\bwht\b/i],
   ['net', /net amount|net amt|val\.incl/i],
 ];
 function anchorCentre(line, m) {
@@ -665,7 +665,7 @@ function parseGenericPage(lines, state) {
   const afterName = cols.filter((c) => c.x > nameCol.x && !['code'].includes(c.key))
     .sort((a, b) => a.x - b.x)[0];
   const footerLine = sorted.find((l) => l.y > nameLine.y + 30 &&
-    /total items|total for|invoice total|grand total|this page total|net total|net payable|continued on next|previous pages total|^items\s*$/i.test(l.text));
+    /total items|total for invoice|invoice total|grand total|this page total|net total|net payable|continued on next|previous pages total|^items\s*$/i.test(l.text));
   const footerY = footerLine ? footerLine.y : Infinity;
   if (/continued on next/i.test(sorted.map((l) => l.text).join(' ')) ||
       /page\s*1\s*of\s*[2-9]/i.test(sorted.map((l) => l.text).join(' '))) {
@@ -685,7 +685,7 @@ function parseGenericPage(lines, state) {
     if (l.x >= Math.min(nameCol.hi - 20, afterName ? afterName.x - 30 : Infinity)) return false;
     if (!/[A-Za-z]{2,}/.test(l.text) || (l.x1 - l.x) < 35) return false;
     if (EXCLUDE.test(l.text)) return false;
-    if (/^\d+\s*\/\s*[A-Z][A-Z ]+(PHARMACEUTICAL|LABORATORIES)/i.test(l.text.trim())) return false;
+    if (/^\d+\s*\/\s*[A-Z].*\b(PVT|PHARMAC\w*|PHARMA|LABORATORIES|ENTERPRISES|DISTRIBUTORS)\b/i.test(l.text.trim())) return false; // manufacturer group heading (Noor 0208794)
     return true;
   });
   if (!rawCandidates.length) return false;
@@ -730,6 +730,14 @@ function parseGenericPage(lines, state) {
         if (/[A-Z]{2,}\d{3,}$/.test(c.text.trim())) q -= 2; // batch glued to name
         if (/\(PA$/.test(c.text.trim())) q -= 1.5; // truncated
         if (c.text.length > 48) q -= 1;
+        // Wrapped fragment, never a row of its own (Noor 0208794:
+        // "5ml"/"30gm"/"OINTMENT"/"x 10's" stole their rows).
+        if (/^\d+(?:\.\d+)?\s*(ML|MG|GM|G)$/i.test(c.text.trim())) q -= 6;
+        if (/^(OINTMENT|CREAM|TABLETS?|CAPSULES?|SYRUP|SUSPENSION|DROPS?|INJECTION)$/i.test(c.text.trim())) q -= 5;
+        if (/^x\s*\d+/i.test(c.text.trim())) q -= 5;
+        if (c.text.trim().length < 8) q -= 3;
+        if (/^\d{2,3}\//.test(c.text.trim())) q += 2; // supplier code/name row
+        if (/^\d+\s*\/.*\b(PVT|PHARMAC\w*|LABORATORIES|ENTERPRISES)\b/i.test(c.text.trim())) q -= 8; // group heading candidate
         return q;
       };
       const n = candidates.length;
@@ -743,9 +751,9 @@ function parseGenericPage(lines, state) {
           for (let j = 0; j < i; j++) {
             if (dp[j][k - 1] === NEG) continue;
             const dy = candidates[i].y - candidates[j].y;
-            if (dy < pitch * 0.55) continue;
+            if (dy < Math.min(pitch * 0.55, 20)) continue; // grouped rows: pitch irregular (headings/subtotals between)
             const score = dp[j][k - 1] + quality(candidates[i]) -
-              Math.min(6, Math.abs(dy - pitch) / Math.max(8, pitch) * 3);
+              Math.min(2, Math.abs(dy - pitch) / Math.max(8, pitch) * 3); // grouped layouts: big gaps are headings/subtotals, not duplicates
             if (score > dp[i][k]) { dp[i][k] = score; par[i][k] = j; }
           }
         }
