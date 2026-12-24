@@ -418,8 +418,8 @@ async function scanFiles(files, supplierId, onProgress = null) {
     if (!files.length) {
       throw Object.assign(new Error('Send at least one invoice photo or PDF.'), { status: 422 });
     }
-    if (files.length > 6) {
-      throw Object.assign(new Error('Maximum 6 pages per scan.'), { status: 422 });
+    if (files.length > 60) {
+      throw Object.assign(new Error('Maximum 60 pages per scan.'), { status: 422 });
     }
     const t0 = Date.now();
     const imageBuffers = [];
@@ -444,7 +444,7 @@ async function scanFiles(files, supplierId, onProgress = null) {
         }
         let extracted;
         try {
-          extracted = await ocrEngine.extractPdfImages(buffer, { maxImages: 6 });
+          extracted = await ocrEngine.extractPdfImages(buffer, { maxImages: 60 });
         } catch (e) {
           if (e && e.status === 422) throw e;
           throw e;
@@ -453,7 +453,7 @@ async function scanFiles(files, supplierId, onProgress = null) {
         scanWarnings.push(
           `Scanned PDF: OCR read ${extracted.images.length} page image(s) — check every row`);
         if (extracted.truncated) {
-          scanWarnings.push('PDF has more than 6 page images — only the first 6 were read');
+          scanWarnings.push('PDF has more than 60 page images — only the first 60 were read');
         }
         if (extracted.unsupported.length) {
           scanWarnings.push(
@@ -470,6 +470,7 @@ async function scanFiles(files, supplierId, onProgress = null) {
       progress('Reading invoice', i + 1, imageBuffers.length);
       ocrResults.push(await ocrPageWithOrientation(imageBuffers[i], scanWarnings,
         () => progress('Photo looks sideways — trying another way', i + 1, imageBuffers.length)));
+      if (imageBuffers.length > 1) imageBuffers[i] = null; // free photo, keep lines
     }
     progress('Checking rows and matching products', imageBuffers.length, imageBuffers.length);
     const pages = ocrResults.map((r) => r.lines);
@@ -555,6 +556,95 @@ router.post('/scan', async (req, res, next) => {
     }
     return next(e);
   }
+});
+
+
+// ---- Async multi-page scan jobs (desktop) ----
+// A 30-50 page invoice cannot ride one JSON request (50MB body cap,
+// base64 bloat, no progress, HTTP timeout risk). Pages upload one by
+// one as raw binary, OCR runs in background with progress, desktop
+// polls. In-memory only, owner-only, dies after result is collected
+// or 30 minutes. Same scanFiles core as phone capture.
+const scanJobs = new Map();
+function sweepScanJobs(now = Date.now()) {
+  for (const [id, j] of scanJobs) {
+    if (j.status === 'ocr') continue; // never expire mid-read
+    if (now > j.expiresAt) scanJobs.delete(id);
+  }
+}
+router.post('/scan-jobs', (req, res) => {
+  sweepScanJobs();
+  const id = require('crypto').randomUUID();
+  scanJobs.set(id, {
+    id, userId: req.user && req.user.id, status: 'receiving',
+    files: [], totalBytes: 0, progress: null, result: null, error: null,
+    supplierId: req.body && req.body.supplier_id ? Number(req.body.supplier_id) : null,
+    expiresAt: Date.now() + 30 * 60 * 1000,
+  });
+  return res.json({ id, max_pages: 60 });
+});
+function ownScanJob(req, res) {
+  sweepScanJobs();
+  const job = scanJobs.get(req.params.id);
+  if (!job || (job.userId && req.user && job.userId !== req.user.id)) {
+    res.status(404).json({ message: 'Scan session ended. Please scan again.' });
+    return null;
+  }
+  return job;
+}
+router.post('/scan-jobs/:id/pages',
+  express.raw({ type: () => true, limit: '16mb' }),
+  (req, res) => {
+    const job = ownScanJob(req, res); if (!job) return;
+    if (job.status !== 'receiving') {
+      return res.status(409).json({ message: 'This scan has already started.' });
+    }
+    const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (!buffer.length) return res.status(422).json({ message: 'Page has no data.' });
+    if (job.files.length >= 60) {
+      return res.status(422).json({ message: 'Maximum 60 pages per scan.' });
+    }
+    if (job.totalBytes + buffer.length > 200 * 1024 * 1024) {
+      return res.status(422).json({ message: 'Pages are too large together (200MB limit).' });
+    }
+    job.files.push({
+      name: String(req.query.name || `page-${job.files.length + 1}.jpg`),
+      mime: String(req.query.mime || ''), buffer,
+    });
+    job.totalBytes += buffer.length;
+    job.expiresAt = Date.now() + 30 * 60 * 1000;
+    return res.json({ pages_received: job.files.length });
+  });
+router.post('/scan-jobs/:id/start', (req, res) => {
+  const job = ownScanJob(req, res); if (!job) return;
+  if (job.status === 'ocr' || job.status === 'done') return res.json({ ok: true });
+  if (!job.files.length) return res.status(422).json({ message: 'Send at least one page first.' });
+  job.status = 'ocr';
+  job.progress = { stage: 'Reading invoice', page: 0, pages: job.files.length };
+  const files = job.files; job.files = [];
+  scanFiles(files, job.supplierId, (progress) => { job.progress = progress; })
+    .then((out) => {
+      job.status = 'done'; job.result = serialize(out);
+      job.expiresAt = Date.now() + 30 * 60 * 1000;
+    })
+    .catch((e) => {
+      job.status = 'error';
+      job.error = (e && e.message) || 'Scan failed. Please try clearer photos.';
+      job.expiresAt = Date.now() + 30 * 60 * 1000;
+    });
+  return res.json({ ok: true, pages: files.length });
+});
+router.get('/scan-jobs/:id', (req, res) => {
+  const job = ownScanJob(req, res); if (!job) return;
+  return res.json({
+    status: job.status, progress: job.progress,
+    pages_received: job.files.length, error: job.error,
+    result: job.status === 'done' ? job.result : null,
+  });
+});
+router.delete('/scan-jobs/:id', (req, res) => {
+  scanJobs.delete(req.params.id);
+  return res.json({ ok: true });
 });
 
 // POST /api/purchase-ocr/alias {supplier_id, invoice_name, product_id}

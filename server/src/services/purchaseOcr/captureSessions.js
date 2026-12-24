@@ -16,9 +16,9 @@ const os = require('os');
 
 const SESSION_TTL_MS = 5 * 60 * 1000; // join/upload window, extended by activity
 const RESULT_RETENTION_MS = 30 * 60 * 1000; // done/error kept for desktop+phone poll
-const MAX_PAGES = 6;
+const MAX_PAGES = 60; // 30-50 page supplier invoices must fit (2026-12-24)
 const MAX_PAGE_BYTES = 15 * 1024 * 1024;
-const MAX_TOTAL_BYTES = 40 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 200 * 1024 * 1024;
 
 const sessions = new Map(); // id -> session
 const byTokenHash = new Map(); // sha256(token) -> id
