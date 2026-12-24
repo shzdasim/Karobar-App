@@ -711,3 +711,20 @@ test('parser: separate invoices together are split with warning, never merged', 
   assert.ok(!parsed.rows.some((r) => /DISPRIN|GAVISCON|COLOFAC/.test(r.invoice_name)),
     'second invoice rows must not merge into first');
 });
+
+// Noor Enterprises 0208794: manufacturer group headings + subtotal
+// rows between items; software picked only first group (2 of 6).
+test('parser: Noor 0208794 grouped manufacturer rows all 6 exact', () => {
+  const lines = JSON.parse(fs.readFileSync(
+    path.join(__dirname, 'fixtures', 'purchase-ocr', 'noor-0208794.ocr.json'), 'utf8')).lines;
+  const p = parseInvoicePages([lines]);
+  assert.equal(p.rows.length, 6);
+  assert.deepEqual(p.rows.map((r) => [r.batch, r.expiry, r.qty, r.tp, r.net]), [
+    ['F7605', '10-29', 6, 85, 512.55], ['F7264', '9-28', 1, 323.02, 324.64],
+    ['TA4785', '7-28', 1, 1020, 1025.1], ['2329', '8-29', 2, 465.96, 936.58],
+    ['627', '7-28', 1, 229.5, 230.65], ['26K102', '9-29', 1, 977.5, 982.39],
+  ]);
+  assert.equal(p.totals.net, 4011.91);
+  assert.equal(p.invoice.number, '0208794');
+  assert.equal(p.invoice.total, 4012);
+});
