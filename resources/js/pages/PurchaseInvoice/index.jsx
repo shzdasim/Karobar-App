@@ -3,7 +3,7 @@ import React, { useEffect, useMemo, useRef, useState, useCallback } from "react"
 import axios from "axios";
 import { Link, useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
-import { IconCirclePlus as PlusCircleIcon, IconSearch as MagnifyingGlassIcon, IconX as XMarkIcon, IconRefresh as ArrowPathIcon, IconShieldExclamation as ShieldExclamationIcon, IconClipboardList as ClipboardDocumentListIcon, IconChevronsLeft as ChevronDoubleLeftIcon, IconChevronLeft as ChevronLeftIcon, IconChevronRight as ChevronRightIcon, IconChevronsRight as ChevronDoubleRightIcon } from "@tabler/icons-react";
+import { IconCirclePlus as PlusCircleIcon, IconSearch as MagnifyingGlassIcon, IconX as XMarkIcon, IconRefresh as ArrowPathIcon, IconShieldExclamation as ShieldExclamationIcon, IconClipboardList as ClipboardDocumentListIcon, IconFileSearch as ScanInvoiceIcon, IconChevronsLeft as ChevronDoubleLeftIcon, IconChevronLeft as ChevronLeftIcon, IconChevronRight as ChevronRightIcon, IconChevronsRight as ChevronDoubleRightIcon } from "@tabler/icons-react";
 import InvoiceDraftsModal from "@/components/InvoiceDraftsModal.jsx";
 import DocumentHistoryModal from "@/components/DocumentHistoryModal.jsx";
 import VoidInvoiceModal from "@/components/VoidInvoiceModal.jsx";
@@ -12,6 +12,8 @@ import DraggableDocument from "@/components/DraggableDocument.jsx";
 import RowActionsMenu from "@/components/RowActionsMenu.jsx";
 import { DeleteIcon, EditIcon, HistoryIcon, ShareIcon, ViewIcon, VoidIcon } from "@/components/ActionIcons.jsx";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
+import PurchaseOcrPanel from "@/components/PurchaseOcrPanel.jsx";
+import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
@@ -74,6 +76,8 @@ export default function PurchaseInvoicesIndex() {
   const [sharingInvoiceId, setSharingInvoiceId] = useState(null);
 
   const navigate = useNavigate();
+  const { purchaseOcrEnabled } = useSaleSystem();
+  const [scanOpen, setScanOpen] = useState(false);
 
   // AbortController for fetches
   const controllerRef = useRef(null);
@@ -409,6 +413,20 @@ export default function PurchaseInvoicesIndex() {
                 )}
               </button>
 
+              {purchaseOcrEnabled && (
+                <button
+                  type="button"
+                  data-scan-invoice-index
+                  aria-expanded={scanOpen}
+                  onClick={() => setScanOpen((v) => !v)}
+                  title="Scan a supplier invoice photo/PDF, review it, then import into a new Purchase Invoice"
+                  className="products-action theme-btn-secondary"
+                >
+                  <ScanInvoiceIcon className="w-4 h-4" />
+                  <span>Scan Invoice</span>
+                </button>
+              )}
+
               <Link
                 to="/purchase-invoices/create"
                 className="products-action products-action-primary theme-btn-primary"
@@ -419,6 +437,20 @@ export default function PurchaseInvoicesIndex() {
             </Guard>
           </div>
         </div>
+
+        {/* Scan Invoice: scan + review here on the index; Import opens
+            Create Purchase Invoice prefilled (nothing saved until Save). */}
+        {scanOpen && purchaseOcrEnabled && can.create && (
+          <div className="px-6 pb-1">
+            <PurchaseOcrPanel
+              autoOpen
+              onClose={() => setScanOpen(false)}
+              applyLabel="Import — open Purchase Invoice"
+              successMessage="Invoice imported — check the form and press Save. Nothing is saved yet."
+              onApply={(data) => navigate("/purchase-invoices/create", { state: { ocrInitialData: data } })}
+            />
+          </div>
+        )}
 
         {/* Filter bar integrated in hero */}
         <div className="purchase-invoice-filters">

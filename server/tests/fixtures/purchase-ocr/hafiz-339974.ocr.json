@@ -1,0 +1,1032 @@
+{
+ "lines": [
+  {
+   "x": 681,
+   "y": 31,
+   "x1": 704,
+   "y1": 65,
+   "text": "8",
+   "conf": 0.942
+  },
+  {
+   "x": 418,
+   "y": 144,
+   "x1": 839,
+   "y1": 189,
+   "text": "Hafiz Medicine Company",
+   "conf": 0.983
+  },
+  {
+   "x": 471,
+   "y": 182,
+   "x1": 789,
+   "y1": 206,
+   "text": "House # 77 Chowk Block No 16, Sargodha",
+   "conf": 0.986
+  },
+  {
+   "x": 525,
+   "y": 205,
+   "x1": 736,
+   "y1": 226,
+   "text": "048-3767878,0300-6020765",
+   "conf": 1
+  },
+  {
+   "x": 378,
+   "y": 227,
+   "x1": 881,
+   "y1": 251,
+   "text": "Lic No: 08-384-0120-065201D |NTN: 1134767-8 | GST: 08-80-9999-041-37",
+   "conf": 0.978
+  },
+  {
+   "x": 555,
+   "y": 286,
+   "x1": 685,
+   "y1": 314,
+   "text": "INVOICE",
+   "conf": 1
+  },
+  {
+   "x": 80,
+   "y": 317,
+   "x1": 430,
+   "y1": 361,
+   "text": "Customer: 12092-CITY PHARMACY.",
+   "conf": 0.974
+  },
+  {
+   "x": 692,
+   "y": 322,
+   "x1": 961,
+   "y1": 348,
+   "text": "Proprietor: MUHAMMAD AQIB SHAHZAD",
+   "conf": 0.991
+  },
+  {
+   "x": 1078,
+   "y": 322,
+   "x1": 1161,
+   "y1": 350,
+   "text": "339974",
+   "conf": 1
+  },
+  {
+   "x": 952,
+   "y": 329,
+   "x1": 989,
+   "y1": 346,
+   "text": "No:",
+   "conf": 0.986
+  },
+  {
+   "x": 97,
+   "y": 341,
+   "x1": 432,
+   "y1": 368,
+   "text": "Address: A) SHOP NO 3 ALLAH WALI M RAILWAY B",
+   "conf": 0.902
+  },
+  {
+   "x": 721,
+   "y": 346,
+   "x1": 876,
+   "y1": 367,
+   "text": "CNIC: 38104-9937430-5",
+   "conf": 0.989
+  },
+  {
+   "x": 1079,
+   "y": 348,
+   "x1": 1160,
+   "y1": 367,
+   "text": "23-Dec-2026",
+   "conf": 0.999
+  },
+  {
+   "x": 964,
+   "y": 350,
+   "x1": 1009,
+   "y1": 369,
+   "text": "Dated:",
+   "conf": 1
+  },
+  {
+   "x": 97,
+   "y": 355,
+   "x1": 432,
+   "y1": 382,
+   "text": "Address: A) SHOP NO 3 ALLAH WALIM RAILWAT B",
+   "conf": 0.948
+  },
+  {
+   "x": 726,
+   "y": 368,
+   "x1": 838,
+   "y1": 389,
+   "text": "NTN: 5607552-3",
+   "conf": 0.968
+  },
+  {
+   "x": 274,
+   "y": 372,
+   "x1": 341,
+   "y1": 394,
+   "text": "S. Tax No:",
+   "conf": 0.997
+  },
+  {
+   "x": 965,
+   "y": 372,
+   "x1": 1047,
+   "y1": 391,
+   "text": "Invoice Type:",
+   "conf": 1
+  },
+  {
+   "x": 124,
+   "y": 375,
+   "x1": 242,
+   "y1": 400,
+   "text": "City: SILANWALI",
+   "conf": 0.987
+  },
+  {
+   "x": 80,
+   "y": 383,
+   "x1": 522,
+   "y1": 413,
+   "text": "License No: 08-384-0117-100666P Cat: Form-9 Expiry: 16-Dec-2027",
+   "conf": 0.968
+  },
+  {
+   "x": 1108,
+   "y": 388,
+   "x1": 1163,
+   "y1": 413,
+   "text": "8067",
+   "conf": 1
+  },
+  {
+   "x": 700,
+   "y": 391,
+   "x1": 800,
+   "y1": 410,
+   "text": "Tax Filer: Yes",
+   "conf": 0.997
+  },
+  {
+   "x": 966,
+   "y": 393,
+   "x1": 1056,
+   "y1": 411,
+   "text": "Summary No:",
+   "conf": 1
+  },
+  {
+   "x": 80,
+   "y": 399,
+   "x1": 522,
+   "y1": 429,
+   "text": "License No: 08-384-0117-100666P Cat: Fo-03083880492",
+   "conf": 0.975
+  },
+  {
+   "x": 516,
+   "y": 413,
+   "x1": 680,
+   "y1": 435,
+   "text": "Supply By:Usman Ashraf",
+   "conf": 0.994
+  },
+  {
+   "x": 383,
+   "y": 414,
+   "x1": 479,
+   "y1": 435,
+   "text": "03083880492",
+   "conf": 1
+  },
+  {
+   "x": 808,
+   "y": 417,
+   "x1": 901,
+   "y1": 435,
+   "text": "03201503398",
+   "conf": 1
+  },
+  {
+   "x": 91,
+   "y": 423,
+   "x1": 258,
+   "y1": 447,
+   "text": "Booked By: Arshad Abbas",
+   "conf": 0.996
+  },
+  {
+   "x": 612,
+   "y": 444,
+   "x1": 683,
+   "y1": 463,
+   "text": "Batch No",
+   "conf": 1
+  },
+  {
+   "x": 527,
+   "y": 445,
+   "x1": 569,
+   "y1": 464,
+   "text": "Pack",
+   "conf": 1
+  },
+  {
+   "x": 724,
+   "y": 445,
+   "x1": 780,
+   "y1": 467,
+   "text": "E/Date",
+   "conf": 1
+  },
+  {
+   "x": 994,
+   "y": 446,
+   "x1": 1036,
+   "y1": 467,
+   "text": "GST",
+   "conf": 1
+  },
+  {
+   "x": 1083,
+   "y": 446,
+   "x1": 1159,
+   "y1": 467,
+   "text": "Net Value",
+   "conf": 0.97
+  },
+  {
+   "x": 850,
+   "y": 447,
+   "x1": 983,
+   "y1": 467,
+   "text": "Rate D% G%",
+   "conf": 0.997
+  },
+  {
+   "x": 93,
+   "y": 451,
+   "x1": 261,
+   "y1": 482,
+   "text": "Qty BNS Description",
+   "conf": 0.973
+  },
+  {
+   "x": 611,
+   "y": 470,
+   "x1": 657,
+   "y1": 493,
+   "text": "3855",
+   "conf": 1
+  },
+  {
+   "x": 527,
+   "y": 471,
+   "x1": 573,
+   "y1": 494,
+   "text": "10*S",
+   "conf": 0.997
+  },
+  {
+   "x": 1091,
+   "y": 471,
+   "x1": 1149,
+   "y1": 493,
+   "text": "707.62",
+   "conf": 1
+  },
+  {
+   "x": 833,
+   "y": 473,
+   "x1": 891,
+   "y1": 495,
+   "text": "707.62",
+   "conf": 1
+  },
+  {
+   "x": 172,
+   "y": 475,
+   "x1": 341,
+   "y1": 505,
+   "text": "IMATET .05ML INJ",
+   "conf": 0.989
+  },
+  {
+   "x": 725,
+   "y": 475,
+   "x1": 806,
+   "y1": 493,
+   "text": "2029-05-30",
+   "conf": 1
+  },
+  {
+   "x": 102,
+   "y": 483,
+   "x1": 123,
+   "y1": 505,
+   "text": "1",
+   "conf": 0.999
+  },
+  {
+   "x": 612,
+   "y": 493,
+   "x1": 674,
+   "y1": 516,
+   "text": "26J029",
+   "conf": 1
+  },
+  {
+   "x": 475,
+   "y": 494,
+   "x1": 565,
+   "y1": 519,
+   "text": "51.00 1*S",
+   "conf": 0.979
+  },
+  {
+   "x": 1079,
+   "y": 494,
+   "x1": 1150,
+   "y1": 516,
+   "text": "1,700.00",
+   "conf": 1
+  },
+  {
+   "x": 725,
+   "y": 496,
+   "x1": 891,
+   "y1": 517,
+   "text": "2028-08-30170.00",
+   "conf": 1
+  },
+  {
+   "x": 172,
+   "y": 501,
+   "x1": 289,
+   "y1": 526,
+   "text": "SHINE-D INJ",
+   "conf": 0.997
+  },
+  {
+   "x": 98,
+   "y": 506,
+   "x1": 125,
+   "y1": 526,
+   "text": "10",
+   "conf": 1
+  },
+  {
+   "x": 612,
+   "y": 516,
+   "x1": 675,
+   "y1": 538,
+   "text": "26J029",
+   "conf": 1
+  },
+  {
+   "x": 1080,
+   "y": 516,
+   "x1": 1152,
+   "y1": 538,
+   "text": "3,400.00",
+   "conf": 1
+  },
+  {
+   "x": 475,
+   "y": 517,
+   "x1": 566,
+   "y1": 541,
+   "text": "51.00 1*S",
+   "conf": 0.998
+  },
+  {
+   "x": 834,
+   "y": 517,
+   "x1": 893,
+   "y1": 540,
+   "text": "170.00",
+   "conf": 1
+  },
+  {
+   "x": 726,
+   "y": 520,
+   "x1": 808,
+   "y1": 539,
+   "text": "2028-08-30",
+   "conf": 1
+  },
+  {
+   "x": 173,
+   "y": 523,
+   "x1": 289,
+   "y1": 548,
+   "text": "SHINE-D INJ",
+   "conf": 1
+  },
+  {
+   "x": 96,
+   "y": 526,
+   "x1": 125,
+   "y1": 548,
+   "text": "20",
+   "conf": 1
+  },
+  {
+   "x": 1094,
+   "y": 537,
+   "x1": 1153,
+   "y1": 559,
+   "text": "391.00",
+   "conf": 1
+  },
+  {
+   "x": 612,
+   "y": 539,
+   "x1": 676,
+   "y1": 561,
+   "text": "054139",
+   "conf": 1
+  },
+  {
+   "x": 528,
+   "y": 540,
+   "x1": 575,
+   "y1": 563,
+   "text": "20*S",
+   "conf": 0.999
+  },
+  {
+   "x": 833,
+   "y": 540,
+   "x1": 893,
+   "y1": 563,
+   "text": "391.00",
+   "conf": 1
+  },
+  {
+   "x": 725,
+   "y": 541,
+   "x1": 808,
+   "y1": 563,
+   "text": "2028-07-30",
+   "conf": 1
+  },
+  {
+   "x": 172,
+   "y": 543,
+   "x1": 363,
+   "y1": 570,
+   "text": "NEOPRAD 50MG TAB",
+   "conf": 0.984
+  },
+  {
+   "x": 101,
+   "y": 550,
+   "x1": 119,
+   "y1": 569,
+   "text": "1",
+   "conf": 0.994
+  },
+  {
+   "x": 1081,
+   "y": 558,
+   "x1": 1154,
+   "y1": 583,
+   "text": "1,020.00",
+   "conf": 1
+  },
+  {
+   "x": 613,
+   "y": 562,
+   "x1": 681,
+   "y1": 584,
+   "text": "PD0126",
+   "conf": 1
+  },
+  {
+   "x": 524,
+   "y": 563,
+   "x1": 575,
+   "y1": 586,
+   "text": "10*S",
+   "conf": 0.998
+  },
+  {
+   "x": 725,
+   "y": 563,
+   "x1": 893,
+   "y1": 585,
+   "text": "2028-02-28340.00",
+   "conf": 1
+  },
+  {
+   "x": 476,
+   "y": 564,
+   "x1": 528,
+   "y1": 587,
+   "text": "90.00",
+   "conf": 1
+  },
+  {
+   "x": 172,
+   "y": 565,
+   "x1": 340,
+   "y1": 592,
+   "text": "PD-CRAN SACHET",
+   "conf": 0.987
+  },
+  {
+   "x": 99,
+   "y": 570,
+   "x1": 119,
+   "y1": 592,
+   "text": "3",
+   "conf": 1
+  },
+  {
+   "x": 1096,
+   "y": 581,
+   "x1": 1155,
+   "y1": 604,
+   "text": "514.26",
+   "conf": 1
+  },
+  {
+   "x": 613,
+   "y": 585,
+   "x1": 676,
+   "y1": 607,
+   "text": "061525",
+   "conf": 1
+  },
+  {
+   "x": 835,
+   "y": 585,
+   "x1": 894,
+   "y1": 608,
+   "text": "257.13",
+   "conf": 1
+  },
+  {
+   "x": 172,
+   "y": 586,
+   "x1": 426,
+   "y1": 616,
+   "text": "CESTONIL PLUS 120ML SYP",
+   "conf": 0.989
+  },
+  {
+   "x": 471,
+   "y": 587,
+   "x1": 492,
+   "y1": 610,
+   "text": "1",
+   "conf": 0.999
+  },
+  {
+   "x": 528,
+   "y": 587,
+   "x1": 592,
+   "y1": 609,
+   "text": "120ML",
+   "conf": 1
+  },
+  {
+   "x": 727,
+   "y": 587,
+   "x1": 808,
+   "y1": 606,
+   "text": "2028-10-30",
+   "conf": 1
+  },
+  {
+   "x": 99,
+   "y": 592,
+   "x1": 119,
+   "y1": 615,
+   "text": "2",
+   "conf": 1
+  },
+  {
+   "x": 1097,
+   "y": 603,
+   "x1": 1156,
+   "y1": 626,
+   "text": "355.98",
+   "conf": 1
+  },
+  {
+   "x": 613,
+   "y": 608,
+   "x1": 648,
+   "y1": 629,
+   "text": "951",
+   "conf": 1
+  },
+  {
+   "x": 836,
+   "y": 608,
+   "x1": 895,
+   "y1": 630,
+   "text": "177.99",
+   "conf": 0.975
+  },
+  {
+   "x": 528,
+   "y": 609,
+   "x1": 575,
+   "y1": 632,
+   "text": "10*S",
+   "conf": 0.999
+  },
+  {
+   "x": 726,
+   "y": 609,
+   "x1": 809,
+   "y1": 630,
+   "text": "2027-11-30",
+   "conf": 1
+  },
+  {
+   "x": 172,
+   "y": 610,
+   "x1": 381,
+   "y1": 637,
+   "text": "S.T MOM 200MCG TAB",
+   "conf": 0.989
+  },
+  {
+   "x": 99,
+   "y": 615,
+   "x1": 119,
+   "y1": 637,
+   "text": "2",
+   "conf": 1
+  },
+  {
+   "x": 1099,
+   "y": 626,
+   "x1": 1157,
+   "y1": 648,
+   "text": "106.25",
+   "conf": 1
+  },
+  {
+   "x": 836,
+   "y": 629,
+   "x1": 895,
+   "y1": 652,
+   "text": "106.25",
+   "conf": 1
+  },
+  {
+   "x": 614,
+   "y": 630,
+   "x1": 649,
+   "y1": 652,
+   "text": "154",
+   "conf": 1
+  },
+  {
+   "x": 726,
+   "y": 631,
+   "x1": 810,
+   "y1": 652,
+   "text": "2029-03-30",
+   "conf": 1
+  },
+  {
+   "x": 172,
+   "y": 632,
+   "x1": 384,
+   "y1": 659,
+   "text": "ASTHOTIFEN 1MG TAB",
+   "conf": 0.997
+  },
+  {
+   "x": 528,
+   "y": 632,
+   "x1": 575,
+   "y1": 655,
+   "text": "30*S",
+   "conf": 0.999
+  },
+  {
+   "x": 100,
+   "y": 639,
+   "x1": 117,
+   "y1": 659,
+   "text": "1",
+   "conf": 0.998
+  },
+  {
+   "x": 1100,
+   "y": 649,
+   "x1": 1158,
+   "y1": 668,
+   "text": "531.25",
+   "conf": 1
+  },
+  {
+   "x": 837,
+   "y": 651,
+   "x1": 896,
+   "y1": 674,
+   "text": "106.25",
+   "conf": 1
+  },
+  {
+   "x": 613,
+   "y": 652,
+   "x1": 651,
+   "y1": 676,
+   "text": "730",
+   "conf": 1
+  },
+  {
+   "x": 528,
+   "y": 654,
+   "x1": 576,
+   "y1": 677,
+   "text": "20*S",
+   "conf": 0.999
+  },
+  {
+   "x": 172,
+   "y": 655,
+   "x1": 350,
+   "y1": 681,
+   "text": "ZAFNOL 50MG TAB",
+   "conf": 0.982
+  },
+  {
+   "x": 727,
+   "y": 655,
+   "x1": 810,
+   "y1": 674,
+   "text": "2031-10-30",
+   "conf": 1
+  },
+  {
+   "x": 98,
+   "y": 660,
+   "x1": 119,
+   "y1": 682,
+   "text": "5",
+   "conf": 1
+  },
+  {
+   "x": 1108,
+   "y": 692,
+   "x1": 1174,
+   "y1": 721,
+   "text": "4,406",
+   "conf": 1
+  },
+  {
+   "x": 1021,
+   "y": 697,
+   "x1": 1059,
+   "y1": 719,
+   "text": "0.00",
+   "conf": 1
+  },
+  {
+   "x": 929,
+   "y": 699,
+   "x1": 966,
+   "y1": 720,
+   "text": "0.00",
+   "conf": 1
+  },
+  {
+   "x": 342,
+   "y": 702,
+   "x1": 656,
+   "y1": 726,
+   "text": "Gross Value: 8726.36 - Adjustment 4320",
+   "conf": 0.997
+  },
+  {
+   "x": 86,
+   "y": 708,
+   "x1": 158,
+   "y1": 729,
+   "text": "Items: 9",
+   "conf": 0.985
+  },
+  {
+   "x": 1118,
+   "y": 730,
+   "x1": 1175,
+   "y1": 756,
+   "text": "22.04",
+   "conf": 1
+  },
+  {
+   "x": 888,
+   "y": 736,
+   "x1": 1057,
+   "y1": 757,
+   "text": "Add Advance Tax:",
+   "conf": 0.999
+  },
+  {
+   "x": 1117,
+   "y": 763,
+   "x1": 1176,
+   "y1": 790,
+   "text": "4428",
+   "conf": 1
+  },
+  {
+   "x": 888,
+   "y": 767,
+   "x1": 1059,
+   "y1": 792,
+   "text": "Net Receivable:",
+   "conf": 1
+  },
+  {
+   "x": 1038,
+   "y": 804,
+   "x1": 1085,
+   "y1": 827,
+   "text": "8,427",
+   "conf": 1
+  },
+  {
+   "x": 884,
+   "y": 807,
+   "x1": 964,
+   "y1": 829,
+   "text": "Ledger Bal",
+   "conf": 1
+  },
+  {
+   "x": 85,
+   "y": 809,
+   "x1": 610,
+   "y1": 839,
+   "text": "Pak Rupees Four Thousand Four Hundred & Twenty Eight Only.",
+   "conf": 0.991
+  },
+  {
+   "x": 85,
+   "y": 868,
+   "x1": 289,
+   "y1": 890,
+   "text": "FORM 2A (See Rules 19 & 30)",
+   "conf": 0.992
+  },
+  {
+   "x": 83,
+   "y": 889,
+   "x1": 382,
+   "y1": 915,
+   "text": "Warranty U/S 23(1)(i) of the Drugs Act 1976",
+   "conf": 0.996
+  },
+  {
+   "x": 83,
+   "y": 911,
+   "x1": 477,
+   "y1": 938,
+   "text": "(i) Warranty Under Section 23(1)(i) of the Drugs Act, 1976",
+   "conf": 0.976
+  },
+  {
+   "x": 78,
+   "y": 923,
+   "x1": 1115,
+   "y1": 965,
+   "text": "Tasleem Arif being a person resident in Pakistan, carrying on business at House # 77 chowk block no 16 Sargodha. Under the name of Hafiz Medicine",
+   "conf": 0.985
+  },
+  {
+   "x": 77,
+   "y": 945,
+   "x1": 1172,
+   "y1": 989,
+   "text": "Company, having valid license issued by Licensing Authority, and being importers/Authorized Distributors of the Manufactrers / Principals. Do hereby give this",
+   "conf": 0.983
+  },
+  {
+   "x": 78,
+   "y": 970,
+   "x1": 1164,
+   "y1": 1012,
+   "text": "warranty that drugs here above described as sold by me/specified and contained in the bil of sale invoices, gods referred to erein do not contravens in any",
+   "conf": 0.952
+  },
+  {
+   "x": 81,
+   "y": 1002,
+   "x1": 427,
+   "y1": 1030,
+   "text": "way the provision of section 23 of drugs Act 1976",
+   "conf": 0.992
+  },
+  {
+   "x": 78,
+   "y": 1018,
+   "x1": 744,
+   "y1": 1056,
+   "text": "(i) Form- [see ule 6()(),6(5)(),19(7) nd 4(1)() Waranty nder dica Deie Ruls, 2017",
+   "conf": 0.661,
+   "arabic_alt": {
+    "text": "",
+    "conf": 0
+   }
+  },
+  {
+   "x": 75,
+   "y": 1036,
+   "x1": 1122,
+   "y1": 1081,
+   "text": "as",
+   "conf": 0.596
+  },
+  {
+   "x": 76,
+   "y": 1085,
+   "x1": 1140,
+   "y1": 1112,
+   "text": "give this Warranty that the medical devices here above described as sold by me and contained in th billof sale invoice, billof lading or other document",
+   "conf": 0.983
+  },
+  {
+   "x": 76,
+   "y": 1100,
+   "x1": 1140,
+   "y1": 1127,
+   "text": "give thisarranty that themeical ded tesrein do not contravence in any way the provisions of DRAP act, 2012 and the rules framed there-under",
+   "conf": 0.916
+  },
+  {
+   "x": 75,
+   "y": 1109,
+   "x1": 1101,
+   "y1": 1136,
+   "text": "describing the medical devices referred to herein do not contravence in any way the provisions of DRAP act, 2012 and the rules framed there-under",
+   "conf": 0.993
+  },
+  {
+   "x": 75,
+   "y": 1123,
+   "x1": 1101,
+   "y1": 1150,
+   "text": "describing the mdical devices reerred te herinamn Health Products (Enlistment) Rules, 2014.[See rule 10 (3) &amp;amp: (5)]",
+   "conf": 0.906
+  },
+  {
+   "x": 75,
+   "y": 1133,
+   "x1": 967,
+   "y1": 1174,
+   "text": "(ii Warranty Under Alternative Medicines &amp;amp; Health Products (Enlistment) Rules, 2014. [See rule 10 (3) &amp;amp; (5)]",
+   "conf": 0.983
+  },
+  {
+   "x": 72,
+   "y": 1151,
+   "x1": 1182,
+   "y1": 1199,
+   "text": "W",
+   "conf": 0.413
+  },
+  {
+   "x": 73,
+   "y": 1180,
+   "x1": 966,
+   "y1": 1221,
+   "text": "and healt roducts mentioned herein do no contravene any provision of he prevailin DRAP Act and rules framed thereunder",
+   "conf": 0.879
+  },
+  {
+   "x": 1039,
+   "y": 1224,
+   "x1": 1198,
+   "y1": 1246,
+   "text": "for Hafiz Medicine Company",
+   "conf": 0.989
+  },
+  {
+   "x": 71,
+   "y": 1542,
+   "x1": 329,
+   "y1": 1610,
+   "text": "THSSB",
+   "conf": 0.883
+  }
+ ]
+}
