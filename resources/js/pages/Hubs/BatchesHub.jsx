@@ -1,5 +1,5 @@
 import React, { lazy } from 'react';
-import { BoltIcon, ClockIcon } from '@heroicons/react/24/outline';
+import { IconBolt as BoltIcon, IconClock as ClockIcon } from "@tabler/icons-react";
 import TabbedHub from '@/components/TabbedHub.jsx';
 
 const ProductBatchWorkbench = lazy(() => import('../Batches/ProductBatchWorkbench.jsx'));

@@ -1,14 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import axios from 'axios';
 import toast from 'react-hot-toast';
-import {
-  MapIcon,
-  PlusIcon,
-  PencilSquareIcon,
-  TrashIcon,
-  CheckIcon,
-  XMarkIcon,
-} from '@heroicons/react/24/outline';
+import { IconMap as MapIcon, IconPlus as PlusIcon, IconPencil as PencilSquareIcon, IconTrash as TrashIcon, IconCheck as CheckIcon, IconX as XMarkIcon } from "@tabler/icons-react";
 import { GlassCard, GlassBtn, GlassInput } from '@/components/Glass.jsx';
 import FieldMap from '@/components/FieldForce/FieldMap.jsx';
 import { validatePolygonFeature } from '@/utils/geoValidation.js';

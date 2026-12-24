@@ -9,19 +9,7 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
 import { DeleteIcon, EditIcon } from "@/components/ActionIcons.jsx";
-import {
-  PlusCircleIcon,
-  MagnifyingGlassIcon,
-  ArrowPathIcon,
-  UserIcon,
-  BuildingOffice2Icon,
-  PhoneIcon,
-  IdentificationIcon,
-  ChevronDoubleLeftIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  ChevronDoubleRightIcon,
-} from "@heroicons/react/24/solid";
+import { IconCirclePlus as PlusCircleIcon, IconSearch as MagnifyingGlassIcon, IconRefresh as ArrowPathIcon, IconUser as UserIcon, IconBuilding as BuildingOffice2Icon, IconPhone as PhoneIcon, IconId as IdentificationIcon, IconChevronsLeft as ChevronDoubleLeftIcon, IconChevronLeft as ChevronLeftIcon, IconChevronRight as ChevronRightIcon, IconChevronsRight as ChevronDoubleRightIcon } from "@tabler/icons-react";
 import { GlassCard, GlassInput } from "@/components/Glass.jsx";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { useTheme } from "@/context/ThemeContext";

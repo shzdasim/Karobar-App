@@ -3,14 +3,7 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
-import {
-  XMarkIcon,
-  PlusIcon,
-  TagIcon,
-  PencilSquareIcon,
-  TrashIcon,
-  CheckIcon,
-} from "@heroicons/react/24/outline";
+import { IconX as XMarkIcon, IconPlus as PlusIcon, IconTag as TagIcon, IconPencil as PencilSquareIcon, IconTrash as TrashIcon, IconCheck as CheckIcon } from "@tabler/icons-react";
 
 export default function CategoriesModal({ isOpen, onClose, categories, onRefresh }) {
   const { isDark, theme } = useTheme();

@@ -5,11 +5,7 @@ import axios from "axios";
 import { usePageTitle } from "@/utils/usePageTitle.js";
 import toast from "react-hot-toast";
 import { Link, useNavigate } from "react-router-dom";
-import {
-  ArrowLeftIcon,
-  PlusCircleIcon,
-  IdentificationIcon,
-} from "@heroicons/react/24/solid";
+import { IconArrowLeft as ArrowLeftIcon, IconCirclePlus as PlusCircleIcon, IconId as IdentificationIcon } from "@tabler/icons-react";
 import DoctorForm from "./DoctorForm.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
 

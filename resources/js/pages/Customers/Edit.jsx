@@ -2,13 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import {
-  ArrowLeftIcon,
-  PencilSquareIcon,
-  UsersIcon,
-  BellAlertIcon,
-  EyeIcon,
-} from "@heroicons/react/24/solid";
+import { IconArrowLeft as ArrowLeftIcon, IconPencil as PencilSquareIcon, IconUsers as UsersIcon, IconBellRinging as BellAlertIcon, IconEye as EyeIcon } from "@tabler/icons-react";
 import CustomerForm from "./CustomerForm.jsx";
 import InsurancePoliciesCard from "@/components/InsurancePoliciesCard.jsx";
 import RegularRefillReminderModal from "@/components/RegularRefillReminderModal.jsx";

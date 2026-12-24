@@ -1,7 +1,7 @@
 // HR "Attendance" tab — split out of HrPayrollCenter (Perf Batch 5) so
 // opening HR parses only the active tab. JSX moved verbatim; shell
 // state/handlers arrive via the ctx prop, wording unchanged.
-import { CheckCircleIcon } from "@heroicons/react/24/outline";
+import { IconCircleCheck as CheckCircleIcon } from "@tabler/icons-react";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { ATTENDANCE_STATUSES } from "./hrShared.js";
 

@@ -1,5 +1,5 @@
 import React, { lazy } from 'react';
-import { UserGroupIcon, KeyIcon } from '@heroicons/react/24/outline';
+import { IconUsersGroup as UserGroupIcon, IconKey as KeyIcon } from "@tabler/icons-react";
 import TabbedHub from '@/components/TabbedHub.jsx';
 
 const UsersIndex = lazy(() => import('../users/index.jsx'));

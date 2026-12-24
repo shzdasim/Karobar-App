@@ -1,11 +1,6 @@
 import React, { Suspense, lazy, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import {
-  BanknotesIcon,
-  BuildingLibraryIcon,
-  CurrencyDollarIcon,
-  CalculatorIcon,
-} from '@heroicons/react/24/outline';
+import { IconCash as BanknotesIcon, IconBuildingBank as BuildingLibraryIcon, IconCoin as CurrencyDollarIcon, IconCalculator as CalculatorIcon } from "@tabler/icons-react";
 import { usePermissions } from '@/api/usePermissions.js';
 
 const PaymentsPage = lazy(() => import('../Payments/index.jsx'));

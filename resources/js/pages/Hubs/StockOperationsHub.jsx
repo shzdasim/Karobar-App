@@ -1,5 +1,5 @@
 import React, { lazy } from 'react';
-import { ArrowsRightLeftIcon, ClipboardDocumentCheckIcon, ShieldExclamationIcon } from '@heroicons/react/24/outline';
+import { IconArrowsExchange as ArrowsRightLeftIcon, IconClipboardCheck as ClipboardDocumentCheckIcon, IconShieldExclamation as ShieldExclamationIcon } from "@tabler/icons-react";
 import TabbedHub from '@/components/TabbedHub.jsx';
 
 const StockAdjustmentsIndex = lazy(() => import('../stock-adjustments/index.jsx'));

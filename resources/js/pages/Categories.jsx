@@ -6,19 +6,7 @@ import { DeleteIcon, EditIcon, ReceiveIcon } from "@/components/ActionIcons.jsx"
 import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  MagnifyingGlassIcon,
-  CheckCircleIcon,
-  ArrowUpTrayIcon,
-  XMarkIcon,
-  ArrowPathIcon,
-  PlusIcon,
-  Squares2X2Icon,
-  ChevronDoubleLeftIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  ChevronDoubleRightIcon,
-} from "@heroicons/react/24/solid";
+import { IconSearch as MagnifyingGlassIcon, IconCircleCheck as CheckCircleIcon, IconUpload as ArrowUpTrayIcon, IconX as XMarkIcon, IconRefresh as ArrowPathIcon, IconPlus as PlusIcon, IconLayoutGrid as Squares2X2Icon, IconChevronsLeft as ChevronDoubleLeftIcon, IconChevronLeft as ChevronLeftIcon, IconChevronRight as ChevronRightIcon, IconChevronsRight as ChevronDoubleRightIcon } from "@tabler/icons-react";
 import CategoryImportModal from "../components/CategoryImportModel.jsx";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { useTheme } from "@/context/ThemeContext";

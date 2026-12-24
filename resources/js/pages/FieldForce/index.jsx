@@ -1,13 +1,6 @@
 import React, { Suspense, lazy, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import {
-  MapPinIcon,
-  MapIcon,
-  BuildingStorefrontIcon,
-  UserGroupIcon,
-  ClockIcon,
-  Cog6ToothIcon,
-} from '@heroicons/react/24/outline';
+import { IconMapPin as MapPinIcon, IconMap as MapIcon, IconBuildingStore as BuildingStorefrontIcon, IconUsersGroup as UserGroupIcon, IconClock as ClockIcon, IconSettings as Cog6ToothIcon } from "@tabler/icons-react";
 import { usePermissions } from '@/api/usePermissions.js';
 
 const LiveTracking = lazy(() => import('./LiveTracking.jsx'));

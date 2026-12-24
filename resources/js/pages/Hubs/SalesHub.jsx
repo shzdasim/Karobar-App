@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useMemo } from 'react';
-import { DocumentCurrencyDollarIcon, BuildingStorefrontIcon } from '@heroicons/react/24/outline';
+import { IconFileInvoice as DocumentCurrencyDollarIcon, IconBuildingStore as BuildingStorefrontIcon } from "@tabler/icons-react";
 import TabbedHub from '@/components/TabbedHub.jsx';
 import { useSaleSystem } from '@/context/SaleSystemContext.jsx';
 

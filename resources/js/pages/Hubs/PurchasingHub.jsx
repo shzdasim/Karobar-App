@@ -1,5 +1,5 @@
 import React, { lazy } from 'react';
-import { HandRaisedIcon, ClipboardDocumentCheckIcon } from '@heroicons/react/24/outline';
+import { IconHandStop as HandRaisedIcon, IconClipboardCheck as ClipboardDocumentCheckIcon } from "@tabler/icons-react";
 import TabbedHub from '@/components/TabbedHub.jsx';
 
 const UserDemandsIndex = lazy(() => import('../UserDemand/index.jsx'));

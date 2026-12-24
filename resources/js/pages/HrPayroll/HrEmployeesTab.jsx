@@ -1,7 +1,7 @@
 // HR "Employees" tab — split out of HrPayrollCenter (Perf Batch 5) so
 // opening HR parses only the active tab. JSX moved verbatim; shell
 // state/handlers arrive via the ctx prop, wording unchanged.
-import { BanknotesIcon, PlusIcon } from "@heroicons/react/24/outline";
+import { IconCash as BanknotesIcon, IconPlus as PlusIcon } from "@tabler/icons-react";
 import { DeleteIcon, EditIcon } from "@/components/ActionIcons.jsx";
 import { DEPARTMENTS, workingLabel } from "./hrShared.js";
 
