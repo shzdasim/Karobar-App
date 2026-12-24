@@ -33,6 +33,7 @@ const ServerDashboard = lazy(() => import("@/pages/ServerDashboard.jsx"));
 const UserManual = lazy(() => import("@/pages/UserManual.jsx"));
 const CubeAiSetting = lazy(() => import("@/components/settings/CubeAiSetting.jsx"));
 const LicenseSetting = lazy(() => import("@/components/settings/LicenseSetting.jsx"));
+const SmtpSetting = lazy(() => import("@/components/settings/SmtpSetting.jsx"));
 
 // Helper to determine text color based on background brightness
 const getContrastText = (hexColor) => {
@@ -74,6 +75,8 @@ const SETTING_GROUPS = [
     items: [
       { id: "general", label: "Business Profile", subtitle: "Business identity, contact & logo", icon: CogIcon,
         keywords: "store shop name logo address phone contact drug licence license ntn strn bank qr profile identity" },
+      { id: "smtp", label: "Email (SMTP)", subtitle: "Send invoice PDFs by email", icon: DocumentTextIcon,
+        keywords: "email smtp mail send pdf invoice host port username password" },
     ],
   },
   {
@@ -108,8 +111,8 @@ const MOVED_SETTINGS = [
     keywords: "tax fbr fiscal fiscalization digital invoicing pos ntn strn hs code scenario sync 236h advance tax atl filer cpr withholding zakat" },
   { id: "operator-pin", label: "Users & Security", where: "Users → Security", to: "/access-control?tab=security",
     keywords: "users security operator pin staff password code discount void drawer permission" },
-  { id: "whatsapp", label: "WhatsApp & Email Sharing", where: "WhatsApp → Settings", to: "/whatsapp?tab=settings",
-    keywords: "whatsapp connection qr business profile email smtp message send pdf" },
+  { id: "whatsapp", label: "WhatsApp", where: "WhatsApp → Settings", to: "/whatsapp?tab=settings",
+    keywords: "whatsapp connection qr business profile message" },
 ];
 
 const ALL_TABS = SETTING_GROUPS.flatMap((g) => g.items);
@@ -122,8 +125,8 @@ function resolveHashDestination(rawHash) {
   // Moved module settings: old links land on the module's Settings tab.
   const moved = MOVED_SETTINGS.find((m) => m.id === hash);
   if (moved) return { redirect: moved.to };
-  if (hash === "smtp" || hash === "email") {
-    return { redirect: "/whatsapp?tab=settings" };
+  if (hash === "email") {
+    return { tab: "smtp" };
   }
   if (hash === "sharing" || hash === "pdf" || hash === "print-previews") {
     return { redirect: "/sale-invoices?tab=settings" };
@@ -659,6 +662,15 @@ export default function Setting() {
               addressRef={addressRef}
               themeColors={themeColors}
               primaryTextColor={primaryTextColor}
+            />
+          )}
+
+          {activeTab === "smtp" && (
+            <SmtpSetting
+              form={form}
+              setForm={setForm}
+              handleChange={handleChange}
+              disableInputs={disableInputs}
             />
           )}
 

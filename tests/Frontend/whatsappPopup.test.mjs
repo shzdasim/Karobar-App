@@ -197,9 +197,9 @@ test('popup renders the shared inbox in compact mode; page uses the same compone
 
 // --- (b) Sidebar entry returns, opening the full page -----------------------
 
-test('sidebar WhatsApp Inbox entry is back and opens the full page', () => {
+test('sidebar WhatsApp entry is back and opens the full page', () => {
   const sidebar = readSrc('resources/js/utils/navigation.js');
-  assert.match(sidebar, /name:\s*"WhatsApp Inbox"/);
+  assert.match(sidebar, /name:\s*"WhatsApp"/);
   assert.match(sidebar, /path:\s*"\/whatsapp"/);
   assert.match(sidebar, /perm:\s*"whatsapp\.view"/);
 });

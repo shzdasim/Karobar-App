@@ -23,6 +23,7 @@ const pharmacy = read('resources/js/components/settings/PharmacyClinicalSetting.
 
 const GLOBAL_EXPECTED = [
   ['general', 'Business Profile'],
+  ['smtp', 'Email (SMTP)'],
   ['navigation', 'Appearance'],
   ['server-dashboard', 'Backup & System'],
   ['license', 'License'],
@@ -76,7 +77,8 @@ test('old hash links redirect to the module Settings tab', () => {
     );
   }
   assert.match(setting, /MOVED_SETTINGS\.find\(\(m\) => m\.id === hash\)/);
-  assert.match(setting, /hash === "smtp" \|\| hash === "email"[\s\S]*?redirect: "\/whatsapp\?tab=settings"/);
+  assert.match(setting, /id: "smtp", label: "Email \(SMTP\)"/);
+  assert.match(setting, /hash === "email"[\s\S]*?tab: "smtp"/);
   assert.match(setting, /hash === "sharing" \|\| hash === "pdf" \|\| hash === "print-previews"[\s\S]*?redirect: "\/sale-invoices\?tab=settings"/);
   assert.match(setting, /window\.location\.replace\(dest\.redirect\)/);
 });
@@ -140,14 +142,17 @@ test('each module has its Settings tab rendering the right sections', () => {
   assert.match(access, /key: 'security'/);
   assert.match(access, /module="security"/);
   const whatsapp = read('resources/js/pages/WhatsApp.jsx');
-  assert.match(whatsapp, /module="whatsapp"/);
+  assert.doesNotMatch(whatsapp, /module="whatsapp"|SmtpSetting|EmailSharing/);
+  assert.match(whatsapp, /\["whatsapp", "WhatsApp"\], \["settings", "Settings"\]/);
+  assert.match(whatsapp, /WhatsAppSettingsTab/);
+  assert.match(setting, /<SmtpSetting/);
   // Sections per module, each exactly once in the panel.
   for (const comp of [
     'SaleSystemSetting', 'LoyaltySetting', 'InsuranceSetting', 'HomeUseSetting',
     'PrinterSetting', 'DocumentSharingSetting', 'PurchaseTaxFieldsSetting',
     'PurchaseOcrSetting', 'PharmacyClinicalSetting', 'RefillSetting',
     'ImageFinderSetting', 'AdvanceTaxSetting', 'ZakatSetting', 'FbrSetting',
-    'OperatorPinSetting', 'SmtpSetting',
+    'OperatorPinSetting',
   ]) {
     const count = (panel.match(new RegExp(`<${comp}[\\s/>]`, 'g')) || []).length;
     assert.equal(count, 1, `${comp} rendered ${count} times`);

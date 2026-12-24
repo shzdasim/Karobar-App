@@ -30,7 +30,7 @@
 // GET /api/whatsapp/status) — a read-only pill, not a connection panel:
 // when it is not connected, the banner points at the Settings tab,
 // where the linking UI lives.
-import React, { useEffect, useRef, useState, Suspense, lazy } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import axios from "axios";
 import { IconMessages as ChatBubbleLeftRightIcon, IconRefresh as ArrowPathIcon } from "@tabler/icons-react";
@@ -38,10 +38,10 @@ import { usePermissions } from "@/api/usePermissions";
 import WhatsAppInbox from "@/components/WhatsAppInbox.jsx";
 import { startVisibilityPoll } from "@/utils/visibilityPoll.js";
 import WhatsAppSettingsTab from "@/components/WhatsAppSettingsTab.jsx";
-// Email sharing (SMTP) lives beside WhatsApp sharing (Malik, 2026-12-24).
-const EmailSharingSettings = lazy(() =>
-  import("@/components/settings/ModuleSettingsPanel.jsx")
-);
+// Email (SMTP) settings live in global Settings (Malik, 2026-12-25).
+// Outer module tabs: WhatsApp | Settings. The WhatsApp tab keeps the
+// iPhone Updates/Calls/Tools/Chats bar; Settings is WhatsApp-only.
+const PAGE_TABS = WA_TABS.filter((t) => t.id !== "settings");
 import WhatsAppToolsTab from "@/components/WhatsAppToolsTab.jsx";
 import { WhatsAppCallsTab, WhatsAppStatusTab } from "@/components/WhatsAppCallsStatus.jsx";
 import { WA_TABS, WaLargeTitle, WaNavButton, WaTabBar, WaTabPanel } from "@/components/WhatsAppIos.jsx";
@@ -160,6 +160,18 @@ export default function WhatsApp() {
     <div className="wa-ios wa-page-shell bg-[#F2F2F7] dark:bg-black">
       {/* Slim monochrome status row: honest connection pill (semantic
           dot only), refresh, and the Settings shortcut. */}
+      <div className="flex shrink-0 items-center gap-2 px-4 pt-3" role="tablist" aria-label="WhatsApp">
+        {[["whatsapp", "WhatsApp"], ["settings", "Settings"]].map(([id, label]) => {
+          const isActive = id === "settings" ? activeTab === "settings" : activeTab !== "settings";
+          return (
+            <button key={id} type="button" role="tab" aria-selected={isActive}
+              onClick={() => selectTab(id === "settings" ? "settings" : "chats")}
+              className={`px-4 py-2 rounded-full text-sm font-semibold cursor-pointer ${isActive ? "bg-black text-white dark:bg-white dark:text-black" : "bg-white/85 dark:bg-[#1C1C1E]/85 text-black dark:text-white shadow-sm"}`}>
+              {label}
+            </button>
+          );
+        })}
+      </div>
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 pt-3 pb-2">
         <div className="flex items-center gap-2">
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-white/85 dark:bg-[#1C1C1E]/85 text-black dark:text-white shadow-sm backdrop-blur-xl">
@@ -221,13 +233,10 @@ export default function WhatsApp() {
         <WaTabPanel active={activeTab === "settings"} direction={tabDirection}
           testId="whatsapp-page-settings" className="wa-page-panel bg-[#F2F2F7] dark:bg-black">
           <div className="wa-page-column"><WaLargeTitle title="Settings" />
-          <WhatsAppSettingsTab onNavigateTab={selectTab} />
-          <Suspense fallback={<div className="p-6 text-sm text-slate-500">Loading Email Sharing…</div>}>
-            <EmailSharingSettings module="whatsapp" />
-          </Suspense></div>
+          <WhatsAppSettingsTab onNavigateTab={selectTab} /></div>
         </WaTabPanel>
       )}
-      <WaTabBar active={activeTab} onSelect={selectTab} tabs={WA_TABS} className={activeTab === "chats" || activeTab === "calls" || activeTab === "updates" ? "bg-white dark:bg-black" : "bg-[#F2F2F7] dark:bg-black"} />
+      {activeTab !== "settings" && (<WaTabBar active={activeTab} onSelect={selectTab} tabs={PAGE_TABS} className={activeTab === "chats" || activeTab === "calls" || activeTab === "updates" ? "bg-white dark:bg-black" : "bg-[#F2F2F7] dark:bg-black"} />)}
     </div>
   );
 }
