@@ -1,5 +1,5 @@
 import React, { lazy } from 'react';
-import { Squares2X2Icon, TagIcon, TruckIcon } from '@heroicons/react/24/outline';
+import { IconLayoutGrid as Squares2X2Icon, IconTag as TagIcon, IconTruck as TruckIcon } from "@tabler/icons-react";
 import TabbedHub from '@/components/TabbedHub.jsx';
 
 const Categories = lazy(() => import('../Categories.jsx'));

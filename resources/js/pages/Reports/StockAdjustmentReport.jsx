@@ -9,13 +9,7 @@ import { usePermissions, Guard } from "@/api/usePermissions";
 import { useTheme } from "@/context/ThemeContext";
 import ReportPagination from "./ReportPagination.jsx";
 
-import {
-  ArrowDownOnSquareIcon,
-  ArrowPathIcon,
-  ArrowTrendingUpIcon,
-  DocumentTextIcon,
-  Squares2X2Icon,
-} from "@heroicons/react/24/solid";
+import { IconDownload as ArrowDownOnSquareIcon, IconRefresh as ArrowPathIcon, IconTrendingUp as ArrowTrendingUpIcon, IconFileText as DocumentTextIcon, IconLayoutGrid as Squares2X2Icon } from "@tabler/icons-react";
 
 // Helper to determine text color based on background brightness
 const getContrastText = (hexColor) => {

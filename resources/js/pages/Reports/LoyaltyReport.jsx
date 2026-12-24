@@ -12,7 +12,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
-import { ArrowPathIcon, GiftIcon } from "@heroicons/react/24/solid";
+import { IconRefresh as ArrowPathIcon, IconGift as GiftIcon } from "@tabler/icons-react";
 
 const fmtRs = (v) =>
   `Rs. ${Number(v || 0).toLocaleString(undefined, {

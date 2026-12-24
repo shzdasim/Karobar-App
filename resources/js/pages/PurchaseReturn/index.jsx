@@ -3,19 +3,7 @@ import React, { useEffect, useMemo, useState, useRef, useCallback } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  MagnifyingGlassIcon,
-  PlusCircleIcon,
-  ArrowPathIcon,
-  BuildingStorefrontIcon,
-  CalendarIcon,
-  CurrencyDollarIcon,
-  XMarkIcon,
-  ChevronDoubleLeftIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  ChevronDoubleRightIcon,
-} from "@heroicons/react/24/solid";
+import { IconSearch as MagnifyingGlassIcon, IconCirclePlus as PlusCircleIcon, IconRefresh as ArrowPathIcon, IconBuildingStore as BuildingStorefrontIcon, IconCalendar as CalendarIcon, IconCoin as CurrencyDollarIcon, IconX as XMarkIcon, IconChevronsLeft as ChevronDoubleLeftIcon, IconChevronLeft as ChevronLeftIcon, IconChevronRight as ChevronRightIcon, IconChevronsRight as ChevronDoubleRightIcon } from "@tabler/icons-react";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import DocumentHistoryModal from "@/components/DocumentHistoryModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";

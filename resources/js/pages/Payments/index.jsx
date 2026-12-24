@@ -6,22 +6,7 @@ import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
-import {
-  BanknotesIcon,
-  PlusCircleIcon,
-  ArrowPathIcon,
-  MagnifyingGlassIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  ChevronDoubleLeftIcon,
-  ChevronDoubleRightIcon,
-  CheckCircleIcon,
-  XMarkIcon,
-  CalendarDaysIcon,
-  ArrowTrendingUpIcon,
-  ArrowTrendingDownIcon,
-  DocumentTextIcon,
-} from "@heroicons/react/24/solid";
+import { IconCash as BanknotesIcon, IconCirclePlus as PlusCircleIcon, IconRefresh as ArrowPathIcon, IconSearch as MagnifyingGlassIcon, IconChevronLeft as ChevronLeftIcon, IconChevronRight as ChevronRightIcon, IconChevronsLeft as ChevronDoubleLeftIcon, IconChevronsRight as ChevronDoubleRightIcon, IconCircleCheck as CheckCircleIcon, IconX as XMarkIcon, IconCalendarStats as CalendarDaysIcon, IconTrendingUp as ArrowTrendingUpIcon, IconTrendingDown as ArrowTrendingDownIcon, IconFileText as DocumentTextIcon } from "@tabler/icons-react";
 import { useTheme } from "@/context/ThemeContext";
 import { useCurrency } from "@/context/CurrencyContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";

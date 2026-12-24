@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import axios from "axios";
-import { ArrowRightIcon, ArrowPathIcon, EnvelopeIcon, LockClosedIcon, EyeIcon, EyeSlashIcon, ExclamationCircleIcon } from "@heroicons/react/24/outline";
+import { IconArrowRight as ArrowRightIcon, IconRefresh as ArrowPathIcon, IconMail as EnvelopeIcon, IconLock as LockClosedIcon, IconEye as EyeIcon, IconEyeOff as EyeSlashIcon, IconAlertCircle as ExclamationCircleIcon } from "@tabler/icons-react";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useLicense } from "../context/LicenseContext.jsx";
 import { getLastVisitedPath } from "../utils/lastVisitedPage.js";

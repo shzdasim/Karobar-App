@@ -19,19 +19,7 @@ import {
   visibleAdvances,
   visibleHistoryTimeline,
 } from "./hrAdvanceSimple.js";
-import {
-  UserGroupIcon,
-  ClockIcon,
-  BanknotesIcon,
-  TrophyIcon,
-  PlusIcon,
-  DocumentTextIcon,
-  CalendarDaysIcon,
-  SparklesIcon,
-  XMarkIcon,
-  ExclamationTriangleIcon,
-  ArrowsRightLeftIcon,
-} from "@heroicons/react/24/outline";
+import { IconUsersGroup as UserGroupIcon, IconClock as ClockIcon, IconCash as BanknotesIcon, IconTrophy as TrophyIcon, IconPlus as PlusIcon, IconFileText as DocumentTextIcon, IconCalendarStats as CalendarDaysIcon, IconSparkles as SparklesIcon, IconX as XMarkIcon, IconAlertTriangle as ExclamationTriangleIcon, IconArrowsExchange as ArrowsRightLeftIcon } from "@tabler/icons-react";
 
 
 // Perf Batch 5: each HR tab is its own lazy chunk — opening HR parses

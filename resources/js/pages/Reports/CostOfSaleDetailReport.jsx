@@ -12,15 +12,7 @@ import { useTheme } from "@/context/ThemeContext";
 import SaleInvoiceSearch from "@/components/SaleInvoiceSearch.jsx";
 import ReportPagination from "./ReportPagination.jsx";
 
-import {
-  ArrowDownOnSquareIcon,
-  ArrowPathIcon,
-  ArrowTrendingDownIcon,
-  ArrowTrendingUpIcon,
-  ChartPieIcon,
-  CurrencyDollarIcon,
-  DocumentTextIcon,
-} from "@heroicons/react/24/solid";
+import { IconDownload as ArrowDownOnSquareIcon, IconRefresh as ArrowPathIcon, IconTrendingDown as ArrowTrendingDownIcon, IconTrendingUp as ArrowTrendingUpIcon, IconChartPie as ChartPieIcon, IconCoin as CurrencyDollarIcon, IconFileText as DocumentTextIcon } from "@tabler/icons-react";
 
 // Helper to determine text color based on background brightness
 const getContrastText = (hexColor) => {

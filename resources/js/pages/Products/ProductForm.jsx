@@ -13,15 +13,7 @@ import toast from "react-hot-toast";
 import { Link, useNavigate } from "react-router-dom";
 
 // Icons (glassy header/buttons)
-import {
-  ArrowLeftIcon,
-  PencilSquareIcon,
-  CubeIcon,
-  PlusIcon,
-  TrashIcon,
-  ArrowsRightLeftIcon,
-  BuildingStorefrontIcon,
-} from "@heroicons/react/24/solid";
+import { IconArrowLeft as ArrowLeftIcon, IconPencil as PencilSquareIcon, IconBox as CubeIcon, IconPlus as PlusIcon, IconTrash as TrashIcon, IconArrowsExchange as ArrowsRightLeftIcon, IconBuildingStore as BuildingStorefrontIcon } from "@tabler/icons-react";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import {
   MoveBatchLocationModal,

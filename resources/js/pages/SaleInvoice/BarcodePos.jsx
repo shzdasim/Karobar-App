@@ -7,31 +7,7 @@ import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
-import {
-  QrCodeIcon,
-  MagnifyingGlassIcon,
-  TrashIcon,
-  PlusIcon,
-  MinusIcon,
-  CheckCircleIcon,
-  ExclamationTriangleIcon,
-  SpeakerWaveIcon,
-  SpeakerXMarkIcon,
-  ArrowPathIcon,
-  UserIcon,
-  BanknotesIcon,
-  CreditCardIcon,
-  PrinterIcon,
-  DevicePhoneMobileIcon,
-  PauseIcon,
-  PlayIcon,
-  Squares2X2Icon,
-  XMarkIcon,
-  ShareIcon,
-  ArrowsRightLeftIcon,
-  ScaleIcon,
-  HomeIcon,
-} from "@heroicons/react/24/solid";
+import { IconQrcode as QrCodeIcon, IconSearch as MagnifyingGlassIcon, IconTrash as TrashIcon, IconPlus as PlusIcon, IconMinus as MinusIcon, IconCircleCheck as CheckCircleIcon, IconAlertTriangle as ExclamationTriangleIcon, IconVolume as SpeakerWaveIcon, IconVolumeOff as SpeakerXMarkIcon, IconRefresh as ArrowPathIcon, IconUser as UserIcon, IconCash as BanknotesIcon, IconCreditCard as CreditCardIcon, IconPrinter as PrinterIcon, IconDeviceMobile as DevicePhoneMobileIcon, IconPlayerPause as PauseIcon, IconPlayerPlay as PlayIcon, IconLayoutGrid as Squares2X2Icon, IconX as XMarkIcon, IconShare as ShareIcon, IconArrowsExchange as ArrowsRightLeftIcon, IconScale as ScaleIcon, IconHome as HomeIcon } from "@tabler/icons-react";
 import { useTheme } from "@/context/ThemeContext";
 import { useCurrency } from "@/context/CurrencyContext";
 import { usePermissions } from "@/api/usePermissions";

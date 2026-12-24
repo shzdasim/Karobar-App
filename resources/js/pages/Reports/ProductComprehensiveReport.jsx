@@ -8,17 +8,7 @@ import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
 import { useTheme } from "@/context/ThemeContext";
 
-import {
-  ArrowDownOnSquareIcon,
-  ArrowPathIcon,
-  ArrowTrendingDownIcon,
-  ArrowTrendingUpIcon,
-  CubeIcon,
-  CurrencyDollarIcon,
-  DocumentTextIcon,
-  Squares2X2Icon,
-  XMarkIcon,
-} from "@heroicons/react/24/solid";
+import { IconDownload as ArrowDownOnSquareIcon, IconRefresh as ArrowPathIcon, IconTrendingDown as ArrowTrendingDownIcon, IconTrendingUp as ArrowTrendingUpIcon, IconBox as CubeIcon, IconCoin as CurrencyDollarIcon, IconFileText as DocumentTextIcon, IconLayoutGrid as Squares2X2Icon, IconX as XMarkIcon } from "@tabler/icons-react";
 import ProductSearchInput from "@/components/ProductSearchInput.jsx";
 
 // Helper to determine text color based on background brightness

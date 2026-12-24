@@ -1,5 +1,5 @@
 import React, { lazy } from 'react';
-import { ServerIcon, ArrowUpTrayIcon } from '@heroicons/react/24/outline';
+import { IconServer as ServerIcon, IconUpload as ArrowUpTrayIcon } from "@tabler/icons-react";
 import TabbedHub from '@/components/TabbedHub.jsx';
 
 const BackupsIndex = lazy(() => import('../Backups/Index.jsx'));

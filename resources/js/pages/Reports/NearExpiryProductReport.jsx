@@ -8,16 +8,7 @@ import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
 import { useTheme } from "@/context/ThemeContext.jsx";
 
-import {
-  ArrowDownOnSquareIcon,
-  ArrowPathIcon,
-  BuildingStorefrontIcon,
-  CalendarIcon,
-  ClipboardDocumentListIcon,
-  ClockIcon,
-  TagIcon,
-  XMarkIcon,
-} from "@heroicons/react/24/solid";
+import { IconDownload as ArrowDownOnSquareIcon, IconRefresh as ArrowPathIcon, IconBuildingStore as BuildingStorefrontIcon, IconCalendar as CalendarIcon, IconClipboardList as ClipboardDocumentListIcon, IconClock as ClockIcon, IconTag as TagIcon, IconX as XMarkIcon } from "@tabler/icons-react";
 import SupplierSearch from "@/components/SupplierSearch.jsx";
 import BrandSearch from "@/components/BrandSearch.jsx";
 import ProductSearchInput from "@/components/ProductSearchInput.jsx";

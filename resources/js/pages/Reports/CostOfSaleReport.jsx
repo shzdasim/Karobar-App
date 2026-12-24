@@ -7,17 +7,7 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
 import { useTheme } from "@/context/ThemeContext";
-import {
-  ArrowPathIcon,
-  ArrowTrendingDownIcon,
-  ArrowTrendingUpIcon,
-  ArrowDownOnSquareIcon,
-  ChartBarIcon,
-  ChartPieIcon,
-  CurrencyDollarIcon,
-  DocumentChartBarIcon,
-  TagIcon,
-} from "@heroicons/react/24/solid";
+import { IconRefresh as ArrowPathIcon, IconTrendingDown as ArrowTrendingDownIcon, IconTrendingUp as ArrowTrendingUpIcon, IconDownload as ArrowDownOnSquareIcon, IconChartBar as ChartBarIcon, IconChartPie as ChartPieIcon, IconCoin as CurrencyDollarIcon, IconReportAnalytics as DocumentChartBarIcon, IconTag as TagIcon } from "@tabler/icons-react";
 
 // Helper to determine text color based on background brightness
 const getContrastText = (hexColor) => {

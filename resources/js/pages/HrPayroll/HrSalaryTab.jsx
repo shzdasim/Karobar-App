@@ -1,7 +1,7 @@
 // HR "Salary" tab — split out of HrPayrollCenter (Perf Batch 5) so
 // opening HR parses only the active tab. JSX moved verbatim; shell
 // state/handlers arrive via the ctx prop, wording unchanged.
-import { ArrowPathIcon, CheckBadgeIcon } from "@heroicons/react/24/outline";
+import { IconRefresh as ArrowPathIcon, IconRosetteDiscountCheck as CheckBadgeIcon } from "@tabler/icons-react";
 import { PrintIcon } from "@/components/ActionIcons.jsx";
 import React from "react";
 import { defaultTreasuryAccountId, normalizeHrMethod, paidLabel } from "./hrShared.js";

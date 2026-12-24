@@ -13,14 +13,7 @@
 // no settings home yet. The coordinator wires the route; this file only
 // needs to exist.
 import React, { useState } from "react";
-import {
-  PrinterIcon,
-  DocumentTextIcon,
-  TagIcon,
-  ShareIcon,
-  EyeIcon,
-  ArrowTopRightOnSquareIcon,
-} from "@heroicons/react/24/solid";
+import { IconPrinter as PrinterIcon, IconFileText as DocumentTextIcon, IconTag as TagIcon, IconShare as ShareIcon, IconEye as EyeIcon, IconExternalLink as ArrowTopRightOnSquareIcon } from "@tabler/icons-react";
 import { GlassCard, GlassSectionHeader, GlassBtn } from "@/components";
 import { SignedPrintPreviewFrame, fetchSignedPrintUrl } from "@/components/SignedPrintPreview.jsx";
 import { printUrlViaIframe } from "@/utils/printHelper.js";

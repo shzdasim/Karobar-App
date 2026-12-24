@@ -24,16 +24,7 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
 import { useTheme } from "@/context/ThemeContext";
-import {
-  ArrowDownOnSquareIcon,
-  ArrowPathIcon,
-  PencilSquareIcon,
-  DocumentTextIcon,
-  MagnifyingGlassIcon,
-  Squares2X2Icon,
-  UserIcon,
-  XMarkIcon,
-} from "@heroicons/react/24/solid";
+import { IconDownload as ArrowDownOnSquareIcon, IconRefresh as ArrowPathIcon, IconPencil as PencilSquareIcon, IconFileText as DocumentTextIcon, IconSearch as MagnifyingGlassIcon, IconLayoutGrid as Squares2X2Icon, IconUser as UserIcon, IconX as XMarkIcon } from "@tabler/icons-react";
 import DoctorSearch from "@/components/DoctorSearch.jsx";
 
 const todayStr = () => new Date().toISOString().split("T")[0];

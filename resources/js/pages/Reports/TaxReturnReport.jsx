@@ -5,17 +5,7 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
 import { Link } from "react-router-dom";
-import {
-  ReceiptPercentIcon,
-  ArrowDownTrayIcon,
-  PrinterIcon,
-  ArrowPathIcon,
-  CalendarDaysIcon,
-  BanknotesIcon,
-  ScaleIcon,
-  CheckCircleIcon,
-  XMarkIcon,
-} from "@heroicons/react/24/outline";
+import { IconReceiptTax as ReceiptPercentIcon, IconDownload as ArrowDownTrayIcon, IconPrinter as PrinterIcon, IconRefresh as ArrowPathIcon, IconCalendarStats as CalendarDaysIcon, IconCash as BanknotesIcon, IconScale as ScaleIcon, IconCircleCheck as CheckCircleIcon, IconX as XMarkIcon } from "@tabler/icons-react";
 import { useTheme } from "@/context/ThemeContext";
 import { useCurrency } from "@/context/CurrencyContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";

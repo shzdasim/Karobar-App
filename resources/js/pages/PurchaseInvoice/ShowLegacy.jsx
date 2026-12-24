@@ -3,13 +3,7 @@ import { Fragment, useEffect, useState, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import axios from "axios";
 import { DeleteIcon, EditIcon, HistoryIcon, PrintIcon, ReceiptsIcon, ShareIcon, VoidIcon } from "@/components/ActionIcons.jsx";
-import {
-  MagnifyingGlassIcon,
-  PlusIcon,
-  ArrowLeftIcon,
-  BanknotesIcon,
-  BuildingStorefrontIcon,
-} from "@heroicons/react/24/outline";
+import { IconSearch as MagnifyingGlassIcon, IconPlus as PlusIcon, IconArrowLeft as ArrowLeftIcon, IconCash as BanknotesIcon, IconBuildingStore as BuildingStorefrontIcon } from "@tabler/icons-react";
 import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import PageSkeleton from "@/components/PageSkeleton.jsx";

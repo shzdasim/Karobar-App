@@ -21,29 +21,7 @@ import { ledgerAccountOptions, ledgerAccountSelectValue } from "@/utils/cashAcco
 // glass primitives
 import { GlassCard, GlassSectionHeader, GlassInput } from "@/components/Glass.jsx";
 
-import {
-  ArrowPathIcon,
-  PrinterIcon,
-  PlusCircleIcon,
-  WrenchScrewdriverIcon,
-  ArrowDownOnSquareIcon,
-  ShieldExclamationIcon,
-  XMarkIcon,
-  Squares2X2Icon,
-  CubeIcon,
-  BuildingStorefrontIcon,
-  TrashIcon,
-  BanknotesIcon,
-  DocumentTextIcon,
-  ChevronDownIcon,
-  ChevronUpDownIcon,
-  CheckCircleIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  ChevronDoubleLeftIcon,
-  ChevronDoubleRightIcon,
-  ShareIcon,
-} from "@heroicons/react/24/solid";
+import { IconRefresh as ArrowPathIcon, IconPrinter as PrinterIcon, IconCirclePlus as PlusCircleIcon, IconTools as WrenchScrewdriverIcon, IconDownload as ArrowDownOnSquareIcon, IconShieldExclamation as ShieldExclamationIcon, IconX as XMarkIcon, IconLayoutGrid as Squares2X2Icon, IconBox as CubeIcon, IconBuildingStore as BuildingStorefrontIcon, IconTrash as TrashIcon, IconCash as BanknotesIcon, IconFileText as DocumentTextIcon, IconChevronDown as ChevronDownIcon, IconSelector as ChevronUpDownIcon, IconCircleCheck as CheckCircleIcon, IconChevronLeft as ChevronLeftIcon, IconChevronRight as ChevronRightIcon, IconChevronsLeft as ChevronDoubleLeftIcon, IconChevronsRight as ChevronDoubleRightIcon, IconShare as ShareIcon } from "@tabler/icons-react";
 
 // Helper to determine text color based on background brightness
 const getContrastText = (hexColor) => {

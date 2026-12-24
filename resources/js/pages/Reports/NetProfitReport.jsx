@@ -6,18 +6,7 @@ import toast from "react-hot-toast";
 import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import { usePermissions } from "@/api/usePermissions";
-import {
-  CalculatorIcon,
-  ArrowDownTrayIcon,
-  PrinterIcon,
-  CalendarDaysIcon,
-  ArrowPathIcon,
-  ChartPieIcon,
-  ArrowTrendingUpIcon,
-  ArrowTrendingDownIcon,
-  BanknotesIcon,
-  TagIcon,
-} from "@heroicons/react/24/outline";
+import { IconCalculator as CalculatorIcon, IconDownload as ArrowDownTrayIcon, IconPrinter as PrinterIcon, IconCalendarStats as CalendarDaysIcon, IconRefresh as ArrowPathIcon, IconChartPie as ChartPieIcon, IconTrendingUp as ArrowTrendingUpIcon, IconTrendingDown as ArrowTrendingDownIcon, IconCash as BanknotesIcon, IconTag as TagIcon } from "@tabler/icons-react";
 import { useCurrency } from "@/context/CurrencyContext";
 
 const today = () => new Date().toISOString().slice(0, 10);
