@@ -530,15 +530,34 @@ async function buildReview(parsed, { supplierId = null } = {}) {
     const product = match.product || preselected || null;
     return { row, match, preselected, product };
   });
+  // Total intelligence: the printed invoice total/Adjustment/gross
+  // decide which candidate prices are correct (Malik 2026-12-24) —
+  // the combination that makes the rows add up to the printed total
+  // wins, saved price only breaks ties.
   const specialResult = applySpecialPrices(
-    matched.map(({ row, product }) => ({ row, product })),
-    parsed.invoice.adjustment ?? null);
-  if (parsed.invoice.adjustment > 0 && specialResult.appliedSaving > 0 &&
+    matched.map(({ row, product }) => ({ row, product })), {
+      adjustment: parsed.invoice.adjustment ?? null,
+      invoiceTotal: parsed.invoice.total ?? null,
+      printedAmount: parsed.totals.printed ? parsed.totals.printed.amount : null,
+      printedNet: parsed.totals.printed ? parsed.totals.printed.net : null,
+      advanceTax: parsed.invoice.advance_tax ?? null,
+      advInNet: parsed.invoice.adv_in_net,
+    });
+  if (specialResult.totalMatched) {
+    warnings.push(
+      `special prices picked so the rows match ${specialResult.evidence} — ` +
+      'totals now agree, no manual discount needed');
+  } else if (parsed.invoice.adjustment > 0 && specialResult.appliedSaving > 0 &&
       Math.abs(specialResult.appliedSaving - parsed.invoice.adjustment) <=
         Math.max(1, parsed.invoice.adjustment * 0.005)) {
     warnings.push(
       `special prices match printed Adjustment ${parsed.invoice.adjustment} — ` +
       'totals now agree, no manual discount needed');
+  }
+  if (specialResult.ambiguous) {
+    warnings.push(
+      'more than one special-price combination matches the printed ' +
+      'invoice total — none picked, check the flagged rows');
   }
   const rows = matched.map(({ row, match, preselected, product }) => {
     const adv = row.adv != null ? r2(Number(row.adv))
@@ -608,6 +627,7 @@ async function buildReview(parsed, { supplierId = null } = {}) {
         : parsed.totals.net,
       adjustment: parsed.invoice.adjustment ?? null,
       special_saving: specialResult.appliedSaving,
+      special_total_matched: specialResult.totalMatched,
       adv_in_net: Boolean(parsed.invoice.adv_in_net),
       adv: r2(rows.reduce((s, r) => s + (r.adv || 0), 0)),
       printed: parsed.totals.printed || {},

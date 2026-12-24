@@ -865,3 +865,94 @@ test('special prices: closest-to-saved picks without Adjustment; far candidate n
   applySpecialPrices([c], null);
   assert.equal(c.row.bonus, 1); // literal 2+1 anywhere on the row
 });
+
+// Total intelligence (Malik 2026-12-24): the invoice total itself
+// says which prices are correct. Printed rates do not add up to the
+// printed total; the special prices do. The combination that makes
+// the invoice add up wins — even with no Adjustment line and even
+// when the saved product price points at the printed rate.
+test('special prices: invoice total alone picks Hafiz 51/90, saved price wrong', () => {
+  const { applySpecialPrices } = require('../src/services/purchaseOcr/specialPrices');
+  const p = parseInvoicePages([loadLines('hafiz-339974.ocr.json')]);
+  // Saved prices deliberately wrong (equal to printed rates): only
+  // the printed total 4428 can tell 51/90 are the correct prices.
+  const entries = p.rows.map((row) => ({ row: { ...row, flags: [...row.flags] },
+    product: { pack_size: 1, pack_purchase_price: row.tp } }));
+  const res = applySpecialPrices(entries, {
+    invoiceTotal: 4428, advanceTax: 22.04, advInNet: true });
+  assert.equal(res.totalMatched, true);
+  assert.equal(res.appliedSaving, 4320);
+  assert.equal(entries[1].row.tp, 51);
+  assert.equal(entries[3].row.tp, 90);
+  assert.equal(entries[4].row.bonus, 1);
+  const gross = entries.reduce((s, e) => s + e.row.amount, 0);
+  assert.equal(Math.round((gross + 22.04) * 100) / 100, 4428.4); // printed total rounds to 4428
+  assert.ok(entries[1].row.flags.some((f) =>
+    /makes the invoice match printed invoice total 4428/.test(f)));
+});
+
+test('special prices: total already matches printed rates — candidate not picked', () => {
+  const { applySpecialPrices } = require('../src/services/purchaseOcr/specialPrices');
+  const p = parseInvoicePages([loadLines('hafiz-339974.ocr.json')]);
+  const saved = { 'SHINE-D INJ': 50, 'PD-CRAN SACHET': 90 };
+  const entries = p.rows.map((row) => ({ row: { ...row, flags: [...row.flags] },
+    product: { pack_size: 1, pack_purchase_price: saved[row.invoice_name] || row.tp } }));
+  // Same invoice but the printed total equals the printed rates:
+  // 8726.36 + 22.04. Saved price is close to 51, yet the total says
+  // the printed rate is correct, so nothing is picked.
+  const res = applySpecialPrices(entries, {
+    invoiceTotal: 8748.4, advanceTax: 22.04 });
+  assert.equal(res.totalAlreadyMatches, true);
+  assert.equal(res.appliedSaving, 0);
+  assert.equal(entries[1].row.tp, 170);
+  assert.equal(entries[3].row.tp, 340);
+  assert.ok(entries[1].row.flags.some((f) => /already matches/.test(f)));
+});
+
+test('special prices: combination search — multiple candidates, partial subset, ambiguity', () => {
+  const { applySpecialPrices } = require('../src/services/purchaseOcr/specialPrices');
+  const mk = (qty, tp, special, savedPrice) => ({
+    row: { qty, tp, amount: qty * tp, net: qty * tp, bonus: 0,
+      special_prices: special, flags: [] },
+    product: savedPrice ? { pack_size: 1, pack_purchase_price: savedPrice } : null });
+  // Two candidates per row: only 51 + 90 make the total
+  // (30x170 + 3x340 = 6120; total 1800 = 30x51 + 3x90).
+  const a = [mk(30, 170, [51, 60]), mk(3, 340, [90, 100])];
+  let res = applySpecialPrices(a, { invoiceTotal: 1800 });
+  assert.equal(res.totalMatched, true);
+  assert.equal(a[0].row.tp, 51); assert.equal(a[1].row.tp, 90);
+  // Partial: only the first special is real, second is a decoy
+  // (total 30x51 + 3x340 = 2550).
+  const b = [mk(30, 170, [51]), mk(3, 340, [90])];
+  res = applySpecialPrices(b, { invoiceTotal: 2550 });
+  assert.equal(b[0].row.tp, 51); assert.equal(b[1].row.tp, 340);
+  // Ambiguous: either row alone saves the required 100 and no saved
+  // price breaks the tie — neither is guessed.
+  const c = [mk(10, 100, [90]), mk(10, 100, [90])];
+  res = applySpecialPrices(c, { invoiceTotal: 1900 });
+  assert.equal(res.ambiguous, true);
+  assert.equal(c[0].row.tp, 100); assert.equal(c[1].row.tp, 100);
+  // Same ambiguity, saved price breaks the tie toward row 1.
+  const d = [mk(10, 100, [90], 91), mk(10, 100, [90], 100)];
+  res = applySpecialPrices(d, { invoiceTotal: 1900 });
+  assert.equal(res.totalMatched, true);
+  assert.equal(d[0].row.tp, 90); assert.equal(d[1].row.tp, 100);
+  // Printed gross target (no grand total): rows 6120, gross 1800.
+  const e = [mk(30, 170, [51]), mk(3, 340, [90])];
+  res = applySpecialPrices(e, { printedAmount: 1800 });
+  assert.equal(res.totalMatched, true);
+  assert.equal(e[0].row.tp, 51); assert.equal(e[1].row.tp, 90);
+});
+
+test('special prices: taxed row — GST shrinks with special price to match total', () => {
+  const { applySpecialPrices } = require('../src/services/purchaseOcr/specialPrices');
+  // Qty 10, printed rate 100, GST 18% = 180, net 1180. Special 80:
+  // amount 800, GST 144, net 944 = printed total.
+  const entry = { row: { qty: 10, tp: 100, amount: 1000, gst: 180,
+    net: 1180, bonus: 0, special_prices: [80], flags: [] }, product: null };
+  const res = applySpecialPrices([entry], { invoiceTotal: 944 });
+  assert.equal(res.totalMatched, true);
+  assert.equal(entry.row.tp, 80);
+  assert.equal(entry.row.amount, 800);
+  assert.equal(entry.row.net, 944);
+});
