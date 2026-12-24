@@ -634,3 +634,37 @@ test('parser: Al Aziz 0631312 qty/batch/expiry rigorous', () => {
   assert.match(route, /cropTableRegion/);
   assert.match(route, /Enlarged second read/);
 });
+
+// Sameel Sulaiman 0118866 (Malik live scan 2026-12-24): two-line
+// header "Batch No. / Expiry Date" leaked the word "Date" as row 1's
+// batch and zip-order assignment shifted every batch/expiry one row
+// down (Gaviscon AAH80 9-28 landed on Colofac). Row anchoring is by
+// y-position only now; header words are never cells.
+test('parser: Sameel 0118866 batch/expiry never shift rows', () => {
+  const lines = JSON.parse(fs.readFileSync(
+    path.join(__dirname, 'fixtures', 'purchase-ocr', 'sameel-0118866.ocr.json'), 'utf8')).lines;
+  const expected = [
+    ['AAH80', '9-28', 6], ['262621', '8-29', 1], ['922365XV', '9-28', 1],
+    ['922249XV', '8-28', 1], ['016P107', '10-28', 2], ['006P008', '10-28', 1],
+    ['013P013', '8-28', 2], ['031P024', '9-28', 1], ['281P146', '8-28', 2],
+    ['037P066', '8-29', 1], ['038P022', '7-28', 1], ['085P010', '6-28', 1],
+    ['108P008', '7-28', 1], ['110P002', '1-28', 2], ['121P011', '8-28', 1],
+    ['125P001', '5-28', 1], ['292P024', '9-28', 2], ['175P117', '8-28', 1],
+    ['202P006', '8-28', 1], ['244P149', '10-27', 1],
+  ];
+  for (const variant of [lines, [...lines,
+    { x: 427, y: 470, x1: 472, y1: 490, text: 'Date', conf: 1 },
+    { x: 361, y: 462, x1: 408, y1: 480, text: 'ZZZ999', conf: 1 }]]) {
+    const parsed = parseInvoicePages([variant]);
+    assert.equal(parsed.rows.length, 20);
+    assert.equal(parsed.rows.reduce((s, r) => s + r.qty, 0), 30);
+    assert.equal(parsed.totals.amount, 10218.09);
+    parsed.rows.forEach((r, i) => {
+      assert.equal(r.batch, expected[i][0], `row ${i + 1} batch`);
+      assert.equal(r.expiry, expected[i][1], `row ${i + 1} expiry`);
+      assert.equal(r.qty, expected[i][2], `row ${i + 1} qty`);
+    });
+    assert.match(parsed.rows[0].invoice_name, /Gaviscon/);
+    assert.match(parsed.rows[4].invoice_name, /2Sum/);
+  }
+});

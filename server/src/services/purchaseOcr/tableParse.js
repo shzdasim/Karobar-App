@@ -538,7 +538,7 @@ function findGenericAnchors(lines) {
     lines.find((l) => /\bdescription\b/i.test(l.text) && /qty|quantity|rate|price/i.test(lines.map((x) => x.text).join(' ')));
   if (!nameLine) return null;
   const headerLines = lines.filter((l) => Math.abs(l.y - nameLine.y) <= 75 &&
-    /product|item|description|code|pack|units|batch|expiry|exp\.|quantity|qty|inv\.|bonus|bonu|\bbon\b|rate|price|t\.p|gross|value|disc|discount|s\.tax|f\.tax|sales?|tax|further|add|advance|adv|ad\.t|net|total|amount|val\.incl|%/i.test(l.text));
+    /product|item|description|code|pack|units|batch|expiry|exp\.|quantity|qty|inv\.|bonus|bonu|\bbon\b|rate|price|t\.p|gross|value|disc|discount|s\.tax|f\.tax|sales?|tax|further|add|advance|adv|ad\.t|net|total|amount|val\.incl|%|^\s*(no\.|date|sr\.|extra)\s*$/i.test(l.text));
   const anchors = {};
   const findAll = (re) => {
     const out = [];
@@ -631,7 +631,9 @@ function parseGenericPage(lines, state) {
   if (!found) return false;
   const { nameLine, headerLines, anchors } = found;
   const sorted = [...lines].sort((a, b) => a.y - b.y || a.x - b.x);
-  const headerBottom = Math.max(...headerLines.map((l) => l.y)) + 8;
+  // Cap the header band: a stray header-vocab line low in the photo
+  // must never swallow row 1 (two-line Batch No./Expiry Date header).
+  const headerBottom = Math.min(Math.max(...headerLines.map((l) => l.y)) + 8, nameLine.y + 30);
   const cols = Object.entries(anchors)
     .map(([key, a]) => ({ key, x: a.x, right: a.right ?? a.x, hy: a.y })).sort((a, b) => a.x - b.x);
   cols.forEach((c, i) => {
@@ -692,9 +694,9 @@ function parseGenericPage(lines, state) {
   const candidates = [];
   for (const l of rawCandidates) {
     const t = l.text.trim();
-    const fragment = /^\(/.test(t) ||
+    const fragment = (!/^\d{2,3}\s*\//.test(t) && (/^\(/.test(t) ||
       /^\d+(?:\.\d+)?\s*(?:MG|ML|GM|G|%|\/\d)/i.test(t) ||
-      /^(VAGINAL|TABLET|CAPSULE|SYRUP|SUSPENSION|INJECTION|CREAM|DROPS|OF)/i.test(t);
+      /^(VAGINAL|TABLET|CAPSULE|SYRUP|SUSPENSION|INJECTION|CREAM|DROPS|OF)/i.test(t)));
     const prev = candidates[candidates.length - 1];
     if (prev && fragment && !/^\d{3,}\s+[A-Za-z]/.test(t) && l.y - prev.y < 42) {
       prev._cont = `${prev._cont || ''} ${cleanGenericName(t)}`.trim();
@@ -768,10 +770,11 @@ function parseGenericPage(lines, state) {
   const cellsByCol = {};
   const pushCell = (col, cell) => { if (col) (cellsByCol[col] = cellsByCol[col] || []).push(cell); };
   for (const l of sorted) {
-    if (candSet.has(l) || l.y <= nameLine.y + 2 || l.y >= footerY - 2) continue;
+    if (candSet.has(l) || l.y <= Math.min(headerBottom, candidates[0].y - 10) || l.y >= footerY - 2) continue;
     if (headerLines.includes(l)) continue;
     const text = l.text.trim();
     if (!text || EXCLUDE.test(text)) continue;
+    if (/^(batch|no\.|expiry|date|quantity|bonus|rate|gross|disc|amount|extra|sale|add|tax|net|sr\.|item name)$/i.test(text)) continue; // header word, never a cell (Sameel 0118866 'Date' shifted batch one row)
     const cx = (l.x + (l.x1 || l.x)) / 2;
     let col = colOfCell(l);
     // Date-shaped cells are expiry even when a handwritten tick widens
@@ -799,6 +802,12 @@ function parseGenericPage(lines, state) {
       const mid = (l.x + l.x1) / 2;
       pushCell(colOfCell({ ...l, x1: mid }), { ...l, text: two[1], x1: mid });
       pushCell(colOfCell({ ...l, x: mid }), { ...l, text: two[2], x: mid });
+      continue;
+    }
+    const be = text.match(/^([A-Za-z0-9][A-Za-z0-9-]{2,})\s+(\d{1,2}[\/-]\d{1,2}[\/-]\d{2,4})$/);
+    if (be && col !== 'name' && col !== 'code') { // batch+expiry merged box, whatever band its right edge lands in
+      pushCell('batch', { ...l, text: be[1] });
+      pushCell('expiry', { ...l, text: be[2] });
       continue;
     }
     pushCell(col, l);
@@ -829,15 +838,14 @@ function parseGenericPage(lines, state) {
     const usable = cells.filter((c) => col === 'batch' || col === 'expiry' || col === 'pack' ||
       (/^[✓Vv]?\s*[-–—\d][\d.,\s]*$/.test(c.text.trim()) &&
        num(c.text.replace(/^[✓Vv]\s*/, '')) != null));
-    let ordered = [...usable].sort((a, b) => a.y - b.y);
-    if (ordered.length === candidates.length + 1 && candidates.length > 1 &&
-        ordered[ordered.length - 1].y > candidates[candidates.length - 1].y) {
-      ordered = ordered.slice(0, -1); // footer total cell leaked in
-    }
-    if (ordered.length === candidates.length && candidates.length > 1) {
-      ordered.forEach((c, i) => { rowCells[i][col] = c; });
-      continue;
-    }
+    // Row anchoring is by y-position ONLY, never by zip order: one
+    // leaked header/footer cell ('Date' above row 1) used to shift
+    // every batch/expiry one row down (Sameel 0118866). Cells far
+    // from every row line are dropped; the closest cell wins its row.
+    const gaps2 = candidates.slice(1).map((c, i) => c.y - candidates[i].y)
+      .filter((g) => g >= 12 && g <= 80).sort((a, b) => a - b);
+    const rowPitch = gaps2.length ? gaps2[Math.floor(gaps2.length / 2)] : 28;
+    const ordered = [...usable].sort((a, b) => a.y - b.y);
     for (const c of ordered) {
       const ccx = (c.x + (c.x1 || c.x)) / 2;
       let bi = -1; let bd = Infinity;
@@ -846,7 +854,7 @@ function parseGenericPage(lines, state) {
         const d = Math.abs(c.y - (n.y + slope * (ccx - ncx)));
         if (d < bd) { bd = d; bi = i; }
       });
-      if (bi < 0 || bd > 34) continue;
+      if (bi < 0 || bd > Math.max(20, rowPitch * 0.62)) continue; // outlier: header/footer leak, never shifts rows
       const prev = rowCells[bi][col];
       if (!prev || bd < prev._d) rowCells[bi][col] = { ...c, _d: bd };
     }
@@ -918,6 +926,9 @@ function parseGenericPage(lines, state) {
       if (row[k] == null) row[k] = 0; // blank/no tax column = 0
     }
     if (anchors.adv && row.adv == null) row.adv = 0;
+    if ((cells.batch && cells.batch._d > 13) || (cells.expiry && cells.expiry._d > 13)) {
+      row.flags.push('batch/expiry position uncertain — check invoice');
+    }
     if (anchors.batch && !row.batch) row.flags.push('batch missing — check invoice');
     if (anchors.expiry && !row.expiry) row.flags.push('expiry missing — check invoice');
     if (!anchors.expiry) row.flags.push('expiry not printed on this invoice');
