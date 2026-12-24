@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import { ScaleIcon } from "@heroicons/react/24/solid";
+import { IconScale as ScaleIcon } from "@tabler/icons-react";
 import {
   VALUATION_BASES, NISAB_BASES, LIABILITIES_MODES, ANNIVERSARY_TYPES,
 } from "@/utils/zakat.js";

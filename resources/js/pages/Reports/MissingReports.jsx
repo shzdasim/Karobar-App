@@ -4,15 +4,7 @@ import { useReportDateParams } from "./useReportDateParams.js";
 import { reportCountLabel } from "./reportCountLabel.js";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  ArrowDownOnSquareIcon,
-  ArrowPathIcon,
-  DocumentChartBarIcon,
-  PhoneIcon,
-  ExclamationCircleIcon,
-  PrinterIcon,
-  ShareIcon,
-} from "@heroicons/react/24/solid";
+import { IconDownload as ArrowDownOnSquareIcon, IconRefresh as ArrowPathIcon, IconReportAnalytics as DocumentChartBarIcon, IconPhone as PhoneIcon, IconAlertCircle as ExclamationCircleIcon, IconPrinter as PrinterIcon, IconShare as ShareIcon } from "@tabler/icons-react";
 import { usePermissions } from "@/api/usePermissions";
 import SupplierSearch from "@/components/SupplierSearch.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";

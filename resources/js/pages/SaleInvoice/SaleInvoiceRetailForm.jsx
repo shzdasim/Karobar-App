@@ -7,7 +7,7 @@ import { lazy, Suspense, memo, useCallback, useEffect, useRef, useState, useMemo
 import { useNavigate, Link } from "react-router-dom";
 import axios from "axios";
 import Select from "react-select";
-import { TrashIcon, PlusIcon, CubeIcon, HashtagIcon, CheckIcon, QrCodeIcon, ArrowsRightLeftIcon } from "@heroicons/react/24/outline";
+import { IconTrash as TrashIcon, IconPlus as PlusIcon, IconBox as CubeIcon, IconHash as HashtagIcon, IconCheck as CheckIcon, IconQrcode as QrCodeIcon, IconArrowsExchange as ArrowsRightLeftIcon } from "@tabler/icons-react";
 import toast from "react-hot-toast";
 import ProductSearchInput from "../../components/ProductSearchInput.jsx";
 import TaxedItemChip from "../../components/TaxedItemChip.jsx";

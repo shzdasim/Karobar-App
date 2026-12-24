@@ -9,19 +9,7 @@ import { usePermissions, Guard } from "@/api/usePermissions";
 import { useTheme } from "@/context/ThemeContext";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 
-import {
-  ArrowDownOnSquareIcon,
-  ArrowPathIcon,
-  PencilSquareIcon,
-  CheckCircleIcon,
-  XCircleIcon,
-  DocumentTextIcon,
-  UserIcon,
-  Squares2X2Icon,
-  XMarkIcon,
-  CurrencyDollarIcon,
-  CubeIcon,
-} from "@heroicons/react/24/solid";
+import { IconDownload as ArrowDownOnSquareIcon, IconRefresh as ArrowPathIcon, IconPencil as PencilSquareIcon, IconCircleCheck as CheckCircleIcon, IconCircleX as XCircleIcon, IconFileText as DocumentTextIcon, IconUser as UserIcon, IconLayoutGrid as Squares2X2Icon, IconX as XMarkIcon, IconCoin as CurrencyDollarIcon, IconBox as CubeIcon } from "@tabler/icons-react";
 import CustomerSearch from "@/components/CustomerSearch.jsx";
 import ProductSearchInput from "@/components/ProductSearchInput.jsx";
 

@@ -1,22 +1,6 @@
 import React, { Suspense, lazy, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import {
-  CalculatorIcon,
-  DocumentCurrencyDollarIcon,
-  DocumentTextIcon,
-  BanknotesIcon,
-  ClipboardDocumentIcon,
-  ClipboardDocumentListIcon,
-  ArrowUturnLeftIcon,
-  ArrowUturnDownIcon,
-  CubeIcon,
-  ClockIcon,
-  ArrowsRightLeftIcon,
-  BeakerIcon,
-  ChartBarIcon,
-  GiftIcon,
-  ScaleIcon,
-} from '@heroicons/react/24/outline';
+import { IconCalculator as CalculatorIcon, IconFileInvoice as DocumentCurrencyDollarIcon, IconFileText as DocumentTextIcon, IconCash as BanknotesIcon, IconClipboard as ClipboardDocumentIcon, IconClipboardList as ClipboardDocumentListIcon, IconArrowBackUp as ArrowUturnLeftIcon, IconArrowBackUp as ArrowUturnDownIcon, IconBox as CubeIcon, IconClock as ClockIcon, IconArrowsExchange as ArrowsRightLeftIcon, IconFlask as BeakerIcon, IconChartBar as ChartBarIcon, IconGift as GiftIcon, IconScale as ScaleIcon } from "@tabler/icons-react";
 import { usePermissions } from '@/api/usePermissions.js';
 import { useSaleSystem } from '@/context/SaleSystemContext.jsx';
 import { usePageTitle } from '@/utils/usePageTitle.js';

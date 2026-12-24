@@ -7,16 +7,7 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
 import { useTheme } from "@/context/ThemeContext";
-import {
-  ArrowPathIcon,
-  ArrowDownOnSquareIcon,
-  DocumentTextIcon,
-  BuildingStorefrontIcon,
-  Squares2X2Icon,
-  XMarkIcon,
-  CurrencyDollarIcon,
-  CubeIcon,
-} from "@heroicons/react/24/solid";
+import { IconRefresh as ArrowPathIcon, IconDownload as ArrowDownOnSquareIcon, IconFileText as DocumentTextIcon, IconBuildingStore as BuildingStorefrontIcon, IconLayoutGrid as Squares2X2Icon, IconX as XMarkIcon, IconCoin as CurrencyDollarIcon, IconBox as CubeIcon } from "@tabler/icons-react";
 import SupplierSearch from "@/components/SupplierSearch.jsx";
 import ProductSearchInput from "@/components/ProductSearchInput.jsx";
 

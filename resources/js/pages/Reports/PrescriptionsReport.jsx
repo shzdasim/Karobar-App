@@ -28,20 +28,7 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
 import { useTheme } from "@/context/ThemeContext";
-import {
-  ArrowDownOnSquareIcon,
-  ArrowDownTrayIcon,
-  ArrowPathIcon,
-  ClipboardDocumentListIcon,
-  DocumentIcon,
-  DocumentTextIcon,
-  EyeIcon,
-  MagnifyingGlassIcon,
-  ShieldExclamationIcon,
-  Squares2X2Icon,
-  UserIcon,
-  XMarkIcon,
-} from "@heroicons/react/24/solid";
+import { IconDownload as ArrowDownOnSquareIcon, IconDownload as ArrowDownTrayIcon, IconRefresh as ArrowPathIcon, IconClipboardList as ClipboardDocumentListIcon, IconFile as DocumentIcon, IconFileText as DocumentTextIcon, IconEye as EyeIcon, IconSearch as MagnifyingGlassIcon, IconShieldExclamation as ShieldExclamationIcon, IconLayoutGrid as Squares2X2Icon, IconUser as UserIcon, IconX as XMarkIcon } from "@tabler/icons-react";
 
 // Helper to determine text color based on background brightness
 const getContrastText = (hexColor) => {
