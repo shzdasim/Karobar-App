@@ -750,13 +750,7 @@ export default function ClassicSidebar({
                               }}
                               className={`workspace-nav-item flex-1 min-w-0 ${
                                 active ? "workspace-nav-item-active" : ""
-                              } ${
-                                !effectiveCollapsed
-                                  ? item.canQuickCreate
-                                    ? "pr-16"
-                                    : "pr-10"
-                                  : ""
-                              }`}
+                              } ${!effectiveCollapsed ? "workspace-nav-item--actions" : ""}`}
                               style={{ "--nav-accent": sectionConfig.baseColor }}
                               onFocus={() => {
                                 setFocusedKey(uniqueKey);
@@ -792,19 +786,19 @@ export default function ClassicSidebar({
 
                               {!effectiveCollapsed && (
                                 <span className="flex items-center justify-between flex-1 min-w-0">
-                                  <span className="workspace-nav-title truncate font-bold">
+                                  <span className="workspace-nav-title truncate font-bold min-w-0">
                                     {item.name}
                                   </span>
                                   {item.path === "/batches" &&
                                     expiryAlertCount > 0 && (
-                                      <span className="ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-white shadow-xs shrink-0">
+                                      <span className="workspace-nav-badge ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-white shrink-0">
                                         {expiryAlertCount}
                                       </span>
                                     )}
                                   {item.path === "/online-orders" &&
                                     onlineOrdersOpen > 0 && (
                                       <span
-                                        className="ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold text-white shadow-xs shrink-0"
+                                        className="workspace-nav-badge ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold text-white shrink-0"
                                         style={{ backgroundColor: "#064E3B" }}
                                         title={`${onlineOrdersOpen} customer order(s) awaiting action`}
                                       >
@@ -818,10 +812,13 @@ export default function ClassicSidebar({
                             {/* Pop-up Action Buttons: Quick-Create (+) and Favorite Star (★) */}
                             {!effectiveCollapsed && (
                               <div
-                                className={`workspace-nav-actions absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-0.5 z-20 ${
+                                className={`workspace-nav-actions absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5 z-20 ${
                                   isFav ? "has-fav" : ""
                                 }`}
                               >
+                                {!item.canQuickCreate && (
+                                  <span className="w-5 h-5 shrink-0" aria-hidden="true" />
+                                )}
                                 {item.canQuickCreate && (
                                   <button
                                     type="button"
@@ -842,7 +839,7 @@ export default function ClassicSidebar({
                                     aria-label={
                                       item.quickCreateLabel || `Quick create ${item.name}`
                                     }
-                                    className="workspace-nav-action-btn p-1 rounded-lg text-slate-500 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-500/15 transition-all cursor-pointer"
+                                    className="workspace-nav-action-btn w-5 h-5 inline-flex items-center justify-center shrink-0 rounded-md text-slate-500 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-500/15 transition-all cursor-pointer"
                                   >
                                     <PlusIcon className="w-3.5 h-3.5" aria-hidden="true" />
                                   </button>
@@ -860,7 +857,7 @@ export default function ClassicSidebar({
                                   aria-label={
                                     isFav ? "Remove from Starred" : "Pin to Starred at top"
                                   }
-                                  className={`workspace-nav-action-btn p-1 rounded-lg transition-all cursor-pointer ${
+                                  className={`workspace-nav-action-btn w-5 h-5 inline-flex items-center justify-center shrink-0 rounded-md transition-colors cursor-pointer ${
                                     isFav
                                       ? "text-amber-400 hover:text-amber-500 bg-amber-500/10"
                                       : "text-slate-500 dark:text-slate-300 hover:text-amber-400 hover:bg-amber-500/15"
