@@ -24,12 +24,16 @@ export const SETTINGS_FIELD_GROUPS = {
     "retail_license_number", "wholesale_license_number", "drug_licence_no",
     "ntn_no", "strn_no", "bank_details", "payment_qr_text",
     "navigation_style",
-    "cube_ai_enabled", "cube_groq_enabled", "cube_groq_api_key",
-    "cube_groq_model", "cube_groq_daily_limit", "cube_gemini_enabled",
-    "cube_gemini_api_key", "cube_gemini_model", "cube_gemini_daily_limit",
     // Email (SMTP) is shop-wide — global Settings (Malik, 2026-12-25).
     "smtp_enabled", "smtp_host", "smtp_port", "smtp_username",
     "smtp_password", "smtp_encryption", "smtp_from_address", "smtp_from_name",
+  ],
+  // AI Assistant has its own sidebar page (Malik, 2026-12-25); it
+  // saves only these Cube AI fields.
+  ai: [
+    "cube_ai_enabled", "cube_groq_enabled", "cube_groq_api_key",
+    "cube_groq_model", "cube_groq_daily_limit", "cube_gemini_enabled",
+    "cube_gemini_api_key", "cube_gemini_model", "cube_gemini_daily_limit",
   ],
   sale: [
     "sale_system", "shop_type", "currency_code", "currency_symbol",

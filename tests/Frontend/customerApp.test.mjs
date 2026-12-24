@@ -101,11 +101,15 @@ test("line price warning prefers seen-price diff", () => {
   assert.equal(linePriceWarning({ price_seen_diff: null, price_diff: null }), null);
 });
 
-test("settings tab wired with permission gate and search keywords", () => {
+test("Customer App tab in Online Orders wired with permission gate (Malik 2026-12-25)", () => {
   const setting = read("resources/js/pages/Setting.jsx");
-  assert.match(setting, /id: "customer-app", label: "Customer App"/);
-  assert.match(setting, /hasPerm\("customer_app\.settings"\)/);
-  assert.match(setting, /<CustomerAppSetting \/>/);
+  // Old Settings link redirects to the Online Orders tab; search finds it.
+  assert.match(setting, /id: "customer-app", label: "Customer App", where: "Online Orders/);
+  assert.match(setting, /to: "\/online-orders\?tab=customer-app"/);
+  const online = read("resources/js/pages/CustomerApp/OnlineOrders.jsx");
+  assert.match(online, /id: "customer-app", label: "Customer App"/);
+  assert.match(online, /has\("customer_app\.settings"\)/);
+  assert.match(online, /<CustomerAppSetting \/>/);
   const card = read("resources/js/components/settings/CustomerAppSetting.jsx");
   assert.match(card, /Only narcotics require a prescription/);
   assert.match(card, /All medicines are listed/);

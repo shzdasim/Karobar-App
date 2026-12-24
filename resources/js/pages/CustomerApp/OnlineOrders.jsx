@@ -15,7 +15,9 @@
 // messages). The nav badge + new-order alert live in
 // hooks/useCustomerAppOrders.js.
 //
-// Top tabs (Malik 2026-12-19): Orders | Deals | Coupons | App Content.
+// Top tabs: Orders | Deals | Coupons | App Content | Customer App
+// (Customer App settings moved here from global Settings, Malik
+// 2026-12-25 — same CustomerAppSetting component and gate).
 // Deals/Coupons/App Content moved here from Settings -> Customer App
 // (AppManagement.jsx); they keep their exact APIs and their exact gate
 // (customer_app.settings — every one of those endpoints requires it),
@@ -43,6 +45,7 @@ import { startVisibilityPoll } from "@/utils/visibilityPoll.js";
 import {
   DealsSection, CouponsSection, AppContentSection,
 } from "./AppManagement.jsx";
+import CustomerAppSetting from "@/components/settings/CustomerAppSetting.jsx";
 
 export const ONLINE_ORDERS_POLL_MS = 30000;
 
@@ -209,9 +212,13 @@ export default function OnlineOrders() {
       { id: "deals", label: "Deals" },
       { id: "coupons", label: "Coupons" },
       { id: "app-content", label: "App Content" },
+      { id: "customer-app", label: "Customer App" },
     ] : []),
   ];
   const [activeTab, setActiveTab] = useState(null); // null until perms known
+  const requestedTab = typeof window !== "undefined"
+    ? new URLSearchParams(window.location.search).get("tab")
+    : null;
 
   const [channel, setChannel] = useState(null); // set once perms known
   const [statusFilter, setStatusFilter] = useState("");
@@ -242,8 +249,16 @@ export default function OnlineOrders() {
 
   useEffect(() => {
     if (permsLoading || activeTab !== null) return;
-    setActiveTab(canView ? "orders" : canManageApp ? "deals" : "none");
-  }, [permsLoading, canView, canManageApp, activeTab]);
+    const allowed = [
+      ...(canView ? ["orders"] : []),
+      ...(canManageApp ? ["deals", "coupons", "app-content", "customer-app"] : []),
+    ];
+    setActiveTab(
+      requestedTab && allowed.includes(requestedTab)
+        ? requestedTab
+        : canView ? "orders" : canManageApp ? "deals" : "none"
+    );
+  }, [permsLoading, canView, canManageApp, activeTab, requestedTab]);
 
   useEffect(() => {
     if (permsLoading || !has("customer_app.settings")) return undefined;
@@ -359,6 +374,8 @@ export default function OnlineOrders() {
                     ? "Voucher codes you share yourself — never shown in the app."
                     : activeTab === "app-content"
                       ? "What customers see first in the app: promise line, banners and category order."
+                      : activeTab === "customer-app"
+                        ? "Online ordering, catalogue, delivery & pickup settings for the customer app."
                       : "Customer App orders are retail — confirm lines, call the customer, then move it to a sale invoice. Booker orders are wholesale and stay on the Bookers desk."}
               </p>
             </div>
@@ -733,6 +750,14 @@ export default function OnlineOrders() {
           <GlassCard className="p-4 sm:p-5">
             <AppContentSection />
           </GlassCard>
+        </div>
+      )}
+      {activeTab === "customer-app" && canManageApp && (
+        <div
+          role="tabpanel" id="online-orders-panel-customer-app"
+          aria-labelledby="online-orders-tab-customer-app"
+        >
+          <CustomerAppSetting />
         </div>
       )}
     </div>

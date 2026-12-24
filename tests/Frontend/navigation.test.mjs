@@ -68,6 +68,7 @@ test('daily hub pages split into their own deep-link entries', () => {
     'Home / Personal Use': ['Inventory', '/home-use'],
     'Trade Schemes': ['Field & Bookers', '/trade-schemes'],
     'WhatsApp': ['Customers & Pharmacy', '/whatsapp'],
+    'AI Assistant': ['System', '/ai-assistant'],
   };
   for (const [name, [section, p]] of Object.entries(expected)) {
     assert.equal(sectionOf(name), section, `${name} section`);
@@ -98,7 +99,7 @@ test('no route lost, no duplicates, every item permission-gated', () => {
     '/finance?tab=payments', '/finance?tab=expenses', '/party-credits',
     '/insurance', '/finance?tab=accounting', '/hr-payroll',
     '/reports/financial', '/reports/sales-purchases', '/reports/inventory',
-    '/settings', '/access-control', '/data-management',
+    '/settings', '/access-control', '/data-management', '/ai-assistant',
   ];
   assert.deepEqual(NAV_ALL_ITEMS.map((i) => i.path).sort(), [...expected].sort());
   assert.equal(new Set(NAV_ALL_ITEMS.map((i) => i.path)).size, NAV_ALL_ITEMS.length);
