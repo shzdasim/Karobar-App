@@ -8,6 +8,7 @@
 const { pool } = require('../../db');
 const { normalizeName, matchLine, buildProductIndex } = require('./productMatch');
 const learning = require('./learning');
+const { applySpecialPrices, savedPackPrices } = require('./specialPrices');
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const isSqlite = (process.env.DB_DRIVER || 'sqlite').toLowerCase() !== 'mysql';
@@ -332,7 +333,7 @@ async function loadProducts() {
             p.whole_sale_pack_price, p.whole_sale_unit_price`;
   try {
     const [rows] = await pool.query(
-      `${base}, p.tax_gst_rate, p.tax_further_rate, p.tax_adv_rate,
+      `${base}, p.avg_price, p.tax_gst_rate, p.tax_further_rate, p.tax_adv_rate,
             p.tax_fed_rate, p.tax_wht_rate, p.tax_gst_claimable
        FROM products p LEFT JOIN brands br ON br.id = p.brand_id`);
     return rows;
@@ -515,7 +516,10 @@ async function buildReview(parsed, { supplierId = null } = {}) {
   const advRate = templateAdvRate != null ? templateAdvRate
     : (parsed.format === 'premier' || parsed.invoice.advance_tax != null ? 0.005 : null);
 
-  const rows = corrected.rows.map((row) => {
+  // Match first, then intelligent special-price/bonus pick (needs the
+  // matched product's saved price + invoice Adjustment), then build.
+  const matched = corrected.rows.map((origRow) => {
+    const row = { ...origRow, flags: [...(origRow.flags || [])] };
     const line = { name: row.invoice_name, rate: row.tp, brand: row.brand || undefined, pack: row.pack || undefined };
     const match = matchLine(line, productIndex, aliases, effectiveSupplierId);
     // Review rows preselect the top candidate (status stays 'review' —
@@ -524,6 +528,19 @@ async function buildReview(parsed, { supplierId = null } = {}) {
       match.candidates && match.candidates.length
       ? match.candidates[0].product : null;
     const product = match.product || preselected || null;
+    return { row, match, preselected, product };
+  });
+  const specialResult = applySpecialPrices(
+    matched.map(({ row, product }) => ({ row, product })),
+    parsed.invoice.adjustment ?? null);
+  if (parsed.invoice.adjustment > 0 && specialResult.appliedSaving > 0 &&
+      Math.abs(specialResult.appliedSaving - parsed.invoice.adjustment) <=
+        Math.max(1, parsed.invoice.adjustment * 0.005)) {
+    warnings.push(
+      `special prices match printed Adjustment ${parsed.invoice.adjustment} — ` +
+      'totals now agree, no manual discount needed');
+  }
+  const rows = matched.map(({ row, match, preselected, product }) => {
     const adv = row.adv != null ? r2(Number(row.adv))
       : (row.net != null && advRate != null ? r2(Number(row.net) * advRate) : null);
     return {
@@ -540,6 +557,8 @@ async function buildReview(parsed, { supplierId = null } = {}) {
         reasons: c.reasons, blockers: c.blockers,
       })),
       mrp: row.mrp ?? null, tp: row.tp ?? null,
+      printed_tp: row.printed_tp ?? null,
+      special_prices: row.special_prices || [],
       qty: row.qty ?? null, bonus: row.bonus ?? 0,
       batch: row.batch ?? null, expiry: row.expiry ?? null,
       amount: row.amount ?? null, disc_pct: row.disc_pct ?? 0,
@@ -576,9 +595,19 @@ async function buildReview(parsed, { supplierId = null } = {}) {
     },
     rows,
     totals: {
-      amount: parsed.totals.amount, gst: parsed.totals.gst,
+      // Special prices applied: row sums are the truth now (Hafiz
+      // gross 8726.36 -> 4406.36, agreeing with printed 4,406).
+      amount: specialResult.appliedSaving > 0
+        ? r2(rows.reduce((s, r) => s + (Number(r.amount) || 0), 0))
+        : parsed.totals.amount,
+      gst: parsed.totals.gst,
       further: parsed.totals.further || 0,
-      add_gst: parsed.totals.add_gst, net: parsed.totals.net,
+      add_gst: parsed.totals.add_gst,
+      net: specialResult.appliedSaving > 0
+        ? r2(rows.reduce((s, r) => s + (Number(r.net) || 0), 0))
+        : parsed.totals.net,
+      adjustment: parsed.invoice.adjustment ?? null,
+      special_saving: specialResult.appliedSaving,
       adv_in_net: Boolean(parsed.invoice.adv_in_net),
       adv: r2(rows.reduce((s, r) => s + (r.adv || 0), 0)),
       printed: parsed.totals.printed || {},
@@ -693,6 +722,7 @@ async function buildPrefill({ supplier_id, invoice = {}, rows = [] }) {
 module.exports = {
   SEED_ALIASES, ensureOcrSchema, loadAliases, saveAlias, loadProducts,
   matchSupplier, findDuplicate, salePriceFlag, purchasePriceChanged,
+  applySpecialPrices, savedPackPrices,
   buildReview, buildPrefill, formExpiry,
   loadTemplate, loadTemplateByPrintedName, saveTemplate,
   loadCorrections, saveCorrections, learnFromReview,
