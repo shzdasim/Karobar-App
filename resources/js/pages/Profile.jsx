@@ -3,11 +3,7 @@ import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 import React, { useState, useEffect } from "react";
 import axios from "axios";
 import { useTheme } from "@/context/ThemeContext";
-import {
-  UserCircleIcon,
-  CheckCircleIcon,
-  ExclamationTriangleIcon,
-} from "@heroicons/react/24/solid";
+import { IconUserCircle as UserCircleIcon, IconCircleCheck as CheckCircleIcon, IconAlertTriangle as ExclamationTriangleIcon } from "@tabler/icons-react";
 
 // Helper to determine text color based on background brightness
 const getContrastText = (hexColor) => {

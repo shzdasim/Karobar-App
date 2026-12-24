@@ -20,15 +20,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
 import { useNavigate } from "react-router-dom";
-import {
-  ReceiptPercentIcon,
-  PauseIcon,
-  PlayIcon,
-  SpeakerWaveIcon,
-  SpeakerXMarkIcon,
-  NoSymbolIcon,
-  ArrowPathIcon,
-} from "@heroicons/react/24/solid";
+import { IconReceiptTax as ReceiptPercentIcon, IconPlayerPause as PauseIcon, IconPlayerPlay as PlayIcon, IconVolume as SpeakerWaveIcon, IconVolumeOff as SpeakerXMarkIcon, IconBan as NoSymbolIcon, IconRefresh as ArrowPathIcon } from "@tabler/icons-react";
 import { GlassCard, GlassSectionHeader, GlassBtn } from "@/components/Glass";
 import { usePermissions } from "@/api/usePermissions";
 import {

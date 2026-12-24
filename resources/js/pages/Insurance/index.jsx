@@ -10,13 +10,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import axios from "axios";
 import toast from "react-hot-toast";
 import { Link } from "react-router-dom";
-import {
-  ShieldCheckIcon,
-  PlusIcon,
-  BanknotesIcon,
-  ClipboardDocumentListIcon,
-  ChartBarIcon,
-} from "@heroicons/react/24/solid";
+import { IconShieldCheck as ShieldCheckIcon, IconPlus as PlusIcon, IconCash as BanknotesIcon, IconClipboardList as ClipboardDocumentListIcon, IconChartBar as ChartBarIcon } from "@tabler/icons-react";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import useDebouncedValue from "@/hooks/useDebouncedValue.js";
 import {

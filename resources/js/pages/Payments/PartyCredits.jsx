@@ -18,19 +18,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import axios from "axios";
 import Select from "react-select";
 import { useNavigate } from "react-router-dom";
-import {
-  BanknotesIcon,
-  ArrowPathIcon,
-  MagnifyingGlassIcon,
-  XMarkIcon,
-  UserGroupIcon,
-  BuildingStorefrontIcon,
-  ExclamationTriangleIcon,
-  DocumentTextIcon,
-  ArrowTopRightOnSquareIcon,
-  ClockIcon,
-  WalletIcon,
-} from "@heroicons/react/24/solid";
+import { IconCash as BanknotesIcon, IconRefresh as ArrowPathIcon, IconSearch as MagnifyingGlassIcon, IconX as XMarkIcon, IconUsersGroup as UserGroupIcon, IconBuildingStore as BuildingStorefrontIcon, IconAlertTriangle as ExclamationTriangleIcon, IconFileText as DocumentTextIcon, IconExternalLink as ArrowTopRightOnSquareIcon, IconClock as ClockIcon, IconWallet as WalletIcon } from "@tabler/icons-react";
 import { useTheme } from "@/context/ThemeContext";
 import { useCurrency } from "@/context/CurrencyContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";

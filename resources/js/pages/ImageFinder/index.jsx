@@ -11,12 +11,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import axios from "axios";
 import toast from "react-hot-toast";
 import { Link } from "react-router-dom";
-import {
-  PhotoIcon, MagnifyingGlassIcon, CheckCircleIcon, XCircleIcon,
-  ForwardIcon, ExclamationTriangleIcon, ArrowPathIcon, Cog6ToothIcon,
-  ArrowTopRightOnSquareIcon, ShieldCheckIcon, ChevronLeftIcon,
-  ChevronRightIcon, SparklesIcon,
-} from "@heroicons/react/24/solid";
+import { IconPhoto as PhotoIcon, IconSearch as MagnifyingGlassIcon, IconCircleCheck as CheckCircleIcon, IconCircleX as XCircleIcon, IconPlayerSkipForward as ForwardIcon, IconAlertTriangle as ExclamationTriangleIcon, IconRefresh as ArrowPathIcon, IconSettings as Cog6ToothIcon, IconExternalLink as ArrowTopRightOnSquareIcon, IconShieldCheck as ShieldCheckIcon, IconChevronLeft as ChevronLeftIcon, IconChevronRight as ChevronRightIcon, IconSparkles as SparklesIcon } from "@tabler/icons-react";
 import {
   normalizeBatchItem, normalizeCandidate, sortCandidates, scoreBand,
   scorePercent, isLowConfidence, buildBatchApplyPayload, batchCounts,

@@ -4,16 +4,7 @@ import axios from "axios";
 import Select from "react-select";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import toast from "react-hot-toast";
-import {
-  PlusCircleIcon,
-  ArrowUpTrayIcon,
-  Squares2X2Icon,
-  ArrowPathIcon,
-  CubeIcon,
-  ExclamationTriangleIcon,
-  XMarkIcon,
-  PhotoIcon,
-} from "@heroicons/react/24/solid";
+import { IconCirclePlus as PlusCircleIcon, IconUpload as ArrowUpTrayIcon, IconLayoutGrid as Squares2X2Icon, IconRefresh as ArrowPathIcon, IconBox as CubeIcon, IconAlertTriangle as ExclamationTriangleIcon, IconX as XMarkIcon, IconPhoto as PhotoIcon } from "@tabler/icons-react";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { hasShortcutModifier } from "@/utils/shortcutRegistry.js";
 

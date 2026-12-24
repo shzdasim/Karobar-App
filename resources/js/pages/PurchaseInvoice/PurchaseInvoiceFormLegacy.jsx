@@ -29,14 +29,10 @@ import { normalizeAtlStatus, previewPurchaseAdvanceTax } from "@/utils/advanceTa
 const ProductFormModal = lazy(() => import("../../components/ProductFormModal.jsx"));
 const InvoiceDraftsModal = lazy(() => import("@/components/InvoiceDraftsModal.jsx"));
 const PreShiftDrawerPromptModal = lazy(() => import("@/components/PreShiftDrawerPromptModal.jsx"));
-import { BuildingStorefrontIcon, TrashIcon, PlusCircleIcon, CheckIcon, LinkIcon } from "@heroicons/react/24/solid";
+import { IconBuildingStore as BuildingStorefrontIcon, IconTrash as TrashIcon, IconCirclePlus as PlusCircleIcon, IconCheck as CheckIcon, IconLink as LinkIcon , IconGripVertical } from "@tabler/icons-react";
 
 // Six-dot grip shown on drag handles
-const DragGripIcon = () => (
-  <svg aria-hidden="true" width="10" height="14" viewBox="0 0 10 14" fill="currentColor">
-    {[2, 7, 12].flatMap(cy => [<circle key={`a${cy}`} cx="2.5" cy={cy} r="1.4" />, <circle key={`b${cy}`} cx="7.5" cy={cy} r="1.4" />])}
-  </svg>
-);
+const DragGripIcon = () => <IconGripVertical className="h-4 w-4" stroke={1.8} aria-hidden="true" />;
 
 // Helper to determine text color based on background brightness
 // Returns dark text for light backgrounds, light text for dark backgrounds
