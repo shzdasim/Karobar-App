@@ -376,6 +376,36 @@ function pdfTextToParsed(text) {
   };
 }
 
+// OCR one page, retrying quarter-turns when the upright read finds
+// no invoice rows. A sideways/upside-down photo OCRs as gibberish
+// and parses to 0 rows ("page layout not recognised") even when the
+// photo itself is perfectly readable — phone canvas conversion can
+// strip EXIF orientation and send exactly that (Al Aziz invoice,
+// 2026-12-24: upright 12 rows, rotated 0). Retries run only on a
+// 0-row page, sequentially, stopping at the first orientation that
+// yields rows, so normal scans pay nothing.
+async function ocrPageWithOrientation(buffer, scanWarnings) {
+  const first = await ocrEngine.ocrImage(buffer);
+  if (parseInvoicePages([first.lines]).rows.length > 0) return first;
+  for (const degrees of [90, -90, 180]) {
+    let rotated;
+    try {
+      rotated = await ocrEngine.rotateImage(buffer, degrees);
+    } catch (_) {
+      return first;
+    }
+    const retry = await ocrEngine.ocrImage(rotated);
+    if (parseInvoicePages([retry.lines]).rows.length > 0) {
+      scanWarnings.push(
+        'Photo was sideways or upside down — rotated automatically. Please check every row.');
+      retry.seconds = Math.round((first.seconds + retry.seconds) * 100) / 100;
+      retry.orientation_degrees = degrees;
+      return retry;
+    }
+  }
+  return first;
+}
+
 // Shared scan core: desktop drag-drop and QR phone capture both end
 // here. files: [{name, mime, buffer}]. Throws {status, message}.
 async function scanFiles(files, supplierId) {
@@ -428,10 +458,11 @@ async function scanFiles(files, supplierId) {
       imageBuffers.push(buffer);
     }
     const ocrResults = await Promise.all(
-      imageBuffers.map((b) => ocrEngine.ocrImage(b)));
+      imageBuffers.map((b) => ocrPageWithOrientation(b, scanWarnings)));
     const pages = ocrResults.map((r) => r.lines);
     const pageTimings = ocrResults.map((r) => ({
       seconds: r.seconds, detMax: r.detMax, timing: r.timing,
+      orientation_degrees: r.orientation_degrees || 0,
     }));
     const parsed = pdfParsed && !pages.length
       ? pdfParsed

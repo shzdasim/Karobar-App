@@ -581,3 +581,28 @@ test('onnxruntime pinned to last darwin/x64 release (Intel Mac OCR)', () => {
   assert.match(prune, /files\.includes\('libonnxruntime\.1\.dylib'\)/);
   assert.match(prune, /libonnxruntime_providers_cuda\.so/);
 });
+
+// Al Aziz invoice 0631312 (2026-12-24): phone-sent photo arrived
+// sideways (canvas conversion stripped EXIF orientation), OCR
+// parsed 0 rows "page layout not recognised" although the photo
+// was readable. Upright the same photo parses 12 rows. Both ends
+// fixed: phone asks for orientation-corrected bitmap; server
+// retries quarter-turns on a 0-row page.
+test('orientation: phone conversion keeps EXIF, server retries rotations', async () => {
+  const html = capturePageHtml({ code: '123456' });
+  assert.match(html, /createImageBitmap\(file, \{imageOrientation:'from-image'\}\)/);
+  assert.match(html, /3200 \/ Math\.max\(w, h\)/);
+  const route = fs.readFileSync(path.join(REPO, 'server/src/routes/purchaseOcr.js'), 'utf8');
+  assert.match(route, /ocrPageWithOrientation/);
+  assert.match(route, /\[90, -90, 180\]/);
+  assert.match(route, /rotated automatically/);
+  // rotateImage really quarter-turns (and applies EXIF first).
+  const sharp = require('sharp');
+  const png = await sharp({
+    create: { width: 40, height: 20, channels: 3, background: { r: 255, g: 255, b: 255 } },
+  }).png().toBuffer();
+  const { rotateImage } = require('../src/services/purchaseOcr/ocrEngine');
+  const meta = await sharp(await rotateImage(png, 90)).metadata();
+  assert.equal(meta.width, 20);
+  assert.equal(meta.height, 40);
+});
