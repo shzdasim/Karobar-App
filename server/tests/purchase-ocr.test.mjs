@@ -606,3 +606,31 @@ test('orientation: phone conversion keeps EXIF, server retries rotations', async
   assert.equal(meta.width, 20);
   assert.equal(meta.height, 40);
 });
+
+// Al Aziz 0631312 rigorous check (Malik, 2026-12-24): first live run
+// missed batches/expiries and read Extor 5/80 qty 4 as 1, Gravinate
+// qty 3 as 4. Root causes: qty cells centre nearer Bonus header
+// centre than Quantity (right-edge assignment fixes), duplicate/
+// merged name boxes stealing cells (Total Items row-count selection),
+// expiry 2028 glyph reading 202E/2025/2026, tick fragments as qty.
+test('parser: Al Aziz 0631312 qty/batch/expiry rigorous', () => {
+  const lines = JSON.parse(fs.readFileSync(
+    path.join(__dirname, 'fixtures', 'purchase-ocr', 'al-aziz-0631312.ocr.json'), 'utf8')).lines;
+  const parsed = parseInvoicePages([lines]);
+  assert.equal(parsed.invoice.number, '0631312');
+  assert.equal(parsed.invoice.total, 7895);
+  assert.equal(parsed.rows.length, 11);
+  assert.equal(parsed.rows.reduce((s, r) => s + r.qty, 0), 20);
+  const byName = Object.fromEntries(parsed.rows.map((r) => [r.invoice_name, r]));
+  assert.equal(byName['EXTOR 5/80 TABLETS 14S'].qty, 4);
+  assert.equal(byName["GRAVINATE 12.5MG LIQUID 60ml''s (PAK)"].qty, 3);
+  assert.ok(parsed.rows.every((r) => r.batch && r.expiry), 'every batch+expiry present');
+  assert.ok(parsed.rows.every((r) => r.bonus === 0), 'bonus dash never qty leak');
+  assert.ok(parsed.rows.every((r) =>
+    Math.abs(r.qty * r.tp - r.amount) <= 1.5), 'qty*tp=amount every row');
+  assert.equal(parsed.totals.amount, 7855.68);
+  // Second-pass crop merge is wired in the scan route.
+  const route = fs.readFileSync(path.join(REPO, 'server/src/routes/purchaseOcr.js'), 'utf8');
+  assert.match(route, /cropTableRegion/);
+  assert.match(route, /Enlarged second read/);
+});
