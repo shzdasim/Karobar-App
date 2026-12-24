@@ -489,18 +489,22 @@ async function validatePurchasePayload(conn, body, isUpdate, invoiceId) {
     if (String(b.invoice_number).length > 255) {
       errors.invoice_number = ['The invoice number must not be greater than 255 characters.'];
     }
+    // Bill numbers are unique per supplier (same number from another
+    // supplier is a different bill) — matches check-unique in the form.
     const [dup] = isUpdate
-      ? await conn.query('SELECT id FROM purchase_invoices WHERE invoice_number = ? AND id != ? LIMIT 1', [b.invoice_number, invoiceId])
-      : await conn.query('SELECT id FROM purchase_invoices WHERE invoice_number = ? LIMIT 1', [b.invoice_number]);
+      ? await conn.query('SELECT id FROM purchase_invoices WHERE invoice_number = ? AND supplier_id = ? AND id != ? LIMIT 1', [b.invoice_number, b.supplier_id, invoiceId])
+      : await conn.query('SELECT id FROM purchase_invoices WHERE invoice_number = ? AND supplier_id = ? LIMIT 1', [b.invoice_number, b.supplier_id]);
     if (dup.length) errors.invoice_number = ['The invoice number has already been taken.'];
   }
   if (!b.posted_date) errors.posted_date = ['The posted date field is required.'];
   if (b.invoice_amount === undefined || b.invoice_amount === null || b.invoice_amount === '') {
     errors.invoice_amount = ['The invoice amount field is required.'];
+  } else if (!Number.isFinite(Number(b.invoice_amount)) || Number(b.invoice_amount) < 0) {
+    errors.invoice_amount = ['The invoice amount must be a non-negative number.'];
   }
   if (b.total_amount === undefined || b.total_amount === null || b.total_amount === '') {
     errors.total_amount = ['The total amount field is required.'];
-  } else if (Number(b.total_amount) < 0) {
+  } else if (!Number.isFinite(Number(b.total_amount)) || Number(b.total_amount) < 0) {
     errors.total_amount = ['The total amount must be at least 0.'];
   }
   if (b.purchase_order_id) {
@@ -834,6 +838,9 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
         if (!['ordered', 'partially_received'].includes(order.status)) {
           vfail({ purchase_order_id: ['This Purchase Order cannot be received.'] });
         }
+        if (Number(data.supplier_id) !== Number(order.supplier_id)) {
+          vfail({ supplier_id: ['Supplier must be the Purchase Order supplier.'] });
+        }
         const [poItems] = await conn.query(
           `SELECT poi.*, p.name AS product_name FROM purchase_order_items poi
            JOIN products p ON p.id = poi.product_id WHERE poi.purchase_order_id = ? ORDER BY poi.id`, [poId]);
@@ -1103,6 +1110,9 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
         const order = oRows[0];
         if (order && !['ordered', 'partially_received', 'received'].includes(order.status)) {
           vfail({ purchase_order_id: ['This Purchase Order cannot be received.'] });
+        }
+        if (order && Number(data.supplier_id) !== Number(order.supplier_id)) {
+          vfail({ supplier_id: ['Supplier must be the Purchase Order supplier.'] });
         }
         // Extra products added while editing stay unlinked (NULL); a link
         // that is stale or for another product becomes an extra row

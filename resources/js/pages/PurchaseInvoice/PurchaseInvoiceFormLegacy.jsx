@@ -1685,7 +1685,7 @@ const contRect = container.getBoundingClientRect();
           </span>
           {!invoiceId && (
             <span className="font-medium opacity-85">
-              · {(initialData?.purchase_order || form.purchase_order).previous_receipts ? `Additional delivery (${(initialData?.purchase_order || form.purchase_order).previous_receipts} prev)` : "First delivery"} · {(initialData?.purchase_order || form.purchase_order).remaining_units} paid units remaining (undelivered added to User Demands).
+              · {(initialData?.purchase_order || form.purchase_order).previous_receipts ? `Additional delivery (${(initialData?.purchase_order || form.purchase_order).previous_receipts} prev)` : "First delivery"} · {(initialData?.purchase_order || form.purchase_order).remaining_units} paid units remaining (undelivered remains on the Purchase Order).
             </span>
           )}
         </div>

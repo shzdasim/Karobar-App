@@ -113,8 +113,17 @@ const blankPurchaseItem = (rowKey) => ({
 // Loaded rows: snapshot the product tax profile for Custom comparison.
 // When the payload carries no profile (older data), the row's own rates
 // are the baseline so a saved invoice never looks "Custom" by accident.
-const withTaxProfileSnapshot = (item) => {
+const withTaxProfileSnapshot = (item, applyProfile = false) => {
   if (!item || typeof item !== "object") return item;
+  // PO-receive draft rows carry no tax rates: auto-fill each product's
+  // own GST/Further/Adv/FED/WHT profile exactly like product select,
+  // else the receipt saves at 0% and remember-on-save can zero the
+  // profile. Saved invoices/OCR rows already carry rates and are
+  // never overwritten (applyProfile only for PO drafts).
+  if (applyProfile && productHasTaxProfile(item.product)) {
+    const profile = taxProfileFromProduct(item.product);
+    return { ...item, ...profile, _tax_profile: profile };
+  }
   const profile = productHasTaxProfile(item.product)
     ? taxProfileFromProduct(item.product)
     : {
@@ -1071,7 +1080,7 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
   useEffect(() => {
     fetchSuppliers().catch(showAxiosError);
     if (initialData) {
-      const items = initialData.items.map(item => withTaxProfileSnapshot(recalcItem(item)));
+      const items = initialData.items.map(item => withTaxProfileSnapshot(recalcItem(item), Boolean(initialData.purchase_order_id)));
       const next = recalcFooter({ ...form, ...initialData, items }, "init");
       next.invoice_amount = initialData.invoice_amount ?? "";
       if (next.invoice_type === "credit") {
@@ -2660,7 +2669,7 @@ if (container instanceof HTMLElement) {
           </span>
           {!invoiceId && (
             <span className="font-medium opacity-85">
-              · {(initialData?.purchase_order || form.purchase_order).previous_receipts ? `Additional delivery (${(initialData?.purchase_order || form.purchase_order).previous_receipts} prev)` : "First delivery"} · {(initialData?.purchase_order || form.purchase_order).remaining_units} paid units remaining (undelivered added to User Demands).
+              · {(initialData?.purchase_order || form.purchase_order).previous_receipts ? `Additional delivery (${(initialData?.purchase_order || form.purchase_order).previous_receipts} prev)` : "First delivery"} · {(initialData?.purchase_order || form.purchase_order).remaining_units} paid units remaining (undelivered remains on the Purchase Order).
             </span>
           )}
         </div>

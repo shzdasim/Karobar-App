@@ -569,10 +569,17 @@ async function calculateAndValidatePurchase(data, user) {
     + itemTax.gst_amount + itemTax.further_amount + itemTax.fed_amount
     + itemTax.adv_tax_amount - itemTax.wht_amount + taxAmt);
 
-  const clientTotalMatches = data.total_amount !== undefined && data.total_amount !== null && data.total_amount !== ''
-    && !Number.isNaN(Number(data.total_amount)) && Math.abs(Number(data.total_amount) - totalAmount) < 1.0;
-  const invoiceAmount = (clientTotalMatches && data.invoice_amount !== undefined && data.invoice_amount !== null && Number(data.invoice_amount) >= 0)
-    ? r2(Number(data.invoice_amount)) : rowsTotal;
+  // Malik 2026-12-24: the typed supplier Bill Amt is authoritative.
+  // It must never be discarded because the client total differs from
+  // this calc total — the invoice-level Advance tax is added after
+  // calc, so a PO-receive bill greater than the PO/goods amount
+  // (goods 1000 + Adv 5 = Bill Amt 1005) mismatched by the Adv amount
+  // and Show/Edit reverted to the PO amount (rowsTotal). Only an
+  // absent/zero placeholder (API clients) falls back to goods total.
+  const typedBillAmt = Number(data.invoice_amount);
+  const invoiceAmount = (data.invoice_amount !== undefined && data.invoice_amount !== null
+    && data.invoice_amount !== '' && Number.isFinite(typedBillAmt) && typedBillAmt > 0)
+    ? r2(typedBillAmt) : rowsTotal;
 
   return {
     items: calculatedItems,

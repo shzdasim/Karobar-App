@@ -270,7 +270,9 @@ export function recalcFooter(form, changedField = null) {
   let taxAmt = n(form.tax_amount);
 
   // --- Bill discount (on goods) ---
-  if (changedField === "discount_amount") {
+  if (changedField === "discount_amount" || (changedField === "init" && discountAmt > 0)) {
+    // On load the saved amount is authoritative: deriving it back from
+    // the rounded % silently rewrote Rs 1,234 as Rs 1,230 on Edit.
     discountPct = goodsTotal > 0 ? (discountAmt / goodsTotal) * 100 : 0;
   } else {
     discountAmt = (goodsTotal * discountPct) / 100;
@@ -353,7 +355,7 @@ export function recalcFooter(form, changedField = null) {
   if (hasItemTax) {
     taxPct = 0;
     taxAmt = 0;
-  } else if (changedField === "tax_amount") {
+  } else if (changedField === "tax_amount" || (changedField === "init" && taxAmt > 0)) {
     taxPct = afterDiscount > 0 ? (taxAmt / afterDiscount) * 100 : 0;
   } else {
     taxAmt = (afterDiscount * taxPct) / 100;
