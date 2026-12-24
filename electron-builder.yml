@@ -291,6 +291,10 @@ extraResources:
     filter:
       - "*.onnx"
       - "*.yml"
+  # Smart OCR llama.cpp sidecar (fetched+verified in beforePack;
+  # model downloads later from Settings, never in installer)
+  - from: server/smart-ocr-sidecar
+    to: smart-ocr-sidecar
 
 mac:
   category: public.app-category.business

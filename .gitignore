@@ -66,3 +66,5 @@ server/*.sqlite-shm
 
 # Phase 0.4 per-install HMAC signing secret (never commit)
 **/.signing-secret
+server/smart-ocr-sidecar/
+server/storage/smart-ocr/

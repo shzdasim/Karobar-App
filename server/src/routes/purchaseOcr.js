@@ -14,6 +14,7 @@ const { parseInvoicePages, parseDateText } = require('../services/purchaseOcr/ta
 const review = require('../services/purchaseOcr/review');
 const capture = require('../services/purchaseOcr/captureSessions');
 const captureHttps = require('../services/purchaseOcr/captureHttps');
+const smartOcr = require('../services/purchaseOcr/smartOcr');
 const serverIdentity = require('../services/serverIdentity');
 const {
   capturePageHtml, captureErrorHtml, captureSetupHtml,
@@ -21,19 +22,23 @@ const {
 
 const router = express.Router();
 
-async function ocrEnabled() {
+async function ocrSettings() {
   try {
     const [[row]] = await pool.query(
-      'SELECT purchase_ocr_enabled FROM settings WHERE id = 1 LIMIT 1');
-    return Boolean(row) && Number(row.purchase_ocr_enabled ?? 0) === 1;
+      'SELECT purchase_ocr_enabled, smart_ocr_enabled FROM settings WHERE id = 1 LIMIT 1');
+    return {
+      ocr: Boolean(row) && Number(row.purchase_ocr_enabled ?? 0) === 1,
+      smart: Boolean(row) && Number(row.smart_ocr_enabled ?? 0) === 1,
+    };
   } catch (_) {
-    return false; // column not migrated yet = OFF
+    return { ocr: false, smart: false }; // column not migrated yet = OFF
   }
 }
+async function ocrEnabled() { return (await ocrSettings()).ocr; }
 
 router.use(async (req, res, next) => {
   try {
-    if (!(await ocrEnabled())) {
+    if (!req.path.startsWith('/smart-') && !(await ocrEnabled())) {
       return res.status(403).json({
         message: 'Purchase invoice OCR is off. Turn it on in Settings first.',
         purchase_ocr_enabled: false,
@@ -228,6 +233,28 @@ router.get('/status', async (req, res) => {
     models_source: ocrEngine.modelsSource(),
     engine_ready: ocrEngine.engineReady(),
   });
+});
+
+// ---- Smart OCR help (optional MiniCPM exception reader) ----
+// Reachable while purchase OCR is off so Settings can show download
+// state; still behind login + purchase permission below.
+router.get('/smart-status', async (req, res) => {
+  const s = await ocrSettings();
+  res.json({ ...smartOcr.status(s.smart), purchase_ocr_enabled: s.ocr });
+});
+router.post('/smart-download', async (req, res) => {
+  const s = await ocrSettings();
+  smartOcr.startDownload();
+  res.json(smartOcr.status(s.smart));
+});
+router.delete('/smart-model', async (req, res) => {
+  try {
+    const out = smartOcr.removeModel();
+    const s = await ocrSettings();
+    res.json({ ...out, ...smartOcr.status(s.smart) });
+  } catch (e) {
+    res.status(e.status || 500).json({ message: e.message });
+  }
 });
 
 // Start (or reuse) the capture HTTPS listener for the current LAN
@@ -528,7 +555,35 @@ async function scanFiles(files, supplierId, onProgress = null) {
       parsed.warnings.push('PDF page(s) in the same scan were ignored — scan PDF and photos separately');
     }
     parsed.warnings.push(...scanWarnings);
-    const out = await review.buildReview(parsed, { supplierId: supplierId || null });
+    let out = await review.buildReview(parsed, { supplierId: supplierId || null });
+    // Smart OCR help: ONLY when normal rows do not add up to the
+    // printed total (or no rows), the user turned it on, the model
+    // is downloaded, and RAM gate passes. Candidate amounts only —
+    // the total solver re-decides; process is killed after the job.
+    try {
+      const s = await ocrSettings();
+      if (s.smart && imageBuffers.length === 1 && imageBuffers[0] &&
+          smartOcr.needsSmartHelp(out) && smartOcr.modelPresent() &&
+          smartOcr.sidecarExe() && smartOcr.ramGate().ok) {
+        progress('Smart OCR help is checking this difficult invoice', 1, 1);
+        const text = await smartOcr.runSmartRead(imageBuffers[0]);
+        const attached = smartOcr.attachCandidates(
+          parsed.rows, smartOcr.parseSmartCandidates(text));
+        if (attached > 0) {
+          parsed.warnings.push(
+            'Smart OCR help read extra amounts on this invoice — ' +
+            'picked only where the printed total matches. Please check every row.');
+          out = await review.buildReview(parsed, { supplierId: supplierId || null });
+        } else {
+          out.warnings = [...(out.warnings || []),
+            'Smart OCR help could not add anything — please check the rows manually.'];
+        }
+        out.smart_ocr_used = true;
+      }
+    } catch (e) {
+      out.warnings = [...(out.warnings || []),
+        `Smart OCR help skipped: ${e.message}`];
+    }
     out.format = parsed.format;
     if (parsed.separate_invoices) out.separate_invoices = parsed.separate_invoices;
     out.page_timings = pageTimings;
