@@ -38,7 +38,6 @@ const AdvanceTaxSetting = lazy(() => import("./AdvanceTaxSetting.jsx"));
 const ZakatSetting = lazy(() => import("./ZakatSetting.jsx"));
 const FbrSetting = lazy(() => import("./FbrSetting.jsx"));
 const OperatorPinSetting = lazy(() => import("./OperatorPinSetting.jsx"));
-const SmtpSetting = lazy(() => import("./SmtpSetting.jsx"));
 
 export const MODULE_SETTINGS_META = {
   sale: {
@@ -60,10 +59,6 @@ export const MODULE_SETTINGS_META = {
   security: {
     title: "Security Settings",
     subtitle: "Operator PIN for sensitive actions",
-  },
-  whatsapp: {
-    title: "Email Sharing (SMTP)",
-    subtitle: "Send invoice PDFs by email — WhatsApp connection is above",
   },
 };
 
@@ -334,14 +329,6 @@ export default function ModuleSettingsPanel({ module }) {
             <OperatorPinSetting form={form} setForm={setForm} disableInputs={disableInputs} />
           )}
 
-          {module === "whatsapp" && (
-            <SmtpSetting
-              form={form}
-              setForm={setForm}
-              handleChange={handleChange}
-              disableInputs={disableInputs}
-            />
-          )}
         </Suspense>
 
         <div className="settings-panel">

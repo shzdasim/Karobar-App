@@ -67,7 +67,7 @@ test('daily hub pages split into their own deep-link entries', () => {
     'Refill Reminders': ['Customers & Pharmacy', '/refills'],
     'Home / Personal Use': ['Inventory', '/home-use'],
     'Trade Schemes': ['Field & Bookers', '/trade-schemes'],
-    'WhatsApp Inbox': ['Customers & Pharmacy', '/whatsapp'],
+    'WhatsApp': ['Customers & Pharmacy', '/whatsapp'],
   };
   for (const [name, [section, p]] of Object.entries(expected)) {
     assert.equal(sectionOf(name), section, `${name} section`);
@@ -116,7 +116,7 @@ test('no route lost, no duplicates, every item permission-gated', () => {
   // Badges and quick-create preserved.
   assert.equal(byName('Online Orders').badge, 'onlineOrders');
   assert.equal(byName('Batches & Expiry').badge, 'expiry');
-  assert.equal(byName('WhatsApp Inbox').badge, 'whatsapp');
+  assert.equal(byName('WhatsApp').badge, 'whatsapp');
   assert.equal(byName('Sale Invoices').quickCreatePath, '/sale-invoices/create/retail');
   assert.equal(byName('Wholesale Invoices').quickCreatePath, '/sale-invoices/create/wholesale');
   assert.equal(byName('Products').quickCreatePath, '/products/create');

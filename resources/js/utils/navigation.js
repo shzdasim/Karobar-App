@@ -288,7 +288,7 @@ export const NAV_SECTIONS = [
       },
       {
         // WhatsApp — full page; the quick inbox is the Topbar popup.
-        name: "WhatsApp Inbox",
+        name: "WhatsApp",
         path: "/whatsapp",
         icon: "chat",
         perm: "whatsapp.view",
