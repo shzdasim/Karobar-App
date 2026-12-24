@@ -14,23 +14,7 @@ import toast from "react-hot-toast";
 import { usePermissions } from "@/api/usePermissions.js";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
-import {
-  CircleStackIcon,
-  ArrowLeftIcon,
-  ShieldCheckIcon,
-  LockClosedIcon,
-  LockOpenIcon,
-  KeyIcon,
-  ExclamationTriangleIcon,
-  EyeIcon,
-  EyeSlashIcon,
-  ArrowUpTrayIcon,
-  CheckCircleIcon,
-  TableCellsIcon,
-  TrashIcon,
-  ChevronDownIcon,
-  ChevronUpIcon,
-} from "@heroicons/react/24/solid";
+import { IconDatabase as CircleStackIcon, IconArrowLeft as ArrowLeftIcon, IconShieldCheck as ShieldCheckIcon, IconLock as LockClosedIcon, IconLockOpen as LockOpenIcon, IconKey as KeyIcon, IconAlertTriangle as ExclamationTriangleIcon, IconEye as EyeIcon, IconEyeOff as EyeSlashIcon, IconUpload as ArrowUpTrayIcon, IconCircleCheck as CheckCircleIcon, IconTable as TableCellsIcon, IconTrash as TrashIcon, IconChevronDown as ChevronDownIcon, IconChevronUp as ChevronUpIcon } from "@tabler/icons-react";
 
 const SW_ADMIN_TOKEN_STORAGE_KEY = "karobar_sw_admin_sqlite_token";
 const PREVIEW_LIMIT = 10;

@@ -26,20 +26,7 @@ import DocumentSharingSetting, {
 } from "@/components/settings/DocumentSharingSetting.jsx";
 import CubeAiSetting from "@/components/settings/CubeAiSetting.jsx";
 
-import {
-  SparklesIcon,
-  BuildingStorefrontIcon,
-  ShoppingCartIcon,
-  SwatchIcon,
-  PrinterIcon,
-  ShareIcon,
-  ShieldCheckIcon,
-  RocketLaunchIcon,
-  CheckCircleIcon,
-  ArrowRightIcon,
-  ArrowLeftIcon,
-  ServerStackIcon,
-} from "@heroicons/react/24/solid";
+import { IconSparkles as SparklesIcon, IconBuildingStore as BuildingStorefrontIcon, IconShoppingCart as ShoppingCartIcon, IconPalette as SwatchIcon, IconPrinter as PrinterIcon, IconShare as ShareIcon, IconShieldCheck as ShieldCheckIcon, IconRocket as RocketLaunchIcon, IconCircleCheck as CheckCircleIcon, IconArrowRight as ArrowRightIcon, IconArrowLeft as ArrowLeftIcon, IconServer2 as ServerStackIcon } from "@tabler/icons-react";
 
 registerPlugin(FilePondPluginImagePreview, FilePondPluginFileValidateType);
 

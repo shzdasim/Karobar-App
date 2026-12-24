@@ -4,24 +4,7 @@ import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
-import {
-  ShieldExclamationIcon,
-  PlusCircleIcon,
-  ArrowPathIcon,
-  MagnifyingGlassIcon,
-  EyeIcon,
-  PrinterIcon,
-  CheckCircleIcon,
-  ClockIcon,
-  ArrowUturnLeftIcon,
-  TrashIcon,
-  CalendarDaysIcon,
-  XMarkIcon,
-  FireIcon,
-  ExclamationTriangleIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
-} from "@heroicons/react/24/solid";
+import { IconShieldExclamation as ShieldExclamationIcon, IconCirclePlus as PlusCircleIcon, IconRefresh as ArrowPathIcon, IconSearch as MagnifyingGlassIcon, IconEye as EyeIcon, IconPrinter as PrinterIcon, IconCircleCheck as CheckCircleIcon, IconClock as ClockIcon, IconArrowBackUp as ArrowUturnLeftIcon, IconTrash as TrashIcon, IconCalendarStats as CalendarDaysIcon, IconX as XMarkIcon, IconFlame as FireIcon, IconAlertTriangle as ExclamationTriangleIcon, IconChevronLeft as ChevronLeftIcon, IconChevronRight as ChevronRightIcon } from "@tabler/icons-react";
 import { useTheme } from "@/context/ThemeContext";
 import { useCurrency } from "@/context/CurrencyContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";

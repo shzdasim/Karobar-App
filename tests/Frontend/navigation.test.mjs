@@ -186,7 +186,7 @@ test('legacy starred/dock hub paths resolve to split entries', () => {
   assert.equal(resolveNavPath('/products'), '/products');
 });
 
-test('sidebar and Glass dock More both render the shared definition', () => {
+test('sidebar and render the shared definition', () => {
   const sidebar = read('resources/js/components/sidebar-templates/ClassicSidebar.jsx');
   assert.match(sidebar, /from "@\/utils\/navigation\.js"/);
   assert.match(sidebar, /NAV_SECTIONS\.map/);
@@ -197,13 +197,7 @@ test('sidebar and Glass dock More both render the shared definition', () => {
   assert.match(sidebar, /rovingNextIndex/);
   assert.match(sidebar, /focusElement\(itemRefs\.current\[key\]\)/);
   assert.ok(!sidebar.includes('Bookers & Schemes'), 'old scattered section gone');
-  const dock = read('resources/js/components/GlassBottomDock.jsx');
-  assert.match(dock, /from "@\/utils\/navigation\.js"/);
-  assert.match(dock, /NAV_SECTIONS\.map/);
-  assert.match(dock, /dockItemMatches\(item, pathname, search\)/);
-  assert.match(dock, /resolveNavPath/);
-  assert.ok(!dock.includes('Bookers & Schemes'), 'dock old section gone');
-  assert.match(dock, /useCustomerAppOrders/, 'dock owns online-orders badge poll');
+  assert.throws(() => read('resources/js/components/GlassBottomDock.jsx'), 'glass dock removed');
 });
 
 test('PageSearchModal aliases and split entries', () => {

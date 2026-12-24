@@ -6,11 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { listAllPermissions } from "@/api/roles";
 import { useTheme } from "@/context/ThemeContext";
 import { GlassInput } from "@/components/Glass.jsx";
-import {
-  UserGroupIcon,
-  ShieldCheckIcon,
-  CheckCircleIcon,
-} from "@heroicons/react/24/solid";
+import { IconUsersGroup as UserGroupIcon, IconShieldCheck as ShieldCheckIcon, IconCircleCheck as CheckCircleIcon } from "@tabler/icons-react";
 
 // Helper to determine text color based on background brightness
 const getContrastText = (hexColor) => {

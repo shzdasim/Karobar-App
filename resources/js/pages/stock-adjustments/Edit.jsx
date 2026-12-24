@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, Link } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
-import { ArrowLeftIcon } from "@heroicons/react/24/solid";
+import { IconArrowLeft as ArrowLeftIcon } from "@tabler/icons-react";
 import StockAdjustmentForm from "./StockAdjustmentForm";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import PageSkeleton from "@/components/PageSkeleton.jsx";

@@ -4,21 +4,7 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
 import { DeleteIcon, EditIcon, ReceiveIcon } from "@/components/ActionIcons.jsx";
-import {
-  MagnifyingGlassIcon,
-  ArrowUpTrayIcon,
-  ArrowPathIcon,
-  PlusCircleIcon,
-  BuildingStorefrontIcon,
-  XMarkIcon,
-  BanknotesIcon,
-  ExclamationTriangleIcon,
-  CheckCircleIcon,
-  ChevronDoubleLeftIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  ChevronDoubleRightIcon,
-} from "@heroicons/react/24/solid";
+import { IconSearch as MagnifyingGlassIcon, IconUpload as ArrowUpTrayIcon, IconRefresh as ArrowPathIcon, IconCirclePlus as PlusCircleIcon, IconBuildingStore as BuildingStorefrontIcon, IconX as XMarkIcon, IconCash as BanknotesIcon, IconAlertTriangle as ExclamationTriangleIcon, IconCircleCheck as CheckCircleIcon, IconChevronsLeft as ChevronDoubleLeftIcon, IconChevronLeft as ChevronLeftIcon, IconChevronRight as ChevronRightIcon, IconChevronsRight as ChevronDoubleRightIcon } from "@tabler/icons-react";
 import SupplierImportModal from "@/components/SupplierImportModal.jsx";
 import {
   ExpiryPolicyBadge,

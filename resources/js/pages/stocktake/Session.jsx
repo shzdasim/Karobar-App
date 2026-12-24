@@ -7,21 +7,7 @@ import { useNavigate, useParams, Link } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
-import {
-  ClipboardDocumentListIcon,
-  ArrowLeftIcon,
-  PlayIcon,
-  CheckCircleIcon,
-  XMarkIcon,
-  ArrowPathIcon,
-  QrCodeIcon,
-  MagnifyingGlassIcon,
-  ChevronDownIcon,
-  ExclamationTriangleIcon,
-  EyeSlashIcon,
-  PlusCircleIcon,
-  PrinterIcon,
-} from "@heroicons/react/24/solid";
+import { IconClipboardList as ClipboardDocumentListIcon, IconArrowLeft as ArrowLeftIcon, IconPlayerPlay as PlayIcon, IconCircleCheck as CheckCircleIcon, IconX as XMarkIcon, IconRefresh as ArrowPathIcon, IconQrcode as QrCodeIcon, IconSearch as MagnifyingGlassIcon, IconChevronDown as ChevronDownIcon, IconAlertTriangle as ExclamationTriangleIcon, IconEyeOff as EyeSlashIcon, IconCirclePlus as PlusCircleIcon, IconPrinter as PrinterIcon } from "@tabler/icons-react";
 import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import { GlassCard } from "@/components";

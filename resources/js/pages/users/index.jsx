@@ -4,13 +4,7 @@ import axios from "axios";
 import { Link, useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
 import { DeleteIcon, EditIcon, HistoryIcon } from "@/components/ActionIcons.jsx";
-import {
-  PlusCircleIcon,
-  ArrowPathIcon,
-  UserCircleIcon,
-  EnvelopeIcon,
-  ShieldCheckIcon,
-} from "@heroicons/react/24/solid";
+import { IconCirclePlus as PlusCircleIcon, IconRefresh as ArrowPathIcon, IconUserCircle as UserCircleIcon, IconMail as EnvelopeIcon, IconShieldCheck as ShieldCheckIcon } from "@tabler/icons-react";
 import DocumentHistoryModal from "@/components/DocumentHistoryModal.jsx";
 import { hasShortcutModifier } from "@/utils/shortcutRegistry.js";
 

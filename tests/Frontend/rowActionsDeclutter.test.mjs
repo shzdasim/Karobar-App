@@ -188,10 +188,10 @@ test("primary actions are icon-only like before, with tooltip + aria-label", () 
 
 test("same existing app icons everywhere: one canonical solid ActionIcons module", () => {
   const icons = read("resources/js/components/ActionIcons.jsx");
-  // Existing app set only: Heroicons 24 solid, no outline/emoji/unicode/hand-drawn.
-  assert.match(icons, /from "@heroicons\/react\/24\/solid"/);
-  assert.ok(!icons.includes("24/outline"), "no outline set");
-  for (const pair of ["EyeIcon as ViewIcon", "PencilSquareIcon as EditIcon", "ShareIcon", "PrinterIcon as PrintIcon", "TrashIcon as DeleteIcon", "EllipsisVerticalIcon as MoreIcon"]) {
+  // Single icon pack only: Tabler, no emoji/unicode/hand-drawn.
+  assert.match(icons, /from "@tabler\/icons-react"/);
+  assert.ok(!icons.includes("heroicons"), "no second icon pack");
+  for (const pair of ["IconEye as ViewIcon", "IconPencil as EditIcon", "IconShare as ShareIcon", "IconPrinter as PrintIcon", "IconTrash as DeleteIcon", "IconDotsVertical as MoreIcon"]) {
     assert.ok(icons.includes(pair), `canonical ${pair}`);
   }
   // Every primary/More table page imports actions from the one module and

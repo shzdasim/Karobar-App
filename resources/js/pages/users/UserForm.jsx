@@ -5,11 +5,7 @@ import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
 import { useTheme } from "@/context/ThemeContext";
-import {
-  UserCircleIcon,
-  ShieldCheckIcon,
-  CheckCircleIcon,
-} from "@heroicons/react/24/solid";
+import { IconUserCircle as UserCircleIcon, IconShieldCheck as ShieldCheckIcon, IconCircleCheck as CheckCircleIcon } from "@tabler/icons-react";
 
 // Helper to determine text color based on background brightness
 const getContrastText = (hexColor) => {

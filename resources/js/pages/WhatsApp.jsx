@@ -33,10 +33,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import axios from "axios";
-import {
-  ChatBubbleLeftRightIcon,
-  ArrowPathIcon,
-} from "@heroicons/react/24/outline";
+import { IconMessages as ChatBubbleLeftRightIcon, IconRefresh as ArrowPathIcon } from "@tabler/icons-react";
 import { usePermissions } from "@/api/usePermissions";
 import WhatsAppInbox from "@/components/WhatsAppInbox.jsx";
 import { startVisibilityPoll } from "@/utils/visibilityPoll.js";

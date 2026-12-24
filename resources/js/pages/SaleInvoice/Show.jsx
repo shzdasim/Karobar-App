@@ -3,12 +3,7 @@ import { useEffect, useRef, useState, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import axios from "axios";
 import { AllocateIcon, DeleteIcon, EditIcon, HistoryIcon, HomeIssueIcon, PrintIcon, ShareIcon, VoidIcon } from "@/components/ActionIcons.jsx";
-import {
-  MagnifyingGlassIcon,
-  PlusIcon,
-  ArrowLeftIcon,
-  BanknotesIcon,
-} from "@heroicons/react/24/outline";
+import { IconSearch as MagnifyingGlassIcon, IconPlus as PlusIcon, IconArrowLeft as ArrowLeftIcon, IconCash as BanknotesIcon } from "@tabler/icons-react";
 import toast from "react-hot-toast";
 import { hasShortcutModifier } from "@/utils/shortcutRegistry.js";
 // permissions

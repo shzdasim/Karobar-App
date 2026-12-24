@@ -3,22 +3,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  ArrowLeftIcon,
-  ArrowPathIcon,
-  CalendarIcon,
-  ClipboardDocumentListIcon,
-  ClockIcon,
-  CubeIcon,
-  CurrencyDollarIcon,
-  DocumentTextIcon,
-  PrinterIcon,
-  ShieldExclamationIcon,
-  TrashIcon,
-  UserIcon,
-  ArrowTrendingUpIcon,
-  ArrowTrendingDownIcon,
-} from "@heroicons/react/24/solid";
+import { IconArrowLeft as ArrowLeftIcon, IconRefresh as ArrowPathIcon, IconCalendar as CalendarIcon, IconClipboardList as ClipboardDocumentListIcon, IconClock as ClockIcon, IconBox as CubeIcon, IconCoin as CurrencyDollarIcon, IconFileText as DocumentTextIcon, IconPrinter as PrinterIcon, IconShieldExclamation as ShieldExclamationIcon, IconTrash as TrashIcon, IconUser as UserIcon, IconTrendingUp as ArrowTrendingUpIcon, IconTrendingDown as ArrowTrendingDownIcon } from "@tabler/icons-react";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { useTheme } from "@/context/ThemeContext";
 import { useCurrency } from "@/context/CurrencyContext";

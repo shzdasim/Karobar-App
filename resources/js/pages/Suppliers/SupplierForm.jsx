@@ -2,7 +2,7 @@ import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
 import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import Select from "react-select";
-import { CheckCircleIcon, ArrowPathIcon } from "@heroicons/react/24/solid";
+import { IconCircleCheck as CheckCircleIcon, IconRefresh as ArrowPathIcon } from "@tabler/icons-react";
 import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
 import {
   ExpiryReturnPolicyFields,

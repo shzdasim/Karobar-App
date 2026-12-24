@@ -15,21 +15,7 @@ import useRovingTabs from "@/hooks/useRovingTabs.js";
 import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 import { GlassCard } from "@/components/Glass.jsx";
 
-import {
-  ArrowDownOnSquareIcon,
-  CogIcon,
-  PrinterIcon,
-  DocumentTextIcon,
-  Bars3Icon,
-  ShoppingCartIcon,
-  SparklesIcon,
-  KeyIcon,
-  BeakerIcon,
-  ServerStackIcon,
-  BookOpenIcon,
-  MagnifyingGlassIcon,
-  DevicePhoneMobileIcon,
-} from "@heroicons/react/24/solid";
+import { IconDownload as ArrowDownOnSquareIcon, IconSettings as CogIcon, IconPrinter as PrinterIcon, IconFileText as DocumentTextIcon, IconMenu2 as Bars3Icon, IconShoppingCart as ShoppingCartIcon, IconSparkles as SparklesIcon, IconKey as KeyIcon, IconFlask as BeakerIcon, IconServer2 as ServerStackIcon, IconBook as BookOpenIcon, IconSearch as MagnifyingGlassIcon, IconDeviceMobile as DevicePhoneMobileIcon } from "@tabler/icons-react";
 
 // Setting tab components — lazy (Perf Batch 5): opening Settings parses
 // only the shell + the active tab, not all eleven tabs. Tab ids, hash

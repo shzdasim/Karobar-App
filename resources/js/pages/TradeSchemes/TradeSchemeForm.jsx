@@ -12,15 +12,7 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
 import AsyncSelect from "react-select/async";
-import {
-  ArrowLeftIcon,
-  CheckIcon,
-  PlusIcon,
-  TrashIcon,
-  GiftIcon,
-  SparklesIcon,
-  XMarkIcon,
-} from "@heroicons/react/24/outline";
+import { IconArrowLeft as ArrowLeftIcon, IconCheck as CheckIcon, IconPlus as PlusIcon, IconTrash as TrashIcon, IconGift as GiftIcon, IconSparkles as SparklesIcon, IconX as XMarkIcon } from "@tabler/icons-react";
 import { useTheme } from "@/context/ThemeContext";
 import { GlassCard, GlassInput, GlassBtn, GlassSectionHeader } from "@/components/Glass.jsx";
 import ProductSearchInput from "@/components/ProductSearchInput.jsx";
