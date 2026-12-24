@@ -784,3 +784,33 @@ test('multi-page: 60-page ceiling everywhere, scan-jobs present', () => {
   assert.match(route, /200 \* 1024 \* 1024/);
   assert.doesNotMatch(route, /Maximum 6 pages/);
 });
+
+// Hafiz Medicine 339974 (2026-12-24): E/Date header with ISO
+// YYYY-MM-DD expiries were not picked at all; SHINE-D printed twice
+// (qty 10 + 20, same batch 26J029) was dropped as a duplicate.
+// Same product + same batch = one row, quantities added; a different
+// batch would stay separate. 9 printed rows -> 8, total 4428
+// (gross 8726.36 - printed Adjustment 4320 + advance tax 22.04).
+test('parser: Hafiz 339974 ISO E/Date expiry, same-batch merge, total 4428', () => {
+  const lines = JSON.parse(fs.readFileSync(
+    path.join(__dirname, 'fixtures', 'purchase-ocr', 'hafiz-339974.ocr.json'), 'utf8')).lines;
+  const p = parseInvoicePages([lines]);
+  assert.equal(p.supplier_name, 'Hafiz Medicine Company');
+  assert.equal(p.invoice.number, '339974');
+  assert.equal(p.invoice.date, '2026-12-23');
+  assert.equal(p.invoice.total, 4428);
+  assert.equal(p.invoice.advance_tax, 22.04);
+  assert.equal(p.rows.length, 8);
+  assert.deepEqual(p.rows.map((r) => [r.qty, r.batch, r.expiry, r.tp, r.amount]), [
+    [1, '3855', '5-29', 707.62, 707.62],
+    [30, '26J029', '8-28', 170, 5100],
+    [1, '054139', '7-28', 391, 391],
+    [3, 'PD0126', '2-28', 340, 1020],
+    [2, '061525', '10-28', 257.13, 514.26],
+    [2, '951', '11-27', 177.99, 355.98],
+    [1, '154', '3-29', 106.25, 106.25],
+    [5, '730', '10-31', 106.25, 531.25],
+  ]);
+  assert.equal(p.totals.amount, 8726.36);
+  assert.ok(p.rows[1].flags.some((f) => /same batch printed twice/.test(f)));
+});

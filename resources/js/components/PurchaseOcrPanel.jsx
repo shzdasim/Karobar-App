@@ -9,8 +9,9 @@ import { IconChevronDown as ChevronDownIcon, IconChevronUp as ChevronUpIcon, Ico
  * human REVIEW of every row -> POST /prefill -> onApply(initialData) fills
  * the purchase form. This panel never saves/posts an invoice itself, never
  * creates a product, and never changes a sale price (rows are only flagged
- * "Sale price check"). Rendered by Create.jsx only when the
- * purchase_ocr_enabled setting is ON and there is no purchase_order_id.
+ * "Sale price check"). Rendered only when the purchase_ocr_enabled
+ * setting is ON: on Create.jsx (not for a purchase-order receive) and
+ * on the Purchase Invoices index, where Import opens Create prefilled.
  */
 
 const NUM_FIELDS = ["mrp", "tp", "qty", "bonus", "amount", "disc_pct", "gst", "further", "add_gst", "adv", "net"];
@@ -100,8 +101,8 @@ function readFile(file) {
   });
 }
 
-export default function PurchaseOcrPanel({ onApply }) {
-  const [open, setOpen] = useState(false);
+export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = null, applyLabel = "Apply to purchase form", successMessage = null }) {
+  const [open, setOpen] = useState(autoOpen);
   const [files, setFiles] = useState([]);
   const [dragOver, setDragOver] = useState(false);
   const [status, setStatus] = useState(null);
@@ -455,7 +456,7 @@ export default function PurchaseOcrPanel({ onApply }) {
           : "Form filled, but learning from this review failed — name matches were still remembered.");
       }
       onApply(data?.initialData || data?.data || data);
-      toast.success("Invoice filled into the form — check it and press Save. Nothing is saved yet.");
+      toast.success(successMessage || "Invoice filled into the form — check it and press Save. Nothing is saved yet.");
       setFiles([]); discard();
     } catch (e) {
       setError(errText(e, "Could not fill the form from this scan. Your review is still here."));
@@ -498,13 +499,13 @@ export default function PurchaseOcrPanel({ onApply }) {
         <DocumentMagnifyingGlassIcon className="h-5 w-5 text-teal-700 dark:text-teal-300" />
         <h2 className="text-sm font-bold">Scan Supplier Invoice</h2>
         <span className="flex-1 text-xs text-gray-600 dark:text-slate-300">
-          Add an invoice photo or PDF, review the rows, then fill the form below. Nothing is saved until you press Save.
+          Add an invoice photo or PDF, review the rows, then import. Nothing is saved until you press Save on the purchase form.
         </span>
         <button
           type="button"
           data-purchase-ocr-close
           aria-expanded={true}
-          onClick={() => setOpen(false)}
+          onClick={() => (onClose ? onClose() : setOpen(false))}
           className="g-btn-secondary inline-flex items-center gap-1"
         >
           Hide
@@ -911,7 +912,7 @@ export default function PurchaseOcrPanel({ onApply }) {
 
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <button ref={applyRef} type="button" disabled={!canApply} onClick={apply} className="g-btn-primary disabled:opacity-50">
-              {applying ? "Filling form…" : "Apply to purchase form"}
+              {applying ? "Filling form…" : applyLabel}
             </button>
             <button type="button" disabled={applying} onClick={discard} className="g-btn-secondary">
               Cancel (Esc) — discard scan
@@ -929,7 +930,7 @@ export default function PurchaseOcrPanel({ onApply }) {
             <span className="text-xs text-gray-500 dark:text-slate-400">
               {totals.length > 0 && <>Scan totals: {totals.filter(([, v]) => v == null || typeof v !== "object").map(([k, v]) => `${k} ${v}`).join(" · ")} · </>}
               {result.seconds != null && <>Read in {result.seconds}s · </>}
-              Applying only fills the form — you review and press Save there.
+              Importing only fills the purchase form — you review and press Save there.
             </span>
           </div>
         </div>

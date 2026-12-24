@@ -12,7 +12,9 @@ export default function CreatePurchaseInvoice() {
   const location = useLocation();
   const [params] = useSearchParams();
   const orderId = params.get('purchase_order_id');
-  const [initialData, setInitialData] = useState(null);
+  // Prefill handed over from the Purchase Invoices index Scan Invoice
+  // import (router state only — nothing saved until Save is pressed).
+  const [initialData, setInitialData] = useState(() => location.state?.ocrInitialData || null);
   const [formKey, setFormKey] = useState(0);
   const { purchaseOcrEnabled } = useSaleSystem();
   const [sourceError, setSourceError] = useState('');
