@@ -1,9 +1,11 @@
 // Module Settings tab (Malik, 2026-12-24): each module's settings live
 // in a Settings tab beside that module — Sale Invoices, Purchase
 // Invoices, Products, Finance (Tax & FBR), Users (Security) and
-// WhatsApp (email sharing). The global Settings page keeps only
-// Business Profile, Appearance, Backup & System, License, Cube AI and
-// Help. This panel loads the same GET /api/settings form and saves
+// WhatsApp (email sharing). AI Assistant is its own sidebar page
+// (Malik, 2026-12-25) reusing this panel; Backup & Server lives in
+// Backups & Data, Customer App in Online Orders (City). Global
+// Settings keeps only Business Profile, Email, Appearance, License
+// and Help. This panel loads the same GET /api/settings form and saves
 // ONLY its module's fields (settingsForm.js groups); the server updates
 // only posted fields, so no panel can clobber another module's settings.
 import { useEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
@@ -38,6 +40,7 @@ const AdvanceTaxSetting = lazy(() => import("./AdvanceTaxSetting.jsx"));
 const ZakatSetting = lazy(() => import("./ZakatSetting.jsx"));
 const FbrSetting = lazy(() => import("./FbrSetting.jsx"));
 const OperatorPinSetting = lazy(() => import("./OperatorPinSetting.jsx"));
+const CubeAiSetting = lazy(() => import("./CubeAiSetting.jsx"));
 
 export const MODULE_SETTINGS_META = {
   sale: {
@@ -56,6 +59,10 @@ export const MODULE_SETTINGS_META = {
     title: "Tax & FBR Settings",
     subtitle: "FBR Digital Invoicing, Advance Tax 236H & Zakat",
   },
+  ai: {
+    title: "AI Assistant",
+    subtitle: "Cube AI Co-Pilot & provider configuration",
+  },
   security: {
     title: "Security Settings",
     subtitle: "Operator PIN for sensitive actions",
@@ -71,6 +78,7 @@ export default function ModuleSettingsPanel({ module }) {
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState(defaultSettingsForm);
   const [files, setFiles] = useState([]);
+  const [cubeUsageSummary, setCubeUsageSummary] = useState(null);
   const saveRef = useRef(null);
 
   const { loading: permsLoading, canFor } = usePermissions();
@@ -108,6 +116,7 @@ export default function ModuleSettingsPanel({ module }) {
         setLoading(true);
         const { data } = await axios.get("/api/settings");
         setForm(mapSettingsResponse(data));
+        if (data.cube_usage_summary) setCubeUsageSummary(data.cube_usage_summary);
         setFiles(
           data.logo_url
             ? [{ source: data.logo_url, options: { type: "remote" } }]
@@ -135,7 +144,7 @@ export default function ModuleSettingsPanel({ module }) {
     },
     ready: !loading,
     snapshotFilter: (snap) => {
-      const { smtp_password, whatsapp_access_token, ...rest } = snap || {};
+      const { smtp_password, whatsapp_access_token, cube_groq_api_key, cube_gemini_api_key, ...rest } = snap || {};
       return rest;
     },
   });
@@ -187,6 +196,7 @@ export default function ModuleSettingsPanel({ module }) {
         fbr_bearer_token: "",
         clear_fbr_bearer_token: false,
       }));
+      if (data?.cube_usage_summary) setCubeUsageSummary(data.cube_usage_summary);
       toast.success(`${meta.title} saved successfully`);
       guard.markClean();
       window.dispatchEvent(new CustomEvent("settingsChanged"));
@@ -323,6 +333,16 @@ export default function ModuleSettingsPanel({ module }) {
               <ZakatSetting form={form} setForm={setForm} disableInputs={disableInputs} />
               <FbrSetting form={form} setForm={setForm} handleChange={handleChange} disableInputs={disableInputs} />
             </div>
+          )}
+
+          {module === "ai" && (
+            <CubeAiSetting
+              form={form}
+              setForm={setForm}
+              handleChange={handleChange}
+              disableInputs={disableInputs}
+              usageSummary={cubeUsageSummary}
+            />
           )}
 
           {module === "security" && (

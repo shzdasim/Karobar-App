@@ -1,6 +1,7 @@
-// Settings beside each module (Malik, 2026-12-24): global Settings keeps
-// only Business Profile, Appearance, Backup & System, License, Cube AI
-// and Help. Module settings live in a Settings tab beside their module:
+// Settings beside each module (Malik, 2026-12-24/25): global Settings
+// keeps only Business Profile, Email, Appearance, License and Help.
+// Backup & Server -> Backups & Data tab, AI Assistant -> sidebar page,
+// Customer App -> Online Orders tab (City). Module settings live in a Settings tab beside their module:
 // Sale (sale mode/loyalty/insurance/Home Use/printing & PDF sharing),
 // Purchase (tax fields + OCR), Products (pharmacy/Rx/stickers/refills/
 // image finder), Finance Tax & FBR (FBR/236H/Zakat), Users Security
@@ -25,9 +26,7 @@ const GLOBAL_EXPECTED = [
   ['general', 'Business Profile'],
   ['smtp', 'Email (SMTP)'],
   ['navigation', 'Appearance'],
-  ['server-dashboard', 'Backup & System'],
   ['license', 'License'],
-  ['cube', 'AI Assistant'],
   ['user-manual', 'Help'],
 ];
 
@@ -43,11 +42,7 @@ test('global Settings: top tabs only, shop-wide tabs only', () => {
   const found = [...groupsBlock.matchAll(/id: "([^"]+)", label: "([^"]+)"/g)].map(
     (m) => [m[1], m[2]]
   );
-  // City branch adds its Customer App tab in Shop; everything else equal.
-  assert.deepEqual(
-    found.filter(([id]) => id !== 'customer-app'),
-    GLOBAL_EXPECTED
-  );
+  assert.deepEqual(found, GLOBAL_EXPECTED);
   // Moved sections no longer render in global Settings.
   for (const comp of [
     'SaleSystemSetting', 'PharmacyClinicalSetting', 'PrinterSetting',
@@ -56,7 +51,10 @@ test('global Settings: top tabs only, shop-wide tabs only', () => {
   ]) {
     assert.doesNotMatch(setting, new RegExp(`<${comp}[\\s/>]`), `still in global: ${comp}`);
   }
-  for (const comp of ['GeneralSetting', 'ThemeSetting', 'ServerDashboard', 'LicenseSetting', 'CubeAiSetting', 'UserManual']) {
+  for (const comp of ['ServerDashboard', 'CubeAiSetting', 'CustomerAppSetting']) {
+    assert.doesNotMatch(setting, new RegExp(`<${comp}[\\s/>]`), `moved but still global: ${comp}`);
+  }
+  for (const comp of ['GeneralSetting', 'ThemeSetting', 'LicenseSetting', 'SmtpSetting', 'UserManual']) {
     assert.match(setting, new RegExp(`<${comp}[\\s/>]`), `global component missing: ${comp}`);
   }
 });
@@ -70,6 +68,8 @@ test('old hash links redirect to the module Settings tab', () => {
     ['fbr', '/finance?tab=tax-fbr'],
     ['operator-pin', '/access-control?tab=security'],
     ['whatsapp', '/whatsapp?tab=settings'],
+    ['server-dashboard', '/data-management?tab=server'],
+    ['cube', '/ai-assistant'],
   ]) {
     assert.ok(
       setting.includes(`id: "${id}"`) && setting.includes(`to: "${to}"`),
@@ -180,5 +180,27 @@ test('Pharmacy & Compliance: Rx enforcement first + prominent, designer last', (
   assert.match(pharmacy, /Start here/);
   for (const mode of ['value: "off"', 'value: "warn"', 'value: "enforce"']) {
     assert.ok(pharmacy.includes(mode), `Rx mode missing: ${mode}`);
+  }
+});
+
+test('Backup & Server in Backups & Data, AI Assistant sidebar page, Customer App in Online Orders (City)', () => {
+  const hub = read('resources/js/pages/Hubs/DataManagementHub.jsx');
+  assert.match(hub, /key: 'server', label: 'Backup & Server'/);
+  assert.match(hub, /ServerDashboard/);
+  const nav = read('resources/js/utils/navigation.js');
+  assert.match(nav, /name: "AI Assistant"[\s\S]*?path: "\/ai-assistant"/);
+  const routes = read('resources/js/routes/index.jsx');
+  assert.match(routes, /path="\/ai-assistant"/);
+  assert.match(routes, /\/server-dashboard[\s\S]*?\/data-management\?tab=server/);
+  const aiPage = read('resources/js/pages/AiAssistant.jsx');
+  assert.match(aiPage, /module="ai"/);
+  assert.match(panel, /module === "ai"[\s\S]*?<CubeAiSetting/);
+  assert.match(form, /ai: \[[\s\S]*?"cube_ai_enabled"/);
+  const onlinePath = path.join(root, 'resources/js/pages/CustomerApp/OnlineOrders.jsx');
+  if (fs.existsSync(onlinePath)) {
+    const online = fs.readFileSync(onlinePath, 'utf8');
+    assert.match(online, /id: "customer-app", label: "Customer App"/);
+    assert.match(online, /<CustomerAppSetting \/>/);
+    assert.ok(setting.includes('to: "/online-orders?tab=customer-app"'));
   }
 });

@@ -26,7 +26,7 @@ test("settings: every tab component is lazy, shell keeps tabs/search/hash", () =
   const panel = read("resources/js/components/settings/ModuleSettingsPanel.jsx");
   for (const name of [
     "GeneralSetting", "ThemeSetting",
-    "ServerDashboard", "UserManual", "CubeAiSetting", "LicenseSetting",
+    "UserManual", "LicenseSetting", "SmtpSetting",
   ]) {
     assert.match(s, new RegExp(`const ${name} = lazy\\(`), name);
     assert.doesNotMatch(s, new RegExp(`^import ${name} from`, "m"), name);
@@ -36,11 +36,14 @@ test("settings: every tab component is lazy, shell keeps tabs/search/hash", () =
     "SaleSystemSetting", "PrinterSetting", "DocumentSharingSetting",
     "ImageFinderSetting", "OperatorPinSetting", "PharmacyClinicalSetting",
     "FbrSetting", "LoyaltySetting", "InsuranceSetting", "HomeUseSetting",
-    "AdvanceTaxSetting", "ZakatSetting", "RefillSetting",
+    "AdvanceTaxSetting", "ZakatSetting", "RefillSetting", "CubeAiSetting",
   ]) {
     assert.match(panel, new RegExp(`const ${name} = lazy\\(`), name);
     assert.doesNotMatch(panel, new RegExp(`^import ${name} from`, "m"), name);
   }
+  // ServerDashboard is lazy in its Backups & Data home (Malik 2026-12-25).
+  const hub = read("resources/js/pages/Hubs/DataManagementHub.jsx");
+  assert.match(hub, /const ServerDashboard = lazy\(/);
   assert.doesNotMatch(s, /from "react-filepond"/);
   assert.match(s, /<Suspense/);
   assert.match(s, /resolveHashDestination/);

@@ -22,16 +22,14 @@ import {
   buildSettingsFormData,
 } from "@/components/settings/settingsForm.js";
 
-import { IconDownload as ArrowDownOnSquareIcon, IconSettings as CogIcon, IconPrinter as PrinterIcon, IconFileText as DocumentTextIcon, IconMenu2 as Bars3Icon, IconShoppingCart as ShoppingCartIcon, IconSparkles as SparklesIcon, IconKey as KeyIcon, IconFlask as BeakerIcon, IconServer2 as ServerStackIcon, IconBook as BookOpenIcon, IconSearch as MagnifyingGlassIcon } from "@tabler/icons-react";
+import { IconDownload as ArrowDownOnSquareIcon, IconSettings as CogIcon, IconPrinter as PrinterIcon, IconFileText as DocumentTextIcon, IconMenu2 as Bars3Icon, IconShoppingCart as ShoppingCartIcon, IconKey as KeyIcon, IconFlask as BeakerIcon, IconBook as BookOpenIcon, IconSearch as MagnifyingGlassIcon } from "@tabler/icons-react";
 
 // Setting tab components — lazy (Perf Batch 5): opening Settings parses
 // only the shell + the active tab, not all eleven tabs. Tab ids, hash
 // routing, search and roving-tab keyboard behaviour are unchanged.
 const GeneralSetting = lazy(() => import("@/components/settings/GeneralSetting.jsx"));
 const ThemeSetting = lazy(() => import("@/components/settings/ThemeSetting.jsx"));
-const ServerDashboard = lazy(() => import("@/pages/ServerDashboard.jsx"));
 const UserManual = lazy(() => import("@/pages/UserManual.jsx"));
-const CubeAiSetting = lazy(() => import("@/components/settings/CubeAiSetting.jsx"));
 const LicenseSetting = lazy(() => import("@/components/settings/LicenseSetting.jsx"));
 const SmtpSetting = lazy(() => import("@/components/settings/SmtpSetting.jsx"));
 
@@ -66,7 +64,8 @@ const getContrastText = (hexColor) => {
 //   Products -> Settings (pharmacy/Rx, stickers, refills, image finder)
 //   Finance -> Tax & FBR (FBR, Advance Tax 236H, Zakat)
 //   Users -> Security (operator PIN)
-//   WhatsApp -> Settings (connection, business profile, email SMTP)
+//   WhatsApp -> Settings (connection, business profile)
+//   Backups & Data -> Backup & Server; AI Assistant = sidebar page
 // Old hashes (#sale, #printer, #fbr, ...) redirect to the module tab,
 // and settings search below still finds every moved setting.
 const SETTING_GROUPS = [
@@ -84,12 +83,8 @@ const SETTING_GROUPS = [
     items: [
       { id: "navigation", label: "Appearance", subtitle: "Navigation layout, colors & mode", icon: Bars3Icon,
         keywords: "appearance theme dark light mode colour color navigation sidebar layout display" },
-      { id: "server-dashboard", label: "Backup & System", subtitle: "Diagnostics, sessions, backup & restore", icon: ServerStackIcon,
-        keywords: "backup restore database system server sessions diagnostics terminals storage import export" },
       { id: "license", label: "License", subtitle: "Activation & machine binding", icon: DocumentTextIcon,
         keywords: "license licence activation key machine binding plan expiry" },
-      { id: "cube", label: "AI Assistant", subtitle: "Cube AI Co-Pilot & provider configuration", icon: SparklesIcon,
-        keywords: "ai assistant cube groq gemini provider model api key copilot" },
       { id: "user-manual", label: "Help", subtitle: "In-app documentation & guides", icon: BookOpenIcon,
         keywords: "help manual guide training documentation how to tutorial" },
     ],
@@ -113,6 +108,10 @@ const MOVED_SETTINGS = [
     keywords: "users security operator pin staff password code discount void drawer permission" },
   { id: "whatsapp", label: "WhatsApp", where: "WhatsApp → Settings", to: "/whatsapp?tab=settings",
     keywords: "whatsapp connection qr business profile message" },
+  { id: "server-dashboard", label: "Backup & Server", where: "Backups & Data → Backup & Server", to: "/data-management?tab=server",
+    keywords: "backup restore database system server sessions diagnostics terminals storage import export pairing" },
+  { id: "cube", label: "AI Assistant", where: "AI Assistant (sidebar)", to: "/ai-assistant",
+    keywords: "ai assistant cube groq gemini provider model api key copilot" },
 ];
 
 const ALL_TABS = SETTING_GROUPS.flatMap((g) => g.items);
@@ -187,7 +186,6 @@ export default function Setting() {
 
   const [form, setForm] = useState(defaultSettingsForm);
 
-  const [cubeUsageSummary, setCubeUsageSummary] = useState(null);
   const [files, setFiles] = useState([]);
 
   // Check for hash changes in URL
@@ -310,10 +308,6 @@ export default function Setting() {
       const { data } = await axios.get("/api/settings");
       setForm(mapSettingsResponse(data));
 
-      if (data.cube_usage_summary) {
-        setCubeUsageSummary(data.cube_usage_summary);
-      }
-
       if (data.logo_url) {
         setFiles([{ source: data.logo_url, options: { type: "remote" } }]);
       } else {
@@ -381,10 +375,6 @@ export default function Setting() {
             ? data.whatsapp_message_ur
             : prev.whatsapp_message_ur,
       }));
-
-      if (data?.cube_usage_summary) {
-        setCubeUsageSummary(data.cube_usage_summary);
-      }
 
       toast.success("Settings saved successfully");
       guard.markClean();
@@ -682,18 +672,6 @@ export default function Setting() {
             />
           )}
 
-          {activeTab === "cube" && (
-            <>
-            <CubeAiSetting
-              form={form}
-              setForm={setForm}
-              handleChange={handleChange}
-              disableInputs={disableInputs}
-              usageSummary={cubeUsageSummary}
-            />
-            </>
-          )}
-
           {activeTab === "license" && (
             <LicenseSetting
               licenseStatus={licenseStatus}
@@ -703,8 +681,6 @@ export default function Setting() {
               primaryTextColor={primaryTextColor}
             />
           )}
-
-          {activeTab === "server-dashboard" && <ServerDashboard />}
 
           {activeTab === "user-manual" && <UserManual />}
           </Suspense>

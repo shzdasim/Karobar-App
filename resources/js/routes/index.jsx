@@ -135,6 +135,7 @@ const MissingReports = registerLazy(() => import("../pages/Reports/MissingReport
   "/reports/reorder",
 ]);
 const Setting = registerLazy(() => import("../pages/Setting.jsx"), ["/settings"]);
+const AiAssistant = registerLazy(() => import("../pages/AiAssistant.jsx"), ["/ai-assistant"]);
 const BackupsIndex = registerLazy(() => import("../pages/Backups/Index.jsx"), ["/backups"]);
 const BarcodeIndex = registerLazy(() => import("../pages/Barcodes/Index.jsx"), ["/barcode-labels"]);
 const StockAdjustmentsIndex = registerLazy(() => import("../pages/stock-adjustments/index.jsx"), ["/stock-adjustments"]);
@@ -327,7 +328,7 @@ export default function AppRoutes() {
           <Route path="/image-finder" element={<LegacyRedirect to="/products?tab=images" />} />
           <Route path="/user-manual" element={<LegacyRedirect to="/settings#user-manual" />} />
           <Route path="/print-previews" element={<LegacyRedirect to="/sale-invoices?tab=settings" />} />
-          <Route path="/server-dashboard" element={<LegacyRedirect to="/settings#server-dashboard" />} />
+          <Route path="/server-dashboard" element={<LegacyRedirect to="/data-management?tab=server" />} />
           <Route path="/live-billing" element={<LiveBilling />} />
           <Route path="/sqlite-import" element={<LegacyRedirect to="/data-management?tab=sqlite-import" />} />
 
@@ -443,6 +444,7 @@ export default function AppRoutes() {
 
           {/* Settings & Backups */}
           <Route path="/settings" element={<Setting />} />
+          <Route path="/ai-assistant" element={<AiAssistant />} />
           <Route path="/backups" element={<LegacyRedirect to="/data-management?tab=backups" />} />
 
           {/* Barcode Studio & Label Printing */}
