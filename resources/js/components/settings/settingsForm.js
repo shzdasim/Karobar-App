@@ -56,7 +56,7 @@ export const SETTINGS_FIELD_GROUPS = {
     "purchase_tax_fields_enabled", "purchase_tax_gst_default",
     "purchase_tax_further_default", "purchase_tax_adv_default",
     "purchase_tax_fed_default", "purchase_tax_wht_default",
-    "purchase_ocr_enabled",
+    "purchase_ocr_enabled", "smart_ocr_enabled",
   ],
   products: [
     "enable_dosage_stickers", "enable_prescription_attachments",
@@ -207,7 +207,7 @@ export function defaultSettingsForm() {
     insurance_enabled: false,
     home_issue_pin_threshold: 2000,
     advance_tax_enabled: false,
-    purchase_ocr_enabled: false,
+    purchase_ocr_enabled: false, smart_ocr_enabled: false,
     purchase_tax_fields_enabled: true, purchase_tax_gst_default:true,purchase_tax_further_default:true,purchase_tax_adv_default:true,purchase_tax_fed_default:true,purchase_tax_wht_default:true,
     advance_tax_shop_atl: false,
     advance_tax_atl_rate: 0.5,
@@ -421,7 +421,7 @@ const resolvedNoteUr =
       home_issue_pin_threshold: Number(data.home_issue_pin_threshold ?? 2000),
       ...(() => { const a = parseAdvanceTaxSettings(data); return {
         advance_tax_enabled: a.enabled,
-        purchase_ocr_enabled: data.purchase_ocr_enabled===undefined?false:Boolean(Number(data.purchase_ocr_enabled)),
+        purchase_ocr_enabled: data.purchase_ocr_enabled===undefined?false:Boolean(Number(data.purchase_ocr_enabled)), smart_ocr_enabled: data.smart_ocr_enabled===undefined?false:Boolean(Number(data.smart_ocr_enabled)),
         purchase_tax_fields_enabled: data.purchase_tax_fields_enabled===undefined?true:Boolean(Number(data.purchase_tax_fields_enabled)),
         purchase_tax_gst_default: data.purchase_tax_gst_default===undefined?true:Boolean(Number(data.purchase_tax_gst_default)),
         purchase_tax_further_default: data.purchase_tax_further_default===undefined?true:Boolean(Number(data.purchase_tax_further_default)),
@@ -578,6 +578,7 @@ export function buildSettingsFormData(form, fields = null) {
   appendField(fd, fields, "insurance_enabled", form.insurance_enabled ? "1" : "0");
   appendField(fd, fields, "home_issue_pin_threshold", String(form.home_issue_pin_threshold ?? 2000));
   appendField(fd, fields, "purchase_ocr_enabled", form.purchase_ocr_enabled ? "1" : "0");
+  appendField(fd, fields, "smart_ocr_enabled", form.smart_ocr_enabled ? "1" : "0");
   appendField(fd, fields, "purchase_tax_fields_enabled", form.purchase_tax_fields_enabled ? "1" : "0");
   appendField(fd, fields, "purchase_tax_gst_default", form.purchase_tax_gst_default ? "1" : "0");
   appendField(fd, fields, "purchase_tax_further_default", form.purchase_tax_further_default ? "1" : "0");
