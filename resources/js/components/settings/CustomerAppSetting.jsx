@@ -16,10 +16,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { Link } from "react-router-dom";
-import {
-  DevicePhoneMobileIcon, ShieldCheckIcon, ExclamationTriangleIcon,
-  ArrowUpTrayIcon,
-} from "@heroicons/react/24/solid";
+import { IconDeviceMobile as DevicePhoneMobileIcon, IconShieldCheck as ShieldCheckIcon, IconAlertTriangle as ExclamationTriangleIcon, IconUpload as ArrowUpTrayIcon } from "@tabler/icons-react";
 import {
   ToggleField, NumberField, TextField, Section,
   labelClass, hintClass,

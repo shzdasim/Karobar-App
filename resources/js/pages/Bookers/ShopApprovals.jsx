@@ -14,15 +14,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  BuildingStorefrontIcon,
-  ArrowPathIcon,
-  XCircleIcon,
-  CheckCircleIcon,
-  MagnifyingGlassIcon,
-  XMarkIcon,
-  MapPinIcon,
-} from "@heroicons/react/24/outline";
+import { IconBuildingStore as BuildingStorefrontIcon, IconRefresh as ArrowPathIcon, IconCircleX as XCircleIcon, IconCircleCheck as CheckCircleIcon, IconSearch as MagnifyingGlassIcon, IconX as XMarkIcon, IconMapPin as MapPinIcon } from "@tabler/icons-react";
 import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
 

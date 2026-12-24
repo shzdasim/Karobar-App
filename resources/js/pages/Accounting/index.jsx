@@ -5,18 +5,7 @@ import toast from "react-hot-toast";
 import Select from "react-select";
 import { Link } from "react-router-dom";
 import { PrintIcon, ReceiveIcon, VoidIcon } from "@/components/ActionIcons.jsx";
-import {
-  ScaleIcon,
-  BookOpenIcon,
-  BanknotesIcon,
-  DocumentTextIcon,
-  PlusIcon,
-  ArrowPathIcon,
-  CheckCircleIcon,
-  XMarkIcon,
-  ReceiptPercentIcon,
-  Squares2X2Icon,
-} from "@heroicons/react/24/outline";
+import { IconScale as ScaleIcon, IconBook as BookOpenIcon, IconCash as BanknotesIcon, IconFileText as DocumentTextIcon, IconPlus as PlusIcon, IconRefresh as ArrowPathIcon, IconCircleCheck as CheckCircleIcon, IconX as XMarkIcon, IconReceiptTax as ReceiptPercentIcon, IconLayoutGrid as Squares2X2Icon } from "@tabler/icons-react";
 import { useTheme } from "@/context/ThemeContext";
 import { useCurrency } from "@/context/CurrencyContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";

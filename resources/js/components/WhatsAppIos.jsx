@@ -7,20 +7,7 @@
 // Heroicons outline. Every control built from this kit is wired to a
 // real action by its caller — no decorative/dummy buttons.
 import React, { useEffect, useRef, useState } from "react";
-import {
-  ArchiveBoxIcon, ArrowUturnLeftIcon, ArrowUturnRightIcon, BellIcon,
-  BellSlashIcon, BookmarkIcon, CameraIcon, ChartBarIcon, ChatBubbleLeftIcon,
-  CheckIcon, ChevronLeftIcon, ChevronRightIcon,
-  CircleStackIcon, ClockIcon, DocumentIcon, DocumentDuplicateIcon,
-  EllipsisHorizontalIcon, EyeIcon, FaceSmileIcon, FilmIcon, HandRaisedIcon,
-  LinkIcon, MagnifyingGlassIcon, MapPinIcon, MicrophoneIcon, MusicalNoteIcon,
-  PaperAirplaneIcon, PencilSquareIcon, PhotoIcon, PlusIcon,
-  SpeakerWaveIcon, StarIcon, TrashIcon, UserCircleIcon, UserGroupIcon,
-  PhoneIcon, VideoCameraIcon, ShieldCheckIcon, QuestionMarkCircleIcon,
-  InformationCircleIcon, DevicePhoneMobileIcon, ArrowDownTrayIcon,
-  UserPlusIcon, UsersIcon, XMarkIcon,
-} from "@heroicons/react/24/outline";
-import { PhoneIcon as PhoneSolidIcon } from "@heroicons/react/24/solid";
+import { IconArchive as ArchiveBoxIcon, IconArrowBackUp as ArrowUturnLeftIcon, IconArrowForwardUp as ArrowUturnRightIcon, IconBell as BellIcon, IconBellOff as BellSlashIcon, IconBookmark as BookmarkIcon, IconCamera as CameraIcon, IconChartBar as ChartBarIcon, IconMessageCircle as ChatBubbleLeftIcon, IconCheck as CheckIcon, IconChevronLeft as ChevronLeftIcon, IconChevronRight as ChevronRightIcon, IconDatabase as CircleStackIcon, IconClock as ClockIcon, IconFile as DocumentIcon, IconCopy as DocumentDuplicateIcon, IconDots as EllipsisHorizontalIcon, IconEye as EyeIcon, IconMoodSmile as FaceSmileIcon, IconMovie as FilmIcon, IconHandStop as HandRaisedIcon, IconLink as LinkIcon, IconSearch as MagnifyingGlassIcon, IconMapPin as MapPinIcon, IconMicrophone as MicrophoneIcon, IconMusic as MusicalNoteIcon, IconSend as PaperAirplaneIcon, IconPencil as PencilSquareIcon, IconPhoto as PhotoIcon, IconPlus as PlusIcon, IconVolume as SpeakerWaveIcon, IconStar as StarIcon, IconTrash as TrashIcon, IconUserCircle as UserCircleIcon, IconUsersGroup as UserGroupIcon, IconPhone as PhoneIcon, IconVideo as VideoCameraIcon, IconShieldCheck as ShieldCheckIcon, IconHelpCircle as QuestionMarkCircleIcon, IconInfoCircle as InformationCircleIcon, IconDeviceMobile as DevicePhoneMobileIcon, IconDownload as ArrowDownTrayIcon, IconUserPlus as UserPlusIcon, IconUsers as UsersIcon, IconX as XMarkIcon, IconPhone as PhoneSolidIcon, IconPinned, IconCircleDashed, IconBuildingStore, IconMessages, IconSettings } from "@tabler/icons-react";
 
 // WhatsApp Business iPhone tab order (Malik's screenshots). Shared by
 // the full page and the Topbar popup so they can never drift apart.
@@ -37,11 +24,11 @@ export const WA_TABS = [
 // below (they accept `filled`); `status` stays as a legacy alias.
 export const WA_ICONS = {
   archive: ArchiveBoxIcon, reply: ArrowUturnLeftIcon, forward: ArrowUturnRightIcon,
-  bell: BellIcon, mute: BellSlashIcon, pin: PinIcon, camera: CameraIcon,
-  poll: ChartBarIcon, chat: ChatBubbleLeftIcon, chats: ChatsIcon,
+  bell: BellIcon, mute: BellSlashIcon, pin: IconPinned, camera: CameraIcon,
+  poll: ChartBarIcon, chat: ChatBubbleLeftIcon, chats: IconMessages,
   check: CheckIcon, back: ChevronLeftIcon, chevron: ChevronRightIcon,
-  updates: UpdatesIcon, status: UpdatesIcon, tools: ToolsIcon,
-  disappearing: ClockIcon, settings: SettingsIcon,
+  updates: IconCircleDashed, status: IconCircleDashed, tools: IconBuildingStore,
+  disappearing: ClockIcon, settings: IconSettings,
   document: DocumentIcon, copy: DocumentDuplicateIcon, more: EllipsisHorizontalIcon,
   viewOnce: EyeIcon, emoji: FaceSmileIcon, gif: FilmIcon, block: HandRaisedIcon,
   link: LinkIcon, search: MagnifyingGlassIcon, location: MapPinIcon,
@@ -62,104 +49,11 @@ export const WA_ICONS_FILLED = {
   calls: PhoneSolidIcon, phone: PhoneSolidIcon,
 };
 
-const WA_CUSTOM_ICONS = new Set(["updates", "status", "tools", "chats", "settings"]);
 
-// SF "pin" thumbtack — Heroicons has none, drawn in the same stroke.
-function PinIcon({ className }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
-      strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
-      <path d="M9 4h6l-1 6 3 3H7l3-3-1-6Z" /><path d="M12 13v7" />
-    </svg>
-  );
-}
-
-// Updates glyph: dashed ring around a centre dot. Filled (selected
-// tab) thickens the ring segments and the dot, like the iPhone tab bar.
-function UpdatesIcon({ className, filled = false }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
-      strokeWidth={filled ? 2.9 : 1.8} strokeLinecap="round"
-      className={className} aria-hidden="true">
-      <circle cx="12" cy="12" r="8.4" strokeDasharray={filled ? "4.75 1.85" : "3.2 2.66"} />
-      <circle cx="12" cy="12" r={filled ? 3.4 : 2.7} fill="currentColor" stroke="none" />
-    </svg>
-  );
-}
-
-// Tools glyph (WhatsApp Business): storefront — scalloped awning over
-// a shop front with an arched door. Outline strokes it; filled is the
-// black silhouette with the door knocked out (even-odd).
-function ToolsIcon({ className, filled = false }) {
-  if (filled) {
-    return (
-      <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
-        <path d="M4 10 5.3 5A2 2 0 0 1 7.2 3.5h9.6A2 2 0 0 1 18.7 5L20 10a2.67 2.67 0 0 1-5.33 0 2.67 2.67 0 0 1-5.34 0A2.67 2.67 0 0 1 4 10Z" />
-        <path fillRule="evenodd" d="M5.5 12.3h13V20.2h-13V12.3Zm4.2 7.9v-3.9a2.3 2.3 0 0 1 4.6 0v3.9H9.7Z" />
-      </svg>
-    );
-  }
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
-      strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
-      <path d="M4 9.6 5.2 5A1.9 1.9 0 0 1 7.1 3.6h9.8A1.9 1.9 0 0 1 18.8 5L20 9.6" />
-      <path d="M4 9.6a2.67 2.67 0 0 0 5.33 0 2.67 2.67 0 0 0 5.34 0A2.67 2.67 0 0 0 20 9.6" />
-      <path d="M5.6 12.3v7.9h12.8v-7.9" />
-      <path d="M9.7 20.2v-3.9a2.3 2.3 0 0 1 4.6 0v3.9" />
-    </svg>
-  );
-}
-
-// Chats glyph: two overlapping speech bubbles. Filled fills the front
-// bubble black and keeps the back one outline, as on iPhone.
-function ChatsIcon({ className, filled = false }) {
-  const back = "M10.2 3.9h6A3.3 3.3 0 0 1 19.5 7.2v3a3.3 3.3 0 0 1-3.3 3.3h-.6l-2.8 2.3v-2.3";
-  const front = "M7.3 8.3h6.4a3.5 3.5 0 0 1 3.5 3.5v2a3.5 3.5 0 0 1-3.5 3.5H10l-3.4 2.8v-2.8A3.5 3.5 0 0 1 3.8 13.8v-2a3.5 3.5 0 0 1 3.5-3.5Z";
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
-      strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
-      <path d={back} />
-      {filled
-        ? <path d={front} fill="currentColor" stroke="none" />
-        : <path d={front} />}
-    </svg>
-  );
-}
-
-// Settings glyph: gear. Outline strokes ring + teeth + hub; filled is
-// the black gear silhouette with the hub knocked out (even-odd).
-const GEAR_TEETH = [0, 45, 90, 135, 180, 225, 270, 315];
-function SettingsIcon({ className, filled = false }) {
-  if (filled) {
-    return (
-      <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
-        {GEAR_TEETH.map((a) => (
-          <rect key={a} x="10.65" y="2.7" width="2.7" height="4.8" rx="1.1"
-            transform={`rotate(${a} 12 12)`} />
-        ))}
-        <path fillRule="evenodd" d="M12 5.3a6.7 6.7 0 1 0 0 13.4 6.7 6.7 0 0 0 0-13.4Zm0 4a2.7 2.7 0 1 0 0 5.4 2.7 2.7 0 0 0 0-5.4Z" />
-      </svg>
-    );
-  }
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
-      strokeLinecap="round" className={className} aria-hidden="true">
-      {GEAR_TEETH.map((a) => (
-        <path key={a} d="M12 3v2.9" strokeWidth="2.5" transform={`rotate(${a} 12 12)`} />
-      ))}
-      <circle cx="12" cy="12" r="6.4" />
-      <circle cx="12" cy="12" r="2.7" />
-    </svg>
-  );
-}
 
 export function WaIcon({ name, className = "w-[22px] h-[22px]", filled = false }) {
-  if (WA_CUSTOM_ICONS.has(name)) {
-    const Cmp = WA_ICONS[name];
-    return <Cmp className={className} filled={filled} />;
-  }
   const Cmp = (filled && WA_ICONS_FILLED[name]) || WA_ICONS[name] || EllipsisHorizontalIcon;
-  return <Cmp className={className} aria-hidden="true" strokeWidth={1.7} />;
+  return <Cmp className={className} aria-hidden="true" stroke={filled ? 2.4 : 1.8} />;
 }
 
 // iOS context-menu / popover surface: blurred material, 14px radius.

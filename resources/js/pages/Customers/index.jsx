@@ -4,26 +4,7 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
 import { DeleteIcon, EditIcon, ReceiveIcon, ViewIcon } from "@/components/ActionIcons.jsx";
-import {
-  MagnifyingGlassIcon,
-  ArrowUpTrayIcon,
-  ArrowPathIcon,
-  PlusCircleIcon,
-  UsersIcon,
-  XMarkIcon,
-  TagIcon,
-  BanknotesIcon,
-  BellAlertIcon,
-  CalendarDaysIcon,
-  CheckCircleIcon,
-  ExclamationTriangleIcon,
-  PaperAirplaneIcon,
-  ShoppingCartIcon,
-  ChevronDoubleLeftIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  ChevronDoubleRightIcon,
-} from "@heroicons/react/24/solid";
+import { IconSearch as MagnifyingGlassIcon, IconUpload as ArrowUpTrayIcon, IconRefresh as ArrowPathIcon, IconCirclePlus as PlusCircleIcon, IconUsers as UsersIcon, IconX as XMarkIcon, IconTag as TagIcon, IconCash as BanknotesIcon, IconBellRinging as BellAlertIcon, IconCalendarStats as CalendarDaysIcon, IconCircleCheck as CheckCircleIcon, IconAlertTriangle as ExclamationTriangleIcon, IconSend as PaperAirplaneIcon, IconShoppingCart as ShoppingCartIcon, IconChevronsLeft as ChevronDoubleLeftIcon, IconChevronLeft as ChevronLeftIcon, IconChevronRight as ChevronRightIcon, IconChevronsRight as ChevronDoubleRightIcon } from "@tabler/icons-react";
 import CustomerImportModal from "@/components/CustomerImportModal.jsx";
 import ProductSearchInput from "@/components/ProductSearchInput.jsx";
 import RegularRefillReminderModal from "@/components/RegularRefillReminderModal.jsx";

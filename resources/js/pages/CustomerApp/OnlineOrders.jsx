@@ -28,13 +28,7 @@ import { Link, useNavigate } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { ViewIcon } from "@/components/ActionIcons.jsx";
-import {
-  ShoppingBagIcon,
-  ArrowPathIcon,
-  MagnifyingGlassIcon,
-  XCircleIcon,
-  ExclamationTriangleIcon,
-} from "@heroicons/react/24/outline";
+import { IconShoppingBag as ShoppingBagIcon, IconRefresh as ArrowPathIcon, IconSearch as MagnifyingGlassIcon, IconCircleX as XCircleIcon, IconAlertTriangle as ExclamationTriangleIcon } from "@tabler/icons-react";
 import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
 import { useCurrency } from "@/context/CurrencyContext.jsx";

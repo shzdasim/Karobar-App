@@ -9,7 +9,7 @@
 //   adjustable in the annual return.
 import React from "react";
 import { Link } from "react-router-dom";
-import { ReceiptPercentIcon } from "@heroicons/react/24/solid";
+import { IconReceiptTax as ReceiptPercentIcon } from "@tabler/icons-react";
 import { ClinicalToggle } from "@/components/settings/PharmacyClinicalSetting.jsx";
 
 const inputClass =

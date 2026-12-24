@@ -6,7 +6,7 @@
 // editable so the scheme can be configured before switching it on.
 import React, { useEffect, useState } from "react";
 import axios from "axios";
-import { GiftIcon } from "@heroicons/react/24/solid";
+import { IconGift as GiftIcon } from "@tabler/icons-react";
 import { ClinicalToggle } from "@/components/settings/PharmacyClinicalSetting.jsx";
 import {
   DEFAULT_LOYALTY_WHATSAPP_TEMPLATE,

@@ -38,13 +38,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  ChatBubbleLeftRightIcon,
-  PaperAirplaneIcon,
-  ArrowPathIcon,
-  ArrowLeftIcon,
-  XMarkIcon,
-} from "@heroicons/react/24/outline";
+import { IconMessages as ChatBubbleLeftRightIcon, IconSend as PaperAirplaneIcon, IconRefresh as ArrowPathIcon, IconArrowLeft as ArrowLeftIcon, IconX as XMarkIcon } from "@tabler/icons-react";
 import { usePermissions } from "@/api/usePermissions";
 import WhatsAppAvatar from "./WhatsAppAvatar.jsx";
 import WhatsAppMedia from "./WhatsAppMedia.jsx";

@@ -1,19 +1,5 @@
 import React, { useState, useRef, useEffect } from "react";
-import {
-  SwatchIcon,
-  ChatBubbleLeftRightIcon,
-  EnvelopeIcon,
-  EyeIcon,
-  CheckCircleIcon,
-  DocumentTextIcon,
-  SparklesIcon,
-  TrashIcon,
-  ArrowPathIcon,
-  PlusIcon,
-  ArrowDownOnSquareIcon,
-  PhotoIcon,
-  PrinterIcon,
-} from "@heroicons/react/24/outline";
+import { IconPalette as SwatchIcon, IconMessages as ChatBubbleLeftRightIcon, IconMail as EnvelopeIcon, IconEye as EyeIcon, IconCircleCheck as CheckCircleIcon, IconFileText as DocumentTextIcon, IconSparkles as SparklesIcon, IconTrash as TrashIcon, IconRefresh as ArrowPathIcon, IconPlus as PlusIcon, IconDownload as ArrowDownOnSquareIcon, IconPhoto as PhotoIcon, IconPrinter as PrinterIcon } from "@tabler/icons-react";
 import { GlassCard } from "@/components/Glass.jsx";
 import { SignedPrintPreviewFrame } from "@/components/SignedPrintPreview.jsx";
 import { useTheme } from "@/context/ThemeContext";

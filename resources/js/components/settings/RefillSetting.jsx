@@ -2,7 +2,7 @@
 // owns load/save). Off by default; reminders are staff-triggered only.
 import React from "react";
 import { Link } from "react-router-dom";
-import { ArrowPathIcon } from "@heroicons/react/24/solid";
+import { IconRefresh as ArrowPathIcon } from "@tabler/icons-react";
 import { ClinicalToggle } from "@/components/settings/PharmacyClinicalSetting.jsx";
 
 const inputClass =

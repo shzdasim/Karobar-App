@@ -1,17 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import {
-  MapPinIcon,
-  MagnifyingGlassIcon,
-  SignalIcon,
-  ArrowPathIcon,
-  EyeIcon,
-  XMarkIcon,
-  CheckCircleIcon,
-  ExclamationTriangleIcon,
-  ShoppingBagIcon,
-  BuildingStorefrontIcon,
-  ComputerDesktopIcon,
-} from '@heroicons/react/24/outline';
+import { IconMapPin as MapPinIcon, IconSearch as MagnifyingGlassIcon, IconAntennaBars5 as SignalIcon, IconRefresh as ArrowPathIcon, IconEye as EyeIcon, IconX as XMarkIcon, IconCircleCheck as CheckCircleIcon, IconAlertTriangle as ExclamationTriangleIcon, IconShoppingBag as ShoppingBagIcon, IconBuildingStore as BuildingStorefrontIcon, IconDeviceDesktop as ComputerDesktopIcon } from "@tabler/icons-react";
 import { GlassCard, GlassBtn, GlassInput } from '@/components/Glass.jsx';
 import FieldMap from '@/components/FieldForce/FieldMap.jsx';
 import FieldSelect from '@/components/FieldForce/FieldSelect.jsx';

@@ -3,23 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import axios from "axios";
 import { usePageTitle } from "@/utils/usePageTitle.js";
 import toast from "react-hot-toast";
-import {
-  ArrowLeftIcon,
-  PencilSquareIcon,
-  UsersIcon,
-  BellAlertIcon,
-  CalendarDaysIcon,
-  ShoppingCartIcon,
-  CheckCircleIcon,
-  ExclamationTriangleIcon,
-  BanknotesIcon,
-  PhoneIcon,
-  EnvelopeIcon,
-  MapPinIcon,
-  IdentificationIcon,
-  CubeIcon,
-  DocumentTextIcon,
-} from "@heroicons/react/24/solid";
+import { IconArrowLeft as ArrowLeftIcon, IconPencil as PencilSquareIcon, IconUsers as UsersIcon, IconBellRinging as BellAlertIcon, IconCalendarStats as CalendarDaysIcon, IconShoppingCart as ShoppingCartIcon, IconCircleCheck as CheckCircleIcon, IconAlertTriangle as ExclamationTriangleIcon, IconCash as BanknotesIcon, IconPhone as PhoneIcon, IconMail as EnvelopeIcon, IconMapPin as MapPinIcon, IconId as IdentificationIcon, IconBox as CubeIcon, IconFileText as DocumentTextIcon } from "@tabler/icons-react";
 import { GlassCard } from "@/components/Glass.jsx";
 import RegularRefillReminderModal from "@/components/RegularRefillReminderModal.jsx";
 import LoyaltyCustomerCard from "@/components/LoyaltyCustomerCard.jsx";

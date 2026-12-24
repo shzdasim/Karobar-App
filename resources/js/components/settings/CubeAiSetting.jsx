@@ -2,17 +2,7 @@
 import React, { useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  SparklesIcon,
-  EyeIcon,
-  EyeSlashIcon,
-  ShieldCheckIcon,
-  BoltIcon,
-  CpuChipIcon,
-  CheckCircleIcon,
-  ArrowTopRightOnSquareIcon,
-  KeyIcon,
-} from "@heroicons/react/24/solid";
+import { IconSparkles as SparklesIcon, IconEye as EyeIcon, IconEyeOff as EyeSlashIcon, IconShieldCheck as ShieldCheckIcon, IconBolt as BoltIcon, IconCpu as CpuChipIcon, IconCircleCheck as CheckCircleIcon, IconExternalLink as ArrowTopRightOnSquareIcon, IconKey as KeyIcon } from "@tabler/icons-react";
 import { useTheme } from "@/context/ThemeContext";
 
 const GROQ_API_KEYS_URL = "https://console.groq.com/keys";

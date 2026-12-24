@@ -2,21 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  ChatBubbleLeftRightIcon,
-  CheckCircleIcon,
-  ExclamationTriangleIcon,
-  EyeIcon,
-  EyeSlashIcon,
-  PaperAirplaneIcon,
-  ArrowPathIcon,
-  ShieldCheckIcon,
-  QrCodeIcon,
-  DevicePhoneMobileIcon,
-  PowerIcon,
-  LinkSlashIcon,
-  SparklesIcon,
-} from "@heroicons/react/24/outline";
+import { IconMessages as ChatBubbleLeftRightIcon, IconCircleCheck as CheckCircleIcon, IconAlertTriangle as ExclamationTriangleIcon, IconEye as EyeIcon, IconEyeOff as EyeSlashIcon, IconSend as PaperAirplaneIcon, IconRefresh as ArrowPathIcon, IconShieldCheck as ShieldCheckIcon, IconQrcode as QrCodeIcon, IconDeviceMobile as DevicePhoneMobileIcon, IconPower as PowerIcon, IconLinkOff as LinkSlashIcon, IconSparkles as SparklesIcon } from "@tabler/icons-react";
 import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
 import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";

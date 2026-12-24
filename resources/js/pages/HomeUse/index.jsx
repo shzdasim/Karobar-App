@@ -6,13 +6,7 @@ import { DeleteIcon, EditIcon, HomeIssueIcon } from "@/components/ActionIcons.js
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  PlusIcon,
-  ArrowPathIcon,
-  ChartBarIcon,
-  TagIcon,
-  ArrowsRightLeftIcon,
-} from "@heroicons/react/24/solid";
+import { IconPlus as PlusIcon, IconRefresh as ArrowPathIcon, IconChartBar as ChartBarIcon, IconTag as TagIcon, IconArrowsExchange as ArrowsRightLeftIcon } from "@tabler/icons-react";
 import HomeUseQuickIssue from "@/components/HomeUseQuickIssue.jsx";
 import { TREATMENT_LABELS, formatRs } from "@/utils/homeUse.js";
 import { usePageTitle } from "@/utils/usePageTitle.js";

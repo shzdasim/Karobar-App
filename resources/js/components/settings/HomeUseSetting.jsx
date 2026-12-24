@@ -3,7 +3,7 @@
 // PIN approval threshold (owner/Admin exempt).
 import React from "react";
 import { Link } from "react-router-dom";
-import { HomeIcon } from "@heroicons/react/24/solid";
+import { IconHome as HomeIcon } from "@tabler/icons-react";
 
 export default function HomeUseSetting({ form, setForm, disableInputs }) {
   return (

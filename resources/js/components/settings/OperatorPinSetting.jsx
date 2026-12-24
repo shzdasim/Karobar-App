@@ -20,16 +20,7 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import { useTheme } from "@/context/ThemeContext";
 import { GlassBtn } from "@/components/Glass.jsx";
-import {
-  KeyIcon,
-  ShieldCheckIcon,
-  UserGroupIcon,
-  SparklesIcon,
-  EyeIcon,
-  EyeSlashIcon,
-  ExclamationTriangleIcon,
-  CheckCircleIcon,
-} from "@heroicons/react/24/solid";
+import { IconKey as KeyIcon, IconShieldCheck as ShieldCheckIcon, IconUsersGroup as UserGroupIcon, IconSparkles as SparklesIcon, IconEye as EyeIcon, IconEyeOff as EyeSlashIcon, IconAlertTriangle as ExclamationTriangleIcon, IconCircleCheck as CheckCircleIcon } from "@tabler/icons-react";
 
 const MODULE_OPTIONS = [
   {

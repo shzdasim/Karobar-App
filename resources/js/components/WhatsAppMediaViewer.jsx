@@ -8,14 +8,7 @@
 // to document.body above the WhatsApp popup (z-[100]).
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import {
-  XMarkIcon,
-  ArrowDownTrayIcon,
-  MagnifyingGlassPlusIcon,
-  MagnifyingGlassMinusIcon,
-  ArrowsPointingOutIcon,
-  DocumentIcon,
-} from "@heroicons/react/24/outline";
+import { IconX as XMarkIcon, IconDownload as ArrowDownTrayIcon, IconZoomIn as MagnifyingGlassPlusIcon, IconZoomOut as MagnifyingGlassMinusIcon, IconArrowsMaximize as ArrowsPointingOutIcon, IconFile as DocumentIcon } from "@tabler/icons-react";
 
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 5;

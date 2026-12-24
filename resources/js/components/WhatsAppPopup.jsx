@@ -36,10 +36,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
-import {
-  XMarkIcon,
-  ArrowTopRightOnSquareIcon,
-} from "@heroicons/react/24/outline";
+import { IconX as XMarkIcon, IconExternalLink as ArrowTopRightOnSquareIcon } from "@tabler/icons-react";
 import WhatsAppInbox from "./WhatsAppInbox.jsx";
 import WhatsAppSettingsTab from "./WhatsAppSettingsTab.jsx";
 import WhatsAppToolsTab from "./WhatsAppToolsTab.jsx";

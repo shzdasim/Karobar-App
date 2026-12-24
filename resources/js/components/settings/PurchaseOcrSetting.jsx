@@ -1,5 +1,5 @@
 import React from "react";
-import { DocumentMagnifyingGlassIcon } from "@heroicons/react/24/solid";
+import { IconFileSearch as DocumentMagnifyingGlassIcon } from "@tabler/icons-react";
 import { ClinicalToggle } from "@/components/settings/PharmacyClinicalSetting.jsx";
 
 export default function PurchaseOcrSetting({ form, setForm, disableInputs }) {

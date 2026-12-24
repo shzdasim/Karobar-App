@@ -5,7 +5,7 @@
 // forms or customer page, and the server rejects an insurance split.
 import React from "react";
 import { Link } from "react-router-dom";
-import { ShieldCheckIcon } from "@heroicons/react/24/solid";
+import { IconShieldCheck as ShieldCheckIcon } from "@tabler/icons-react";
 import { ClinicalToggle } from "@/components/settings/PharmacyClinicalSetting.jsx";
 
 export default function InsuranceSetting({ form, setForm, disableInputs }) {

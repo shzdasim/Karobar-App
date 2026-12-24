@@ -25,7 +25,7 @@
 // screen (zoom/download/close) — WhatsApp-mobile behaviour.
 import React, { useEffect, useState } from "react";
 import axios from "axios";
-import { DocumentIcon, ArrowsPointingOutIcon } from "@heroicons/react/24/outline";
+import { IconFile as DocumentIcon, IconArrowsMaximize as ArrowsPointingOutIcon } from "@tabler/icons-react";
 import VoiceNotePlayer from "./VoiceNotePlayer.jsx";
 import PdfViewerModal from "./PdfViewerModal.jsx";
 import WhatsAppMediaViewer from "./WhatsAppMediaViewer.jsx";

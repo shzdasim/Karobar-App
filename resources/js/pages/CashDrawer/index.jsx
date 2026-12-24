@@ -4,29 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
-import {
-  BanknotesIcon,
-  ArrowUpCircleIcon,
-  ArrowDownCircleIcon,
-  ArrowPathIcon,
-  PlusCircleIcon,
-  MinusCircleIcon,
-  LockClosedIcon,
-  LockOpenIcon,
-  ChevronDownIcon,
-  ChevronUpIcon,
-  XMarkIcon,
-  CheckCircleIcon,
-  ExclamationTriangleIcon,
-  ClockIcon,
-  UserIcon,
-  DocumentTextIcon,
-  CurrencyDollarIcon,
-  InformationCircleIcon,
-  PrinterIcon,
-  ShareIcon,
-  MagnifyingGlassIcon,
-} from "@heroicons/react/24/solid";
+import { IconCash as BanknotesIcon, IconCircleArrowUp as ArrowUpCircleIcon, IconCircleArrowDown as ArrowDownCircleIcon, IconRefresh as ArrowPathIcon, IconCirclePlus as PlusCircleIcon, IconCircleMinus as MinusCircleIcon, IconLock as LockClosedIcon, IconLockOpen as LockOpenIcon, IconChevronDown as ChevronDownIcon, IconChevronUp as ChevronUpIcon, IconX as XMarkIcon, IconCircleCheck as CheckCircleIcon, IconAlertTriangle as ExclamationTriangleIcon, IconClock as ClockIcon, IconUser as UserIcon, IconFileText as DocumentTextIcon, IconCoin as CurrencyDollarIcon, IconInfoCircle as InformationCircleIcon, IconPrinter as PrinterIcon, IconShare as ShareIcon, IconSearch as MagnifyingGlassIcon } from "@tabler/icons-react";
 import { useTheme } from "@/context/ThemeContext";
 import { useCurrency } from "@/context/CurrencyContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import axios from 'axios';
 import toast from 'react-hot-toast';
-import { Cog6ToothIcon, CheckIcon, MapPinIcon } from '@heroicons/react/24/outline';
+import { IconSettings as Cog6ToothIcon, IconCheck as CheckIcon, IconMapPin as MapPinIcon } from "@tabler/icons-react";
 import { GlassCard, GlassBtn, GlassInput } from '@/components/Glass.jsx';
 import { MAP_STYLES } from '@/config/mapConfig.js';
 import FieldSelect from '@/components/FieldForce/FieldSelect.jsx';

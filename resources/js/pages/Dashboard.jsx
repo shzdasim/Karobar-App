@@ -20,34 +20,7 @@ import {
   Cell,
   Legend,
 } from "recharts";
-import {
-  CurrencyDollarIcon,
-  ShoppingCartIcon,
-  BanknotesIcon,
-  ArrowUturnLeftIcon,
-  UsersIcon,
-  TruckIcon,
-  CubeIcon,
-  TagIcon,
-  CheckBadgeIcon,
-  ClipboardDocumentListIcon,
-  ClockIcon,
-  ExclamationTriangleIcon,
-  ScaleIcon,
-  ShieldCheckIcon,
-  ArrowPathIcon,
-  ArrowTrendingUpIcon,
-  ArrowTrendingDownIcon,
-  ArrowTopRightOnSquareIcon,
-  ChartPieIcon,
-  SparklesIcon,
-  CalendarDaysIcon,
-  FireIcon,
-  TrophyIcon,
-  PlusIcon,
-  BuildingStorefrontIcon,
-  ChevronRightIcon,
-} from "@heroicons/react/24/outline";
+import { IconCoin as CurrencyDollarIcon, IconShoppingCart as ShoppingCartIcon, IconCash as BanknotesIcon, IconArrowBackUp as ArrowUturnLeftIcon, IconUsers as UsersIcon, IconTruck as TruckIcon, IconBox as CubeIcon, IconTag as TagIcon, IconRosetteDiscountCheck as CheckBadgeIcon, IconClipboardList as ClipboardDocumentListIcon, IconClock as ClockIcon, IconAlertTriangle as ExclamationTriangleIcon, IconScale as ScaleIcon, IconShieldCheck as ShieldCheckIcon, IconRefresh as ArrowPathIcon, IconTrendingUp as ArrowTrendingUpIcon, IconTrendingDown as ArrowTrendingDownIcon, IconExternalLink as ArrowTopRightOnSquareIcon, IconChartPie as ChartPieIcon, IconSparkles as SparklesIcon, IconCalendarStats as CalendarDaysIcon, IconFlame as FireIcon, IconTrophy as TrophyIcon, IconPlus as PlusIcon, IconBuildingStore as BuildingStorefrontIcon, IconChevronRight as ChevronRightIcon } from "@tabler/icons-react";
 
 /* ===================== Helpers ===================== */
 const localISODate = (d = new Date()) => {
@@ -563,7 +536,7 @@ export default function Dashboard() {
   const netPurchases = useMemo(() => (cards.purchases || 0) - (cards.purchaseReturns || 0)
     - (cards.advanceTaxPaid || 0) + (cards.advanceTaxAbsorbed || 0), [cards]);
   const grossMargin = useMemo(() => netSales - netPurchases, [netSales, netPurchases]);
-  const glassCountUp = theme?.theme_key === "glass" && booted;
+  const glassCountUp = booted;
   const netSalesShown = useGlassCountUp(netSales, glassCountUp);
   const purchasesShown = useGlassCountUp(cards.purchases, glassCountUp);
   const grossMarginShown = useGlassCountUp(grossMargin, glassCountUp);

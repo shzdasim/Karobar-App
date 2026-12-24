@@ -16,19 +16,7 @@ import {
   ManageStorageLocationsModal,
   getLocationTypeMeta,
 } from "@/components/StorageLocationsModal.jsx";
-import {
-  CubeIcon,
-  PlusIcon,
-  MagnifyingGlassIcon,
-  ArrowPathIcon,
-  CheckCircleIcon,
-  ExclamationTriangleIcon,
-  ShieldExclamationIcon,
-  BuildingStorefrontIcon,
-  ArrowsRightLeftIcon,
-  XMarkIcon,
-  BoltIcon,
-} from "@heroicons/react/24/outline";
+import { IconBox as CubeIcon, IconPlus as PlusIcon, IconSearch as MagnifyingGlassIcon, IconRefresh as ArrowPathIcon, IconCircleCheck as CheckCircleIcon, IconAlertTriangle as ExclamationTriangleIcon, IconShieldExclamation as ShieldExclamationIcon, IconBuildingStore as BuildingStorefrontIcon, IconArrowsExchange as ArrowsRightLeftIcon, IconX as XMarkIcon, IconBolt as BoltIcon } from "@tabler/icons-react";
 
 export default function ProductBatchWorkbench() {
   const navigate = useNavigate();

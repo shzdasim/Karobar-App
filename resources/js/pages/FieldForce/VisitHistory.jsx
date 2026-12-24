@@ -1,11 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import toast from 'react-hot-toast';
-import {
-  ClockIcon,
-  PlayIcon,
-  PauseIcon,
-} from '@heroicons/react/24/outline';
+import { IconClock as ClockIcon, IconPlayerPlay as PlayIcon, IconPlayerPause as PauseIcon } from "@tabler/icons-react";
 import { GlassCard, GlassBtn } from '@/components/Glass.jsx';
 import FieldMap from '@/components/FieldForce/FieldMap.jsx';
 import FieldSelect from '@/components/FieldForce/FieldSelect.jsx';

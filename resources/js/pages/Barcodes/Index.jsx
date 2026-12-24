@@ -13,29 +13,7 @@ import { BarcodeSvg, generateBarcodeSvgString } from "@/utils/barcode";
 import ProductSearchInput from "@/components/ProductSearchInput.jsx";
 import { printHtmlViaIframe } from "@/utils/printHelper.js";
 import { resolvePrintGeometry, resolveLabelGeometry, printMetaTag } from "@/utils/printGeometry.js";
-import {
-  QrCodeIcon,
-  PrinterIcon,
-  Cog6ToothIcon,
-  PlusIcon,
-  TrashIcon,
-  ArrowPathIcon,
-  CheckCircleIcon,
-  AdjustmentsHorizontalIcon,
-  DocumentDuplicateIcon,
-  EyeIcon,
-  CalendarDaysIcon,
-  TagIcon,
-  BuildingStorefrontIcon,
-  SparklesIcon,
-  Squares2X2Icon,
-  MagnifyingGlassIcon,
-  XMarkIcon,
-  DocumentArrowDownIcon,
-  BookmarkSquareIcon,
-  ClipboardDocumentListIcon,
-  CheckIcon,
-} from "@heroicons/react/24/solid";
+import { IconQrcode as QrCodeIcon, IconPrinter as PrinterIcon, IconSettings as Cog6ToothIcon, IconPlus as PlusIcon, IconTrash as TrashIcon, IconRefresh as ArrowPathIcon, IconCircleCheck as CheckCircleIcon, IconAdjustmentsHorizontal as AdjustmentsHorizontalIcon, IconCopy as DocumentDuplicateIcon, IconEye as EyeIcon, IconCalendarStats as CalendarDaysIcon, IconTag as TagIcon, IconBuildingStore as BuildingStorefrontIcon, IconSparkles as SparklesIcon, IconLayoutGrid as Squares2X2Icon, IconSearch as MagnifyingGlassIcon, IconX as XMarkIcon, IconFileDownload as DocumentArrowDownIcon, IconBookmark as BookmarkSquareIcon, IconClipboardList as ClipboardDocumentListIcon, IconCheck as CheckIcon } from "@tabler/icons-react";
 
 const TABS = [
   { id: "queue", label: "Print Queue & Items", icon: DocumentDuplicateIcon },

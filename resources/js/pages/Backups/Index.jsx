@@ -10,33 +10,7 @@ import { usePermissions, Guard } from "@/api/usePermissions";
 import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import BackupEncryptionCard from "@/components/settings/BackupEncryptionCard.jsx";
-import {
-  ServerIcon,
-  CloudArrowDownIcon,
-  CloudArrowUpIcon,
-  ArrowPathIcon,
-  FolderIcon,
-  FolderOpenIcon,
-  FolderPlusIcon,
-  CheckCircleIcon,
-  XCircleIcon,
-  TrashIcon,
-  DocumentIcon,
-  ExclamationTriangleIcon,
-  ClockIcon,
-  ShieldCheckIcon,
-  ArrowDownTrayIcon,
-  PlayIcon,
-  InformationCircleIcon,
-  CircleStackIcon,
-  HomeIcon,
-  ComputerDesktopIcon,
-  ChevronRightIcon,
-  ArrowUpIcon,
-  MagnifyingGlassIcon,
-  PlusIcon,
-  LockClosedIcon,
-} from "@heroicons/react/24/solid";
+import { IconServer as ServerIcon, IconCloudDownload as CloudArrowDownIcon, IconCloudUpload as CloudArrowUpIcon, IconRefresh as ArrowPathIcon, IconFolder as FolderIcon, IconFolderOpen as FolderOpenIcon, IconFolderPlus as FolderPlusIcon, IconCircleCheck as CheckCircleIcon, IconCircleX as XCircleIcon, IconTrash as TrashIcon, IconFile as DocumentIcon, IconAlertTriangle as ExclamationTriangleIcon, IconClock as ClockIcon, IconShieldCheck as ShieldCheckIcon, IconDownload as ArrowDownTrayIcon, IconPlayerPlay as PlayIcon, IconInfoCircle as InformationCircleIcon, IconDatabase as CircleStackIcon, IconHome as HomeIcon, IconDeviceDesktop as ComputerDesktopIcon, IconChevronRight as ChevronRightIcon, IconArrowUp as ArrowUpIcon, IconSearch as MagnifyingGlassIcon, IconPlus as PlusIcon, IconLock as LockClosedIcon } from "@tabler/icons-react";
 
 registerPlugin(FilePondPluginImagePreview);
 

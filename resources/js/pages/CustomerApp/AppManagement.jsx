@@ -9,9 +9,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  ArrowUpTrayIcon, PlusIcon, TrashIcon, ArrowUpIcon, ArrowDownIcon,
-} from "@heroicons/react/24/solid";
+import { IconUpload as ArrowUpTrayIcon, IconPlus as PlusIcon, IconTrash as TrashIcon, IconArrowUp as ArrowUpIcon, IconArrowDown as ArrowDownIcon } from "@tabler/icons-react";
 import {
   ToggleField, NumberField, TextField, Section,
   inputClass, labelClass, hintClass, smallButtonClass,

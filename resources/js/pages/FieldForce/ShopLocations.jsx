@@ -1,14 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import axios from 'axios';
 import toast from 'react-hot-toast';
-import {
-  BuildingStorefrontIcon,
-  PlusIcon,
-  MagnifyingGlassIcon,
-  CheckCircleIcon,
-  ExclamationTriangleIcon,
-  SparklesIcon,
-} from '@heroicons/react/24/outline';
+import { IconBuildingStore as BuildingStorefrontIcon, IconPlus as PlusIcon, IconSearch as MagnifyingGlassIcon, IconCircleCheck as CheckCircleIcon, IconAlertTriangle as ExclamationTriangleIcon, IconSparkles as SparklesIcon } from "@tabler/icons-react";
 import { GlassCard, GlassBtn, GlassInput } from '@/components/Glass.jsx';
 import FieldMap from '@/components/FieldForce/FieldMap.jsx';
 import FieldSelect from '@/components/FieldForce/FieldSelect.jsx';

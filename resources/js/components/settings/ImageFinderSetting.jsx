@@ -8,10 +8,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { Link } from "react-router-dom";
-import {
-  PhotoIcon, KeyIcon, ShieldCheckIcon, EyeIcon, EyeSlashIcon,
-  ExclamationTriangleIcon, ChevronDownIcon,
-} from "@heroicons/react/24/solid";
+import { IconPhoto as PhotoIcon, IconKey as KeyIcon, IconShieldCheck as ShieldCheckIcon, IconEye as EyeIcon, IconEyeOff as EyeSlashIcon, IconAlertTriangle as ExclamationTriangleIcon, IconChevronDown as ChevronDownIcon } from "@tabler/icons-react";
 import {
   parseImageFinderSettings, buildSettingsPayload, providerMeta,
   CHAIN_SOURCES, settingsNeedsGoogleKey,

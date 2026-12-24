@@ -7,14 +7,7 @@ import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
-import {
-  CheckCircleIcon,
-  ArrowPathIcon,
-  PlusIcon,
-  TrashIcon,
-  BellAlertIcon,
-  CubeIcon,
-} from "@heroicons/react/24/solid";
+import { IconCircleCheck as CheckCircleIcon, IconRefresh as ArrowPathIcon, IconPlus as PlusIcon, IconTrash as TrashIcon, IconBellRinging as BellAlertIcon, IconBox as CubeIcon } from "@tabler/icons-react";
 import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
 import { getReactSelectStyles } from "@/components/ExpiryReturnPolicyFields.jsx";
 import ProductSearchInput from "@/components/ProductSearchInput.jsx";

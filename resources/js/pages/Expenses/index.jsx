@@ -9,21 +9,7 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
 import { DeleteIcon, EditIcon, ReceiptsIcon } from "@/components/ActionIcons.jsx";
-import {
-  BanknotesIcon,
-  PlusIcon,
-  TagIcon,
-  MagnifyingGlassIcon,
-  ArrowPathIcon,
-  CalendarDaysIcon,
-  BuildingLibraryIcon,
-  CreditCardIcon,
-  CurrencyDollarIcon,
-  DevicePhoneMobileIcon,
-  PaperClipIcon,
-  ArrowPathRoundedSquareIcon,
-  ArrowTopRightOnSquareIcon,
-} from "@heroicons/react/24/outline";
+import { IconCash as BanknotesIcon, IconPlus as PlusIcon, IconTag as TagIcon, IconSearch as MagnifyingGlassIcon, IconRefresh as ArrowPathIcon, IconCalendarStats as CalendarDaysIcon, IconBuildingBank as BuildingLibraryIcon, IconCreditCard as CreditCardIcon, IconCoin as CurrencyDollarIcon, IconDeviceMobile as DevicePhoneMobileIcon, IconPaperclip as PaperClipIcon, IconRotateClockwise as ArrowPathRoundedSquareIcon, IconExternalLink as ArrowTopRightOnSquareIcon } from "@tabler/icons-react";
 import { useCurrency } from "@/context/CurrencyContext";
 import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";

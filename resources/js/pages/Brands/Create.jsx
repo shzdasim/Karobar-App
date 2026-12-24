@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowLeftIcon, PlusCircleIcon, TagIcon } from "@heroicons/react/24/solid";
+import { IconArrowLeft as ArrowLeftIcon, IconCirclePlus as PlusCircleIcon, IconTag as TagIcon } from "@tabler/icons-react";
 import BrandForm from "./BrandForm.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
 

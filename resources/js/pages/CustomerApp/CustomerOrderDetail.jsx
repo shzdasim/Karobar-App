@@ -11,14 +11,7 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ReceiptsIcon, ViewIcon } from "@/components/ActionIcons.jsx";
-import {
-  ArrowLeftIcon,
-  ArrowRightIcon,
-  TruckIcon,
-  ExclamationTriangleIcon,
-  CheckCircleIcon,
-  PhoneIcon,
-} from "@heroicons/react/24/outline";
+import { IconArrowLeft as ArrowLeftIcon, IconArrowRight as ArrowRightIcon, IconTruck as TruckIcon, IconAlertTriangle as ExclamationTriangleIcon, IconCircleCheck as CheckCircleIcon, IconPhone as PhoneIcon } from "@tabler/icons-react";
 import { GlassBtn, GlassInput } from "@/components/Glass.jsx";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import {

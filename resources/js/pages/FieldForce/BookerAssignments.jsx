@@ -2,12 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import axios from 'axios';
 import toast from 'react-hot-toast';
 import { DeleteIcon } from "@/components/ActionIcons.jsx";
-import {
-  UserGroupIcon,
-  PlusIcon,
-  ExclamationTriangleIcon,
-  CheckCircleIcon,
-} from "@heroicons/react/24/outline";
+import { IconUsersGroup as UserGroupIcon, IconPlus as PlusIcon, IconAlertTriangle as ExclamationTriangleIcon, IconCircleCheck as CheckCircleIcon } from "@tabler/icons-react";
 import { GlassCard, GlassBtn } from '@/components/Glass.jsx';
 import FieldSelect from '@/components/FieldForce/FieldSelect.jsx';
 
