@@ -1,16 +1,7 @@
 import React, { useState } from 'react';
 import axios from 'axios';
 import toast from 'react-hot-toast';
-import {
-  BeakerIcon,
-  MagnifyingGlassIcon,
-  CheckBadgeIcon,
-  ShieldCheckIcon,
-  ArrowTopRightOnSquareIcon,
-  PlusCircleIcon,
-  GlobeAltIcon,
-  CubeIcon,
-} from '@heroicons/react/24/outline';
+import { IconFlask as BeakerIcon, IconSearch as MagnifyingGlassIcon, IconRosetteDiscountCheck as CheckBadgeIcon, IconShieldCheck as ShieldCheckIcon, IconExternalLink as ArrowTopRightOnSquareIcon, IconCirclePlus as PlusCircleIcon, IconWorld as GlobeAltIcon, IconBox as CubeIcon } from "@tabler/icons-react";
 
 const CACHE_KEY = 'karobar_formulation_finder_cache';
 const CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes

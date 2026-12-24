@@ -16,15 +16,7 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  MagnifyingGlassIcon,
-  ArrowPathIcon,
-  UserIcon,
-  BuildingOffice2Icon,
-  PhoneIcon,
-  PlusCircleIcon,
-  IdentificationIcon,
-} from "@heroicons/react/24/solid";
+import { IconSearch as MagnifyingGlassIcon, IconRefresh as ArrowPathIcon, IconUser as UserIcon, IconBuilding as BuildingOffice2Icon, IconPhone as PhoneIcon, IconCirclePlus as PlusCircleIcon, IconId as IdentificationIcon } from "@tabler/icons-react";
 import { GlassCard, GlassToolbar } from "@/components/Glass";
 
 // Normalize a row from any doctors endpoint so callers can use

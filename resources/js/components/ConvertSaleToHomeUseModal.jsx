@@ -6,7 +6,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import { ArrowPathIcon, HomeIcon, XMarkIcon } from "@heroicons/react/24/solid";
+import { IconRefresh as ArrowPathIcon, IconHome as HomeIcon, IconX as XMarkIcon } from "@tabler/icons-react";
 import {
   TREATMENT_HINTS, formatRs, needsPin, normalizeConvertPreview,
 } from "@/utils/homeUse.js";

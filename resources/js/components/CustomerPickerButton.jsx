@@ -3,7 +3,7 @@
 // Opens a search dropdown with the loaded customers list.
 import React, { useState, useRef, useEffect, useImperativeHandle, forwardRef } from "react";
 import { createPortal } from "react-dom";
-import { UserIcon, MagnifyingGlassIcon, XMarkIcon } from "@heroicons/react/24/solid";
+import { IconUser as UserIcon, IconSearch as MagnifyingGlassIcon, IconX as XMarkIcon } from "@tabler/icons-react";
 
 const CustomerPickerButton = forwardRef(
   ({ value, customers = [], onChange, placeholder = "Click to search customer...", isDark = false }, ref) => {

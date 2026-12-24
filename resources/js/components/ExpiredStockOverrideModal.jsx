@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { ExclamationTriangleIcon, ShieldExclamationIcon, XMarkIcon, CheckIcon } from "@heroicons/react/24/outline";
+import { IconAlertTriangle as ExclamationTriangleIcon, IconShieldExclamation as ShieldExclamationIcon, IconX as XMarkIcon, IconCheck as CheckIcon } from "@tabler/icons-react";
 import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 

@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
-import { ExclamationTriangleIcon, ShieldCheckIcon, TagIcon } from "@heroicons/react/24/outline";
+import { IconAlertTriangle as ExclamationTriangleIcon, IconShieldCheck as ShieldCheckIcon, IconTag as TagIcon } from "@tabler/icons-react";
 
 export default function DiscountOverrideModal({
   isOpen,

@@ -19,16 +19,7 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
 import AsyncSelect from "react-select/async";
-import {
-  XMarkIcon,
-  SparklesIcon,
-  CheckCircleIcon,
-  CalendarDaysIcon,
-  UserIcon,
-  ArrowPathIcon,
-  InformationCircleIcon,
-  UserPlusIcon,
-} from "@heroicons/react/24/outline";
+import { IconX as XMarkIcon, IconSparkles as SparklesIcon, IconCircleCheck as CheckCircleIcon, IconCalendarStats as CalendarDaysIcon, IconUser as UserIcon, IconRefresh as ArrowPathIcon, IconInfoCircle as InformationCircleIcon, IconUserPlus as UserPlusIcon } from "@tabler/icons-react";
 import { useTheme } from "@/context/ThemeContext";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { GlassBtn, GlassInput } from "@/components/Glass.jsx";

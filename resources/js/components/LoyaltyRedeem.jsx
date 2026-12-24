@@ -12,7 +12,7 @@
 // resets them when the customer changes.
 import React, { useEffect, useRef, useState } from "react";
 import axios from "axios";
-import { GiftIcon } from "@heroicons/react/24/solid";
+import { IconGift as GiftIcon } from "@tabler/icons-react";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import {
   effectiveLoyaltyRedeemPoints,

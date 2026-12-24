@@ -5,7 +5,7 @@
 // automatically. Renders nothing unless loyalty is enabled.
 import React, { useEffect, useState } from "react";
 import axios from "axios";
-import { GiftIcon } from "@heroicons/react/24/solid";
+import { IconGift as GiftIcon } from "@tabler/icons-react";
 import { GlassCard } from "@/components/Glass.jsx";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import {

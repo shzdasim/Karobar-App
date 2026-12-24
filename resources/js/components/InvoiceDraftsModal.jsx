@@ -2,18 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from "react";
 import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  XMarkIcon,
-  TrashIcon,
-  ClockIcon,
-  UserIcon,
-  CurrencyDollarIcon,
-  DocumentPlusIcon,
-  MagnifyingGlassIcon,
-  CubeIcon,
-  ShareIcon,
-  CheckCircleIcon,
-} from "@heroicons/react/24/outline";
+import { IconX as XMarkIcon, IconTrash as TrashIcon, IconClock as ClockIcon, IconUser as UserIcon, IconCoin as CurrencyDollarIcon, IconFilePlus as DocumentPlusIcon, IconSearch as MagnifyingGlassIcon, IconBox as CubeIcon, IconShare as ShareIcon, IconCircleCheck as CheckCircleIcon } from "@tabler/icons-react";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import ShareDocumentModal from "./ShareDocumentModal.jsx";
 import DraggableDocument from "./DraggableDocument.jsx";

@@ -1,14 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import axios from "axios";
 import Select from "react-select";
-import {
-  BanknotesIcon,
-  BuildingLibraryIcon,
-  CreditCardIcon,
-  DevicePhoneMobileIcon,
-  ArrowTopRightOnSquareIcon,
-  ArrowPathIcon,
-} from "@heroicons/react/24/solid";
+import { IconCash as BanknotesIcon, IconBuildingBank as BuildingLibraryIcon, IconCreditCard as CreditCardIcon, IconDeviceMobile as DevicePhoneMobileIcon, IconExternalLink as ArrowTopRightOnSquareIcon, IconRefresh as ArrowPathIcon } from "@tabler/icons-react";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import AccountsModal from "./AccountsModal.jsx";

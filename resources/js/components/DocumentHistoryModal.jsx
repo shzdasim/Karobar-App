@@ -1,14 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import axios from "axios";
-import {
-  XMarkIcon,
-  ClockIcon,
-  UserIcon,
-  ArrowPathIcon,
-  ExclamationCircleIcon,
-  CheckCircleIcon,
-  DocumentTextIcon,
-} from "@heroicons/react/24/outline";
+import { IconX as XMarkIcon, IconClock as ClockIcon, IconUser as UserIcon, IconRefresh as ArrowPathIcon, IconAlertCircle as ExclamationCircleIcon, IconCircleCheck as CheckCircleIcon, IconFileText as DocumentTextIcon } from "@tabler/icons-react";
 
 export default function DocumentHistoryModal({
   isOpen,

@@ -2,18 +2,7 @@ import { useCallback, useEffect, useState, useRef } from "react";
 import axios from "axios";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
-import {
-  BellIcon,
-  XMarkIcon,
-  ExclamationTriangleIcon,
-  CheckCircleIcon,
-  ArrowPathIcon,
-  ArrowRightIcon,
-  BellSlashIcon,
-  HandRaisedIcon,
-  PlusCircleIcon,
-  ClockIcon,
-} from "@heroicons/react/24/outline";
+import { IconBell as BellIcon, IconX as XMarkIcon, IconAlertTriangle as ExclamationTriangleIcon, IconCircleCheck as CheckCircleIcon, IconRefresh as ArrowPathIcon, IconArrowRight as ArrowRightIcon, IconBellOff as BellSlashIcon, IconHandStop as HandRaisedIcon, IconCirclePlus as PlusCircleIcon, IconClock as ClockIcon } from "@tabler/icons-react";
 
 const fmtNumber = (v) =>
   Number(v || 0).toLocaleString(undefined, { maximumFractionDigits: 0 });

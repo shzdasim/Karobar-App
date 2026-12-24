@@ -7,7 +7,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { Link } from "react-router-dom";
-import { ShieldCheckIcon, PlusIcon, PencilSquareIcon, TrashIcon } from "@heroicons/react/24/solid";
+import { IconShieldCheck as ShieldCheckIcon, IconPlus as PlusIcon, IconPencil as PencilSquareIcon, IconTrash as TrashIcon } from "@tabler/icons-react";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { fmtRs } from "@/utils/insurance.js";
 

@@ -1,13 +1,7 @@
 import React, { useMemo, useState, useEffect } from "react";
 import Select from "react-select";
 import { useNavigate } from "react-router-dom";
-import {
-  ClockIcon,
-  CheckCircleIcon,
-  ExclamationTriangleIcon,
-  NoSymbolIcon,
-  InformationCircleIcon,
-} from "@heroicons/react/24/outline";
+import { IconClock as ClockIcon, IconCircleCheck as CheckCircleIcon, IconAlertTriangle as ExclamationTriangleIcon, IconBan as NoSymbolIcon, IconInfoCircle as InformationCircleIcon } from "@tabler/icons-react";
 
 export const EXPIRY_POLICY_PRESETS = [
   {

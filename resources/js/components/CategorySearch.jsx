@@ -1,11 +1,7 @@
 // resources/js/components/CategorySearch.jsx
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import axios from "axios";
-import {
-  MagnifyingGlassIcon,
-  ArrowPathIcon,
-  Squares2X2Icon,
-} from "@heroicons/react/24/solid";
+import { IconSearch as MagnifyingGlassIcon, IconRefresh as ArrowPathIcon, IconLayoutGrid as Squares2X2Icon } from "@tabler/icons-react";
 import { GlassCard, GlassToolbar } from "@/components/Glass";
 
 /* ─────────────── List Row ─────────────── */

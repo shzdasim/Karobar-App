@@ -17,7 +17,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { useTheme } from "@/context/ThemeContext";
 import { GlassBtn } from "@/components/Glass.jsx";
-import { KeyIcon, XMarkIcon, BackspaceIcon } from "@heroicons/react/24/outline";
+import { IconKey as KeyIcon, IconX as XMarkIcon, IconBackspace as BackspaceIcon } from "@tabler/icons-react";
 
 const extractApiErrorMessage = (err, fallback) =>
   err?.response?.data?.message ||

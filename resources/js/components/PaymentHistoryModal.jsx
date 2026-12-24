@@ -1,13 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import {
-  XMarkIcon,
-  PrinterIcon,
-  ArrowUturnLeftIcon,
-  ArrowPathIcon,
-  BanknotesIcon,
-} from "@heroicons/react/24/solid";
+import { IconX as XMarkIcon, IconPrinter as PrinterIcon, IconArrowBackUp as ArrowUturnLeftIcon, IconRefresh as ArrowPathIcon, IconCash as BanknotesIcon } from "@tabler/icons-react";
 import { GlassCard, GlassInput } from "@/components/Glass.jsx";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import { useTheme } from "@/context/ThemeContext.jsx";

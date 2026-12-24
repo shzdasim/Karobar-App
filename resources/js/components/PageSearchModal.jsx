@@ -2,43 +2,7 @@
 import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
-import {
-  MagnifyingGlassIcon,
-  XMarkIcon,
-  HomeIcon,
-  UserIcon,
-  CubeIcon,
-  BoltIcon,
-  Squares2X2Icon,
-  TagIcon,
-  TruckIcon,
-  UserPlusIcon,
-  QrCodeIcon,
-  DocumentCurrencyDollarIcon,
-  BuildingStorefrontIcon,
-  ClipboardDocumentListIcon,
-  ClipboardDocumentCheckIcon,
-  ArrowUturnLeftIcon,
-  ArrowUturnDownIcon,
-  ClockIcon,
-  HandRaisedIcon,
-  ArrowsRightLeftIcon,
-  ShieldExclamationIcon,
-  UsersIcon,
-  BanknotesIcon,
-  BuildingLibraryIcon,
-  CurrencyDollarIcon,
-  CalculatorIcon,
-  UserGroupIcon,
-  ChartBarIcon,
-  DocumentTextIcon,
-  ClipboardDocumentIcon,
-  Cog6ToothIcon,
-  KeyIcon,
-  ServerIcon,
-  ArrowRightIcon,
-  ChatBubbleLeftRightIcon,
-} from "@heroicons/react/24/outline";
+import { IconSearch as MagnifyingGlassIcon, IconX as XMarkIcon, IconHome as HomeIcon, IconUser as UserIcon, IconBox as CubeIcon, IconBolt as BoltIcon, IconLayoutGrid as Squares2X2Icon, IconTag as TagIcon, IconTruck as TruckIcon, IconUserPlus as UserPlusIcon, IconQrcode as QrCodeIcon, IconFileInvoice as DocumentCurrencyDollarIcon, IconBuildingStore as BuildingStorefrontIcon, IconClipboardList as ClipboardDocumentListIcon, IconClipboardCheck as ClipboardDocumentCheckIcon, IconArrowBackUp as ArrowUturnLeftIcon, IconArrowBackUp as ArrowUturnDownIcon, IconClock as ClockIcon, IconHandStop as HandRaisedIcon, IconArrowsExchange as ArrowsRightLeftIcon, IconShieldExclamation as ShieldExclamationIcon, IconUsers as UsersIcon, IconCash as BanknotesIcon, IconBuildingBank as BuildingLibraryIcon, IconCoin as CurrencyDollarIcon, IconCalculator as CalculatorIcon, IconUsersGroup as UserGroupIcon, IconChartBar as ChartBarIcon, IconFileText as DocumentTextIcon, IconClipboard as ClipboardDocumentIcon, IconSettings as Cog6ToothIcon, IconKey as KeyIcon, IconServer as ServerIcon, IconArrowRight as ArrowRightIcon, IconMessages as ChatBubbleLeftRightIcon } from "@tabler/icons-react";
 import { usePermissions } from "@/api/usePermissions.js";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { useTheme } from "@/context/ThemeContext.jsx";
