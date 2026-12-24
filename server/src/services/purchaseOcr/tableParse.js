@@ -46,7 +46,7 @@ function extractHeader(allLines) {
   // Supplier: printed company name near the top. Sameel Pharma splits
   // it over two boxes ("SAMEEL" + "PHARMACEUTICALS (PVT) LTD").
   const supplierLines = sorted.filter((l) => l.y < 520 &&
-    /(premier sales|cosm\s*&?\s*gstore|distributors?\b|enterprises?\b|pharmaceuticals?\b|pharma\b|muller|agency\b)/i.test(l.text) &&
+    /(premier sales|cosm\s*&?\s*gstore|distributors?\b|enterprises?\b|pharmaceuticals?\b|pharma\b|muller|agency\b|linkers\b)/i.test(l.text) &&
     !/advance tax|product\(s\)|customer|address|booking|warranty|authorised|authorized|bank|account|note/i.test(l.text));
   if (supplierLines.length) {
     let name = supplierLines
@@ -57,7 +57,7 @@ function extractHeader(allLines) {
     if (lone && /^(PHARMACEUTICALS|PHARMA|DISTRIBUTORS|ENTERPRISES)/i.test(name)) {
       name = `${lone.text.trim()} ${name}`;
     }
-    header.supplier_name = name.replace(/\s*-\s*SARGODHA$/i, '').replace(/,SARGODHA$/i, '').trim();
+    header.supplier_name = name.replace(/HEALTHLINKERS/i, 'HEALTH LINKERS').replace(/\s*-\s*SARGODHA$/i, '').replace(/,SARGODHA$/i, '').trim();
   }
   for (const l of sorted) {
     if (!header.number && /invoice|inv\.?\s*no/i.test(l.text) &&
@@ -69,7 +69,10 @@ function extractHeader(allLines) {
           /^[A-Za-z]?\d{3,}$/.test(o.text.trim()))
           .sort((a, b) => Math.abs(a.y - l.y) - Math.abs(b.y - l.y) || a.x - b.x)[0];
         if (near) {
-          const prefix = l.text.trim().match(/\b([A-Z])$/);
+          const prefix = l.text.trim().match(/\b([A-Z])$/) ||
+            sorted.filter((o) => o !== l && o !== near && Math.abs(o.y - l.y) < 18 &&
+              o.x > l.x && o.x < near.x && /^[A-Z]$/.test(o.text.trim()))
+              .map((o) => [null, o.text.trim()])[0];
           header.number = (prefix ? prefix[1] : '') + near.text.trim();
         }
       }
@@ -535,7 +538,13 @@ function anchorRight(line, m) {
 }
 function findGenericAnchors(lines) {
   const nameLine = lines.find((l) => /product description|item name/i.test(l.text)) ||
-    lines.find((l) => /\bdescription\b/i.test(l.text) && /qty|quantity|rate|price/i.test(lines.map((x) => x.text).join(' ')));
+    lines.find((l) => /\bdescription\b/i.test(l.text) && /qty|quantity|rate|price/i.test(lines.map((x) => x.text).join(' '))) ||
+    // Health Linkers prints a lone "Product" header (Qty | Product |
+    // Batch No | Rate | %age | Net Amount | S.Tax | Net Value).
+    lines.find((l) => /^\s*product\s*$/i.test(l.text) &&
+      lines.some((o) => Math.abs(o.y - l.y) <= 75 && /^\s*qty\s*$/i.test(o.text)) &&
+      lines.some((o) => Math.abs(o.y - l.y) <= 75 && /\bbatch\b/i.test(o.text)) &&
+      lines.some((o) => Math.abs(o.y - l.y) <= 75 && /\brate\b/i.test(o.text)));
   if (!nameLine) return null;
   const headerLines = lines.filter((l) => Math.abs(l.y - nameLine.y) <= 75 &&
     /product|item|description|code|pack|units|batch|expiry|exp\.|quantity|qty|inv\.|bonus|bonu|\bbon\b|rate|price|t\.p|gross|value|disc|discount|s\.tax|f\.tax|sales?|tax|further|add|advance|adv|ad\.t|net|total|amount|val\.incl|%|^\s*(no\.|date|sr\.|extra)\s*$/i.test(l.text));
@@ -553,6 +562,10 @@ function findGenericAnchors(lines) {
     const hits = findAll(re);
     if (hits.length) anchors[key] = hits[0];
   }
+  if (!anchors.name) { // lone "Product" header (Health Linkers)
+    anchors.name = { x: (nameLine.x + (nameLine.x1 || nameLine.x)) / 2,
+      right: nameLine.x1 || nameLine.x, y: nameLine.y, line: nameLine, text: nameLine.text };
+  }
   // Discount columns: first Disc/Discount is %, a second is amount,
   // a third (Extra Disc) is also amount-side.
   const discs = findAll(/\bdisc(?:ount)?\b/i);
@@ -565,6 +578,33 @@ function findGenericAnchors(lines) {
   if (!anchors.gst) {
     const taxAmt = findAll(/tax amount/i);
     if (taxAmt.length) anchors.gst = taxAmt[taxAmt.length - 1];
+  }
+  // Two-line stacked headers (Health Linkers): "Net" over "Amount" is
+  // the goods amount, "Net" over "Value" the payable, "S.Tax" over
+  // "per unit" GST and "S.Tax" over "Add" Add GST. Without this the
+  // lone word "Value" stole the amount column and rows never parsed.
+  {
+    const stacked = (topRe, botRe) => {
+      for (const top of headerLines.filter((l) => topRe.test(l.text))) {
+        const bot = headerLines.find((l) => l !== top && botRe.test(l.text) &&
+          l.y > top.y && l.y - top.y <= 45 &&
+          Math.abs((l.x + (l.x1 || l.x)) / 2 - (top.x + (top.x1 || top.x)) / 2) <= 70);
+        if (bot) return { x: (bot.x + (bot.x1 || bot.x)) / 2, right: bot.x1 || bot.x, y: bot.y, line: bot, text: bot.text };
+      }
+      return null;
+    };
+    const netAmt = stacked(/^\s*net\s*$/i, /^\s*amount\s*$/i);
+    const netVal = stacked(/^\s*net\s*$/i, /^\s*value\s*$/i);
+    if (netAmt && netVal) { anchors.amount = netAmt; anchors.net = netVal; }
+    const taxAdd = stacked(/s\.tax|sales tax/i, /^\s*add\s*$/i);
+    if (taxAdd) anchors.add_gst = taxAdd;
+    const taxUnit = stacked(/s\.tax|sales tax|\bgst\b/i, /per unit/i);
+    if (taxUnit && !anchors.gst) anchors.gst = taxUnit;
+    else if (taxUnit && anchors.add_gst && Math.abs(anchors.gst.x - taxUnit.x) > 40) anchors.gst = taxUnit;
+    if (!anchors.disc_pct) {
+      const pctAge = findAll(/%\s*age/i);
+      if (pctAge.length) anchors.disc_pct = pctAge[0];
+    }
   }
   // Net printed as plain Total (Sameel Pharma) or Amount (Mudassar,
   // where Value is the goods amount and Amount the payable).
@@ -686,6 +726,7 @@ function parseGenericPage(lines, state) {
     if (!/[A-Za-z]{2,}/.test(l.text) || (l.x1 - l.x) < 35) return false;
     if (EXCLUDE.test(l.text)) return false;
     if (/^\d+\s*\/\s*[A-Z].*\b(PVT|PHARMAC\w*|PHARMA|LABORATORIES|ENTERPRISES|DISTRIBUTORS)\b/i.test(l.text.trim())) return false; // manufacturer group heading (Noor 0208794)
+    if (/^\d+(?:\.\d+)?\s*(?:''S|'S|S|ML|MG|GM|G)$/i.test(l.text.trim())) return false; // pack size cell, not a row
     return true;
   });
   if (!rawCandidates.length) return false;
@@ -790,6 +831,8 @@ function parseGenericPage(lines, state) {
     // when merged into a name line. Tick fragments are not qty.
     if (/^\d{1,2}[\/-]\d{1,2}[\/-]\d{2,4}/.test(text)) col = 'expiry';
     else if (anchors.batch && /[A-Z]{2,}\d{3,}$/.test(text) && l.x > anchors.batch.x - 110 && l.x < (anchors.expiry ? anchors.expiry.x + 40 : Infinity)) col = 'batch';
+    if (/^\d+(?:\.\d+)?\s*(?:''S|'S|S|ML|MG|GM|G)$/i.test(text) &&
+        (col === 'batch' || col === 'name' || col === 'pack')) col = 'pack';
     if (!col || col === 'name' || col === 'code') continue;
     // Pack + TP glued ("20''S391.00", "3 ×10 654.50", "25 ML194.65").
     if (col === 'pack' || col === 'tp') {
@@ -803,7 +846,7 @@ function parseGenericPage(lines, state) {
     // Two money values in one box ("129.7 28.8", "511.701535.10",
     // "62.914.0"): split, each half takes its own column band.
     const two = /^\d\.\d{3}\.\d{2}$/.test(text) ? null :
-      text.match(/^([\d,]+\.\d{1,2})\s+([\d,]+\.\d{1,2})$/) ||
+      text.match(/^([\d,]+\.\d{1,2})\s+([\d,]+\.\d{1,3})$/) ||
       text.match(/^(\d+\.\d{2})(\d+\.\d{2})$/) ||
       text.match(/^(\d+\.\d)(\d{2}\.\d)$/);
     if (two && (l.x1 - l.x) > 45) {
@@ -888,6 +931,13 @@ function parseGenericPage(lines, state) {
       prev.invoice_name = `${prev.invoice_name} ${name}`.replace(/\s+/g, ' ').trim();
       return;
     }
+    // Pack size printed beside the name with no Pack column
+    // (Health Linkers 15G/120ML/30ML) belongs in the invoice name
+    // for product matching; a real Pack column stays separate.
+    if (cells.pack && !anchors.pack) {
+      const pt = cells.pack.text.trim().replace(/''/g, "'");
+      if (pt && !name.toUpperCase().includes(pt.toUpperCase())) name = `${name} ${pt}`;
+    }
     if (!name || name.length < 3) return;
     const cellNum = (col) => {
       const c = cells[col];
@@ -904,7 +954,7 @@ function parseGenericPage(lines, state) {
       if (exp && !expiry) expiry = exp;
       const before = raw.replace(/(\d{1,2}[-\/][A-Za-z]{3,9}[-\/]\d{2,4}|[A-Za-z]{3,9}[-\/]\d{4}|\d{1,2}\/\d{1,2}\/\d{2,4}|\d{1,2}-\d{2})\s*$/, '').trim();
       const bt = (before || raw).replace(/[\s.]+$/, '');
-      if (!batch && /^[A-Za-z0-9][A-Za-z0-9-]*$/.test(bt) && bt.length >= 3 && !genericExpiry(bt)) batch = bt;
+      if (!batch && /^[A-Za-z0-9][A-Za-z0-9-]*$/.test(bt) && bt.length >= 2 && !genericExpiry(bt)) batch = bt;
       if (!batch) {
         const tok = raw.match(/([A-Z]{2,}\d{3,})$/);
         if (tok) batch = tok[1];

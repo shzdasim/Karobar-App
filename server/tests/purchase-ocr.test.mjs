@@ -728,3 +728,44 @@ test('parser: Noor 0208794 grouped manufacturer rows all 6 exact', () => {
   assert.equal(p.invoice.number, '0208794');
   assert.equal(p.invoice.total, 4012);
 });
+
+// Health Linkers A88253/A71053: lone "Product" header, Qty first,
+// two-line Net Amount / S.Tax / Net Value headers, no expiry column.
+// Layout was not recognised at all (0 rows) before 2026-12-24.
+test('parser: Health Linkers A88253 all 6 exact, GST/Add split', () => {
+  const lines = JSON.parse(fs.readFileSync(
+    path.join(__dirname, 'fixtures', 'purchase-ocr', 'health-linkers-a88253.ocr.json'), 'utf8')).lines;
+  const p = parseInvoicePages([lines]);
+  assert.equal(p.supplier_name, 'HEALTH LINKERS');
+  assert.equal(p.invoice.number, 'A88253');
+  assert.equal(p.invoice.date, '2026-12-23');
+  assert.equal(p.rows.length, 6);
+  assert.deepEqual(p.rows.map((r) => [r.qty, r.tp, r.amount, r.batch, r.gst, r.add_gst, r.net]), [
+    [2, 255, 510, '24006', 0, 0, 510],
+    [1, 522.75, 522.75, '5068', 94.1, 20.91, 637.76],
+    [1, 306, 306, '461', 0, 0, 306],
+    [2, 113.65, 227.3, '551', 0, 0, 227.3],
+    [1, 382.5, 382.5, 'LD-2603090', 0, 0, 382.5],
+    [1, 131.75, 131.75, '274', 0, 0, 131.75],
+  ]);
+  assert.equal(p.totals.amount, 2080.3);
+  assert.equal(p.invoice.total, 2206);
+  assert.equal(p.invoice.advance_tax, 10.98);
+  assert.ok(p.rows.every((r) => r.flags.some((f) => /expiry not printed/.test(f))));
+});
+
+test('parser: Health Linkers A71053 all 3 exact, short batch kept', () => {
+  const lines = JSON.parse(fs.readFileSync(
+    path.join(__dirname, 'fixtures', 'purchase-ocr', 'health-linkers-a71053.ocr.json'), 'utf8')).lines;
+  const p = parseInvoicePages([lines]);
+  assert.equal(p.invoice.number, 'A71053');
+  assert.equal(p.rows.length, 3);
+  assert.deepEqual(p.rows.map((r) => [r.qty, r.tp, r.amount, r.batch, r.net]), [
+    [1, 553.35, 553.35, '1439', 553.35],
+    [1, 309.4, 309.4, '88', 309.4],
+    [2, 306, 612, 'B0596', 612],
+  ]);
+  assert.equal(p.totals.amount, 1474.75);
+  assert.equal(p.invoice.total, 1482);
+  assert.equal(p.invoice.advance_tax, 7.37);
+});
