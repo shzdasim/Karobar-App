@@ -16,6 +16,7 @@ import {
   TagIcon,
   XMarkIcon,
 } from "@heroicons/react/24/solid";
+import { GlassToolbar } from "@/components/Glass";
 import { scheduleSearchFocus } from "@/utils/searchModalFocus.js";
 import {
   PICKER_PAGE_SIZE,
@@ -39,6 +40,26 @@ const getQuantity = (p) => p?.quantity ?? p?.current_quantity ?? null;
 const getMargin = (p) => p?.margin ?? p?.margin_percentage ?? p?.marginPercent ?? null;
 const getAvgPrice = (p) => p?.avg_price ?? p?.average_price ?? p?.avgPrice ?? null;
 
+let sharedPrefsCache = null;
+let sharedPrefsPromise = null;
+
+function loadSharedModalPreferences() {
+  if (sharedPrefsCache) return Promise.resolve(sharedPrefsCache);
+  if (sharedPrefsPromise) return sharedPrefsPromise;
+  sharedPrefsPromise = axios
+    .get("/api/preferences")
+    .then(({ data }) => {
+      sharedPrefsCache = data?.preferences || {};
+      sharedPrefsPromise = null;
+      return sharedPrefsCache;
+    })
+    .catch(() => {
+      sharedPrefsPromise = null;
+      return {};
+    });
+  return sharedPrefsPromise;
+}
+
 const ProductSearchInput = forwardRef(
   ({ value, onChange, products, onRefreshProducts, onKeyDown: onKeyDownProp, className = "" }, ref) => {
     const [display, setDisplay] = useState("");
@@ -48,33 +69,90 @@ const ProductSearchInput = forwardRef(
     const [highlightIndex, setHighlightIndex] = useState(0);
     const [isInvalidInput, setIsInvalidInput] = useState(false);
 
-    const triggerRef = useRef(null);
+const triggerRef = useRef(null);
     const searchRef = useRef(null);
     const listRef = useRef(null);
     const rowRefs = useRef([]);
-    const modalRef = useRef(null); // anchored dropdown element
-    const suppressOpenRef = useRef(false);
-    const [anchor, setAnchor] = useState(null);
+    const modalRef = useRef(null);
+    const dragRef = useRef({ isDragging: false, offsetX: 0, offsetY: 0 });
+    const resizeRef = useRef(null);
+    const [isResizing, setIsResizing] = useState(false);
 
-    // Anchored dropdown geometry: opens directly under the product
-    // cell (flips above near the viewport bottom), never covers the
-    // whole page, no backdrop. Width is generous for price columns
-    // but capped so the invoice + summary stay visible beside it.
-    const measureAnchor = useCallback(() => {
-      const el = triggerRef.current;
-      if (!el || typeof window === "undefined") return;
-      const r = el.getBoundingClientRect();
-      const width = Math.min(Math.max(r.width * 1.9, 540), 760, window.innerWidth - 16);
-      const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
-      const spaceBelow = window.innerHeight - r.bottom - 12;
-      const spaceAbove = r.top - 12;
-      const openUp = spaceBelow < 320 && spaceAbove > spaceBelow;
-      const maxHeight = Math.max(240, Math.min(460, openUp ? spaceAbove : spaceBelow));
-      setAnchor({ left, width, maxHeight,
-        top: openUp ? undefined : r.bottom + 6,
-        bottom: openUp ? window.innerHeight - r.top + 6 : undefined,
-        openUp });
-    }, []);
+const MIN_WIDTH = typeof window !== "undefined" && window.innerWidth < 1024
+      ? Math.min(640, window.innerWidth - 16)
+      : 640;
+    const MIN_HEIGHT = typeof window !== "undefined" && window.innerWidth < 1024
+      ? Math.min(420, window.innerHeight - 24)
+      : 420;
+    const PREF_KEY_POS = "productSearchModalPos";
+    const PREF_KEY_SIZE = "productSearchModalSize";
+
+    const [windowPos, setWindowPos] = useState(() => {
+      const isCompact = typeof window !== "undefined" && window.innerWidth < 1024;
+      const width = isCompact ? Math.min(960, window.innerWidth - 16) : 960;
+      const height = isCompact ? Math.min(600, window.innerHeight - 24) : 600;
+      return {
+        x: Math.max(8, (window.innerWidth - width) / 2),
+        y: Math.max(8, (window.innerHeight - height) / 2),
+      };
+    });
+    const [windowSize, setWindowSize] = useState(() => {
+      const isCompact = typeof window !== "undefined" && window.innerWidth < 1024;
+      return {
+        width: isCompact ? Math.min(960, window.innerWidth - 16) : 960,
+        height: isCompact ? Math.min(600, window.innerHeight - 24) : 600,
+      };
+    });
+
+    // Load saved modal size & position from DB preferences lazily when modal opens
+    useEffect(() => {
+      if (!isOpen) return undefined;
+      let cancelled = false;
+      loadSharedModalPreferences().then((prefs) => {
+        if (cancelled || !prefs) return;
+        const isCompact = typeof window !== "undefined" && window.innerWidth < 1024;
+        const savedSize = prefs[PREF_KEY_SIZE];
+        const savedPos = prefs[PREF_KEY_POS];
+        if (savedSize && Number(savedSize.width) && Number(savedSize.height)) {
+          const rawW = Math.max(MIN_WIDTH, Number(savedSize.width));
+          const rawH = Math.max(MIN_HEIGHT, Number(savedSize.height));
+          setWindowSize({
+            width: isCompact ? Math.min(960, rawW, window.innerWidth - 16) : rawW,
+            height: isCompact ? Math.min(600, rawH, window.innerHeight - 24) : rawH,
+          });
+        }
+        if (savedPos && savedPos.x != null && savedPos.y != null) {
+          setWindowPos({
+            x: isCompact ? Math.max(8, Number(savedPos.x)) : Number(savedPos.x),
+            y: isCompact ? Math.max(8, Number(savedPos.y)) : Number(savedPos.y),
+          });
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isOpen]);
+
+    // Persist size & position to DB on drag/resize end
+    const savePreferences = async (overrides = {}) => {
+      const nextPos = overrides.pos || windowPos;
+      const nextSize = overrides.size || windowSize;
+      if (sharedPrefsCache) {
+        sharedPrefsCache[PREF_KEY_POS] = nextPos;
+        sharedPrefsCache[PREF_KEY_SIZE] = nextSize;
+      }
+      try {
+        await axios.put("/api/preferences", {
+          preferences: {
+            [PREF_KEY_POS]: nextPos,
+            [PREF_KEY_SIZE]: nextSize,
+          },
+        });
+      } catch (_) {
+        /* ignore - non-critical */
+      }
+    };
 
     const debounceRef = useRef(null);
     const [internalProducts, setInternalProducts] = useState(null);
@@ -167,7 +245,6 @@ const ProductSearchInput = forwardRef(
     }, []);
 
     const openModal = (seedChar) => {
-      if (suppressOpenRef.current) return;
       if (typeof window !== "undefined" && window.__isResumingInvoiceDraft) {
         return;
       }
@@ -187,42 +264,22 @@ const ProductSearchInput = forwardRef(
       }
       isOpenRef.current = true;
       typedRef.current = Boolean(seed);
-      measureAnchor();
+      triggerRef.current?.blur?.();
       setIsOpen(true);
       setHighlightIndex(0);
       setSearch(seed ? (search + seed).toLowerCase() : display || "");
     };
-    const closeModal = (refocus = false) => {
+    const closeModal = () => {
       isOpenRef.current = false;
       setIsOpen(false);
-      if (refocus) {
-        suppressOpenRef.current = true;
-        triggerRef.current?.focus?.();
-        setTimeout(() => { suppressOpenRef.current = false; }, 350);
-      }
     };
 
-    // Keep the dropdown glued to its cell while the page scrolls or
-    // resizes; close on outside click (no backdrop to click).
     useEffect(() => {
-      if (!isOpen) return undefined;
-      measureAnchor();
-      const onMove = () => measureAnchor();
-      const onDown = (e) => {
-        if (modalRef.current?.contains(e.target)) return;
-        if (triggerRef.current?.contains(e.target)) return;
-        closeModal();
-      };
-      window.addEventListener("resize", onMove);
-      window.addEventListener("scroll", onMove, true);
-      document.addEventListener("mousedown", onDown);
-      return () => {
-        window.removeEventListener("resize", onMove);
-        window.removeEventListener("scroll", onMove, true);
-        document.removeEventListener("mousedown", onDown);
-      };
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [isOpen, measureAnchor]);
+      if (!isOpen) return;
+      const prev = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+      return () => (document.body.style.overflow = prev);
+    }, [isOpen]);
 
     // Search field must be focused on every open/reopen so typing
     // works immediately — asserted on a short schedule because the
@@ -335,7 +392,7 @@ const ProductSearchInput = forwardRef(
     useEffect(() => {
       if (!isOpen) return;
       const onEsc = (e) => {
-        if (e.key === "Escape") closeModal(true);
+        if (e.key === "Escape") closeModal();
       };
       window.addEventListener("keydown", onEsc);
       return () => window.removeEventListener("keydown", onEsc);
@@ -345,16 +402,7 @@ const ProductSearchInput = forwardRef(
       if (!isOpen) return;
       if (e.key === "Escape") {
         e.preventDefault();
-        closeModal(true);
-      } else if (e.key === "Tab") {
         closeModal();
-      } else if (e.key === "PageDown") {
-        e.preventDefault();
-        if (highlightIndex + 10 >= visible.length && visible.length < filteredTotal) growWindow();
-        setHighlightIndex((i) => Math.min(filteredTotal - 1, i + 10));
-      } else if (e.key === "PageUp") {
-        e.preventDefault();
-        setHighlightIndex((i) => Math.max(0, i - 10));
       } else if (e.key === "ArrowDown") {
         e.preventDefault();
         if (highlightIndex >= visible.length - 2 && visible.length < filteredTotal) {
@@ -383,6 +431,147 @@ const ProductSearchInput = forwardRef(
       setHighlightIndex(0);
     };
 
+    // ---------- Dragging ----------
+    const startDrag = (e) => {
+      if (!modalRef.current) return;
+      dragRef.current = {
+        isDragging: true,
+        offsetX: e.clientX - windowPos.x,
+        offsetY: e.clientY - windowPos.y,
+      };
+      document.addEventListener("mousemove", handleDrag);
+      document.addEventListener("mouseup", stopDrag);
+    };
+
+    const handleDrag = (e) => {
+      if (!dragRef.current.isDragging) return;
+      setWindowPos({
+        x: e.clientX - dragRef.current.offsetX,
+        y: e.clientY - dragRef.current.offsetY,
+      });
+    };
+
+const stopDrag = () => {
+      dragRef.current.isDragging = false;
+      document.removeEventListener("mousemove", handleDrag);
+      document.removeEventListener("mouseup", stopDrag);
+      // Persist final position to DB
+      setWindowPos((prev) => {
+        savePreferences({ pos: prev });
+        return prev;
+      });
+    };
+
+    // ---------- Resizing ----------
+    const getResizeCursor = (direction) => {
+      const cursors = {
+        n: "ns-resize",
+        s: "ns-resize",
+        e: "ew-resize",
+        w: "ew-resize",
+        ne: "nesw-resize",
+        sw: "nesw-resize",
+        nw: "nwse-resize",
+        se: "nwse-resize",
+      };
+      return cursors[direction] || "default";
+    };
+
+    const startResize = (e, direction) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!modalRef.current) return;
+
+      const rect = modalRef.current.getBoundingClientRect();
+      resizeRef.current = {
+        direction,
+        startX: e.clientX,
+        startY: e.clientY,
+        startWidth: rect.width,
+        startHeight: rect.height,
+        startLeft: rect.left,
+        startTop: rect.top,
+      };
+      setIsResizing(true);
+      document.body.style.userSelect = "none";
+      document.body.style.cursor = getResizeCursor(direction);
+      document.addEventListener("mousemove", handleResize);
+      document.addEventListener("mouseup", stopResize);
+    };
+
+    const handleResize = (e) => {
+      const r = resizeRef.current;
+      if (!r) return;
+
+      const dx = e.clientX - r.startX;
+      const dy = e.clientY - r.startY;
+
+      let { width, height, left, top } = {
+        width: r.startWidth,
+        height: r.startHeight,
+        left: r.startLeft,
+        top: r.startTop,
+      };
+
+      const dir = r.direction;
+
+      if (dir.includes("e")) {
+        width = Math.max(MIN_WIDTH, r.startWidth + dx);
+      }
+      if (dir.includes("s")) {
+        height = Math.max(MIN_HEIGHT, r.startHeight + dy);
+      }
+      if (dir.includes("w")) {
+        width = Math.max(MIN_WIDTH, r.startWidth - dx);
+        left = r.startLeft + (r.startWidth - width);
+      }
+      if (dir.includes("n")) {
+        height = Math.max(MIN_HEIGHT, r.startHeight - dy);
+        top = r.startTop + (r.startHeight - height);
+      }
+
+      setWindowSize({ width, height });
+      setWindowPos({ x: left, y: top });
+    };
+
+const stopResize = () => {
+      resizeRef.current = null;
+      setIsResizing(false);
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      document.removeEventListener("mousemove", handleResize);
+      document.removeEventListener("mouseup", stopResize);
+      // Persist final size & position to DB
+      setWindowSize((prevSize) => {
+        setWindowPos((prevPos) => {
+          savePreferences({ size: prevSize, pos: prevPos });
+          return prevPos;
+        });
+        return prevSize;
+      });
+    };
+
+    const renderResizeHandle = (direction) => {
+      const base = "absolute z-10001";
+      const positionMap = {
+        n: "top-0 left-0 w-full h-2 cursor-ns-resize",
+        s: "bottom-0 left-0 w-full h-2 cursor-ns-resize",
+        e: "top-0 right-0 w-2 h-full cursor-ew-resize",
+        w: "top-0 left-0 w-2 h-full cursor-ew-resize",
+        ne: "top-0 right-0 w-4 h-4 cursor-nesw-resize",
+        nw: "top-0 left-0 w-4 h-4 cursor-nwse-resize",
+        se: "bottom-0 right-0 w-4 h-4 cursor-nwse-resize",
+        sw: "bottom-0 left-0 w-4 h-4 cursor-nesw-resize",
+      };
+      return (
+        <div
+          key={direction}
+          className={`${base} ${positionMap[direction]}`}
+          onMouseDown={(e) => startResize(e, direction)}
+        />
+      );
+    };
+
     return (
       <>
 {/* Trigger Input — shows selected product like other selects */}
@@ -400,7 +589,6 @@ const ProductSearchInput = forwardRef(
                   : "border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-gray-800 dark:text-gray-200 placeholder-gray-400 dark:placeholder-gray-500"
             } focus:outline-hidden focus:ring-2 focus:ring-blue-400/40`}
             title={selectedProduct?.name || "Search product…"}
-            aria-haspopup="listbox" aria-expanded={isOpen}
             onFocus={() => openModal()}
             onClick={() => openModal()}
             onKeyDown={(e) => {
@@ -422,45 +610,75 @@ const ProductSearchInput = forwardRef(
           />
         </div>
 
-{/* Anchored dropdown — under the product cell, invoice stays visible */}
-        {isOpen && anchor &&
+{/* Modal */}
+        {isOpen &&
           createPortal(
+            <div
+              className="product-search-overlay fixed inset-0 z-10000"
+              onKeyDown={handleModalKeyDown}
+              onClick={(e) => {
+                if (e.target === e.currentTarget) closeModal();
+              }}
+            >
+              {/* Draggable + Resizable Dialog */}
               <div
                 ref={modalRef}
-                className="product-search-dialog product-search-dropdown fixed z-10000 flex flex-col overflow-hidden"
-                role="dialog" aria-label="Search products"
-                onKeyDown={handleModalKeyDown}
+                className="product-search-dialog absolute flex flex-col overflow-hidden"
+                role="dialog" aria-modal="true" aria-label="Search products"
                 style={{
-                  left: `${anchor.left}px`,
-                  top: anchor.top != null ? `${anchor.top}px` : undefined,
-                  bottom: anchor.bottom != null ? `${anchor.bottom}px` : undefined,
-                  width: `${anchor.width}px`,
-                  maxHeight: `${anchor.maxHeight}px`,
+                  left: `${typeof window !== "undefined" && window.innerWidth < 1024 ? Math.max(8, windowPos.x) : windowPos.x}px`,
+                  top: `${typeof window !== "undefined" && window.innerWidth < 1024 ? Math.max(8, windowPos.y) : windowPos.y}px`,
+                  width: `${typeof window !== "undefined" && window.innerWidth < 1024 ? Math.min(960, windowSize.width, window.innerWidth - 16) : windowSize.width}px`,
+                  height: `${typeof window !== "undefined" && window.innerWidth < 1024 ? Math.min(600, windowSize.height, window.innerHeight - 24) : windowSize.height}px`,
+                  minWidth: `${typeof window !== "undefined" && window.innerWidth < 1024 ? Math.min(640, window.innerWidth - 16) : MIN_WIDTH}px`,
+                  minHeight: `${typeof window !== "undefined" && window.innerWidth < 1024 ? Math.min(420, window.innerHeight - 24) : MIN_HEIGHT}px`,
+                  userSelect: isResizing ? "none" : undefined,
                 }}
               >
-                <div className="product-search-header flex items-center gap-2 px-3 py-2 select-none">
-                  <MagnifyingGlassIcon className="w-4 h-4 shrink-0" />
+                {/* Resize handles (all sides & corners) */}
+                {["n", "s", "e", "w", "ne", "nw", "se", "sw"].map(renderResizeHandle)}
+
+                {/* Header (Draggable) */}
+                <div
+                  className="product-search-header flex items-center gap-3 px-5 py-3 cursor-move select-none"
+                  onMouseDown={startDrag}
+                >
+                  <MagnifyingGlassIcon className="w-5 h-5 text-slate-400 shrink-0" />
                   <input
                     ref={searchRef}
                     aria-label="Search by product name"
+                    onMouseDown={(e) => e.stopPropagation()}
                     type="text"
                     value={search}
                     onChange={handleSearchChange}
-                    placeholder="Search product, brand, formula or barcode…"
-                    autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
-                    className={`flex-1 bg-transparent border-0 outline-hidden h-8 ${isInvalidInput ? "animate-shake" : ""}`}
+                    placeholder="Search by product name..."
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    className={`flex-1 bg-transparent border-0 outline-hidden placeholder:text-slate-400 dark:placeholder:text-slate-500 text-base sm:text-sm h-10 sm:h-9 text-slate-900 dark:text-slate-100 ${
+                      isInvalidInput ? "animate-shake" : ""
+                    }`}
                     autoFocus
                   />
-                  <kbd className="shrink-0">↑↓</kbd>
-                  <kbd className="shrink-0">↵</kbd>
-                  <button type="button" className="product-search-close shrink-0" aria-label="Close product search" onClick={() => closeModal(true)}>
+                  <kbd className="text-[0.714em] border border-slate-200 dark:border-slate-600 rounded-sm px-1.5 py-0.5 bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-400 font-mono shrink-0">
+                    Esc
+                  </kbd>
+                  <button
+                    type="button"
+                    className="px-2.5 py-1 rounded-xl text-xs font-bold border border-rose-300 dark:border-rose-800/80 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 hover:bg-rose-500 hover:text-white transition-colors flex items-center gap-1 cursor-pointer shrink-0"
+                    aria-label="Close product search"
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={closeModal}
+                  >
                     <XMarkIcon className="w-4 h-4" />
+                    <span>Close</span>
                   </button>
                 </div>
 
                   {/* Results table */}
                   {filteredTotal === 0 ? (
-                    <div className="product-search-empty flex flex-col items-center justify-center py-8">
+                    <div className="product-search-empty flex flex-col items-center justify-center py-14">
                       <CubeIcon className="w-8 h-8 mb-2" />
                       <span className="text-[1em]">{isSearching ? "Searching…" : "No products found"}</span>
                     </div>
@@ -505,14 +723,43 @@ const ProductSearchInput = forwardRef(
                   )}
 
 {/* Footer */}
-                  <div className="product-search-footer flex items-center justify-between py-1.5 px-3">
-                    <div>
-                      {search ? (<><span className="font-semibold">{filteredTotal}</span> results{visible.length < filteredTotal && <> · showing {visible.length} — ↓ for more</>}</>)
-                        : visible.length < filteredTotal ? <>Showing {visible.length} of {filteredTotal} — type to search</> : <>All products</>}
+                  <GlassToolbar className="product-search-footer items-center justify-between py-2 px-4">
+                    <div className="text-[0.857em] text-slate-500 dark:text-slate-400">
+                      {search ? (
+                        <>
+                          <span className="font-bold">{filteredTotal}</span> results for{" "}
+                          <span className="font-medium">"{search}"</span>
+                          {visible.length < filteredTotal && (
+                            <> · showing {visible.length} — scroll or ↓ for more</>
+                          )}
+                        </>
+                      ) : visible.length < filteredTotal ? (
+                        <>Showing {visible.length} of {filteredTotal} products — type to search, scroll or ↓ for more</>
+                      ) : (
+                        <>All products</>
+                      )}
                     </div>
-                    <div className="flex items-center gap-2"><span>↑↓ move</span><span>↵ select</span><span>Esc close</span></div>
-                  </div>
-              </div>,
+                    <div className="flex items-center gap-3 text-[0.714em] text-slate-400">
+                      <span className="flex items-center gap-1">
+                        <kbd className="px-1.5 py-0.5 rounded-sm border border-slate-200 dark:border-slate-600 text-[0.643em]">↑↓</kbd>
+                        <span>Navigate</span>
+                      </span>
+                      <span className="flex items-center gap-1">
+                        <kbd className="px-1.5 py-0.5 rounded-sm border border-slate-200 dark:border-slate-600 text-[0.643em]">↵</kbd>
+                        <span>Select</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={closeModal}
+                        className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-600 bg-slate-200/60 dark:bg-slate-700/60 hover:bg-rose-500 hover:text-white dark:hover:bg-rose-600 text-slate-700 dark:text-slate-300 transition-colors flex items-center gap-1 cursor-pointer font-bold"
+                      >
+                        <XMarkIcon className="w-3 h-3" />
+                        <span>Close (Esc)</span>
+                      </button>
+                    </div>
+                  </GlassToolbar>
+              </div>
+            </div>,
             document.body
           )}
       </>
