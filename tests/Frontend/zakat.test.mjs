@@ -49,9 +49,9 @@ test('nisab + due preview: boundary exact, below zero, gold, solar', () => {
 });
 
 test('wiring: settings card, report tab, page actions', () => {
-  const setting = read('resources/js/pages/Setting.jsx');
+  const setting = read('resources/js/components/settings/ModuleSettingsPanel.jsx');
   assert.match(setting, /ZakatSetting/);
-  assert.match(setting, /zakat_enabled/);
+  assert.match(read('resources/js/components/settings/settingsForm.js'), /zakat_enabled/);
   const card = read('resources/js/components/settings/ZakatSetting.jsx');
   assert.match(card, /data-zakat-setting/);
   assert.match(card, /calculator, not a fatwa/);

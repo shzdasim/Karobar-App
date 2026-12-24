@@ -455,12 +455,12 @@ export const TRAINED_ERP_INTENTS = [
       en: "How to Give Item-Level or Whole-Bill Discounts",
       ur: "بل میں آئٹم یا پورے بل پر ڈسکاؤنٹ (Discount) دینے کا طریقہ",
     },
-    en: "You can give discounts in **2 ways** on POS, Retail, and Wholesale invoices:\n\n1. **Item-Level Discount (Per Line):**\n   • In the invoice row, enter either **Discount %** (e.g., `5%`) or **Discount Amount (Rs.)**—both fields sync automatically.\n2. **Whole-Bill / Flat Invoice Discount:**\n   • In the bottom summary footer of the invoice, enter a flat **Bill Discount** amount or percentage.\n\n**Security Note:** If a cashier enters a discount higher than the **Max Allowed Discount %** configured in **Settings (`/settings#sale`)**, the system prompts for a Manager Override PIN.",
-    ur: "آپ POS، ریٹیل اور ہول سیل بلوں میں **2 طرح سے ڈسکاؤنٹ** دے سکتے ہیں:\n\n1. **ہر آئٹم پر الگ ڈسکاؤنٹ (Line Discount):**\n   • پروڈکٹ کی لائن میں **Disc %** (فیصد) یا **Disc Rs** (روپے) درج کریں—دونوں خودکار حساب کر لیتے ہیں۔\n2. **مکمل بل پر ڈسکاؤنٹ (Total Bill Discount):**\n   • بل کے نیچے ٹوٹل کے حصے میں مجموعی ڈسکاؤنٹ درج کریں۔\n\n**نوٹ:** آپ **Settings (`/settings#sale`)** میں زیادہ سے زیادہ ڈسکاؤنٹ کی حد (Max Discount %) بھی مقرر کر سکتے ہیں۔",
+    en: "You can give discounts in **2 ways** on POS, Retail, and Wholesale invoices:\n\n1. **Item-Level Discount (Per Line):**\n   • In the invoice row, enter either **Discount %** (e.g., `5%`) or **Discount Amount (Rs.)**—both fields sync automatically.\n2. **Whole-Bill / Flat Invoice Discount:**\n   • In the bottom summary footer of the invoice, enter a flat **Bill Discount** amount or percentage.\n\n**Security Note:** If a cashier enters a discount higher than the **Max Allowed Discount %** configured in **Sale Invoices → Settings (`/sale-invoices?tab=settings`)**, the system prompts for a Manager Override PIN.",
+    ur: "آپ POS، ریٹیل اور ہول سیل بلوں میں **2 طرح سے ڈسکاؤنٹ** دے سکتے ہیں:\n\n1. **ہر آئٹم پر الگ ڈسکاؤنٹ (Line Discount):**\n   • پروڈکٹ کی لائن میں **Disc %** (فیصد) یا **Disc Rs** (روپے) درج کریں—دونوں خودکار حساب کر لیتے ہیں۔\n2. **مکمل بل پر ڈسکاؤنٹ (Total Bill Discount):**\n   • بل کے نیچے ٹوٹل کے حصے میں مجموعی ڈسکاؤنٹ درج کریں۔\n\n**نوٹ:** آپ **Sale Invoices → Settings (`/sale-invoices?tab=settings`)** میں زیادہ سے زیادہ ڈسکاؤنٹ کی حد (Max Discount %) بھی مقرر کر سکتے ہیں۔",
     links: [
       { path: "/sale-invoices/pos", en: "Barcode POS", ur: "بارکوڈ POS" },
       { path: "/sale-invoices/create/retail", en: "Retail Sale Invoice", ur: "ریٹیل سیل انوائس" },
-      { path: "/settings#sale", en: "Discount & Sale Rules", ur: "ڈسکاؤنٹ اور سیل اصول" },
+      { path: "/sale-invoices?tab=settings", en: "Discount & Sale Rules", ur: "ڈسکاؤنٹ اور سیل اصول" },
     ],
   },
 
@@ -1107,7 +1107,7 @@ export const TRAINED_ERP_INTENTS = [
       en: "How to Set Customer Credit Limits (Udhar Limit)",
       ur: "گاہک کے ادھار کی حد (Credit Limit) مقرر کرنے کا طریقہ",
     },
-    en: "To prevent customers from exceeding their allowed credit (`Udhar`) balance:\n\n1. Open **Customers (`/customers`)** from the sidebar.\n2. When adding or editing a customer, enter their maximum allowed balance in the **Credit Limit** field and click **Save**.\n3. In **System Settings (`/settings#sale`)**, you can configure whether exceeding the Credit Limit shows a **Warning** or **Strictly Blocks** the credit invoice unless overridden by a manager.",
+    en: "To prevent customers from exceeding their allowed credit (`Udhar`) balance:\n\n1. Open **Customers (`/customers`)** from the sidebar.\n2. When adding or editing a customer, enter their maximum allowed balance in the **Credit Limit** field and click **Save**.\n3. In **Sale Invoices → Settings (`/sale-invoices?tab=settings`)**, you can configure whether exceeding the Credit Limit shows a **Warning** or **Strictly Blocks** the credit invoice unless overridden by a manager.",
     ur: "گاہک کے لیے ادھار کی حد (Credit Limit) مقرر کرنے کا طریقہ:\n\n1. سائیڈ بار سے **Customers (`/customers`)** کھولیں۔\n2. گاہک کا ریکارڈ بناتے یا ایڈٹ کرتے وقت **Credit Limit** کے خانے میں زیادہ سے زیادہ ادھار کی رقم لکھ کر **Save** کریں۔\n3. جب اس گاہک کا ادھار مقررہ حد سے بڑھے گا تو بل بناتے وقت سسٹم فوری الرٹ دے گا۔",
     links: [
       { path: "/customers", en: "Open Customers & Credit Limits", ur: "گاہک اور کریڈٹ لمٹ کھولیں" },
@@ -1275,7 +1275,7 @@ export const TRAINED_ERP_INTENTS = [
     ur: "آئیے چیک کرتے ہیں کہ بل کے ٹوٹل میں فرق کس وجہ سے آ رہا ہے:\n\n1. **پیک بمقابلہ کھلے یونٹس (Pack vs. Unit):** چیک کریں کہ مقدار **Pack** میں لکھی گئی ہے یا **Unit** میں۔\n2. **ڈسکاؤنٹ:** آئٹم کی لائن والا ڈسکاؤنٹ اور بل کے نیچے والا مجموعی ڈسکاؤنٹ دونوں چیک کریں۔\n3. **ٹیکس (GST / WHT):** دیکھیں کہ آئٹم یا بل پر ٹیکس فیصد تو شامل نہیں۔\n4. **پچھلا بقایا بیلنس (Previous Balance):** ادھار بلوں پر موجودہ بل کے ساتھ گاہک کا پچھلا بقایا ملا کر کل رقم دکھائی جاتی ہے۔\n\n*اگر آپ چاہیں تو **Cube** آپ کو بل کے تمام خانوں کا مرحلہ وار ڈیمو دکھا سکتا ہے۔*",
     links: [
       { path: "/sale-invoices/create/retail", en: "Inspect Retail Invoice Form", ur: "ریٹیل بل فارم چیک کریں" },
-      { path: "/settings#sale", en: "Check Sale & Tax Rules", ur: "سیل اور ٹیکس سیٹنگز" },
+      { path: "/sale-invoices?tab=settings", en: "Check Sale & Tax Rules", ur: "سیل اور ٹیکس سیٹنگز" },
     ],
   },
 

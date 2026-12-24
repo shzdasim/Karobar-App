@@ -30,7 +30,7 @@
 // GET /api/whatsapp/status) — a read-only pill, not a connection panel:
 // when it is not connected, the banner points at the Settings tab,
 // where the linking UI lives.
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState, Suspense, lazy } from "react";
 import { useSearchParams } from "react-router-dom";
 import axios from "axios";
 import { IconMessages as ChatBubbleLeftRightIcon, IconRefresh as ArrowPathIcon } from "@tabler/icons-react";
@@ -38,6 +38,10 @@ import { usePermissions } from "@/api/usePermissions";
 import WhatsAppInbox from "@/components/WhatsAppInbox.jsx";
 import { startVisibilityPoll } from "@/utils/visibilityPoll.js";
 import WhatsAppSettingsTab from "@/components/WhatsAppSettingsTab.jsx";
+// Email sharing (SMTP) lives beside WhatsApp sharing (Malik, 2026-12-24).
+const EmailSharingSettings = lazy(() =>
+  import("@/components/settings/ModuleSettingsPanel.jsx")
+);
 import WhatsAppToolsTab from "@/components/WhatsAppToolsTab.jsx";
 import { WhatsAppCallsTab, WhatsAppStatusTab } from "@/components/WhatsAppCallsStatus.jsx";
 import { WA_TABS, WaLargeTitle, WaNavButton, WaTabBar, WaTabPanel } from "@/components/WhatsAppIos.jsx";
@@ -217,7 +221,10 @@ export default function WhatsApp() {
         <WaTabPanel active={activeTab === "settings"} direction={tabDirection}
           testId="whatsapp-page-settings" className="wa-page-panel bg-[#F2F2F7] dark:bg-black">
           <div className="wa-page-column"><WaLargeTitle title="Settings" />
-          <WhatsAppSettingsTab onNavigateTab={selectTab} /></div>
+          <WhatsAppSettingsTab onNavigateTab={selectTab} />
+          <Suspense fallback={<div className="p-6 text-sm text-slate-500">Loading Email Sharing…</div>}>
+            <EmailSharingSettings module="whatsapp" />
+          </Suspense></div>
         </WaTabPanel>
       )}
       <WaTabBar active={activeTab} onSelect={selectTab} tabs={WA_TABS} className={activeTab === "chats" || activeTab === "calls" || activeTab === "updates" ? "bg-white dark:bg-black" : "bg-[#F2F2F7] dark:bg-black"} />

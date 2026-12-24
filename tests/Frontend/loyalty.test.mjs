@@ -98,21 +98,22 @@ test('sale-system context exposes loyalty settings, disabled by default', () => 
   assert.match(ctx, /loyalty: LOYALTY_DEFAULTS/);
 });
 
-test('settings: loyalty section in Sales & POS tab, all fields load + save', () => {
-  const setting = read('resources/js/pages/Setting.jsx');
+test('settings: loyalty section in Sale Settings tab, all fields load + save', () => {
+  const setting = read('resources/js/components/settings/settingsForm.js');
+  const panel = read('resources/js/components/settings/ModuleSettingsPanel.jsx');
   const comp = read('resources/js/components/settings/LoyaltySetting.jsx');
-  assert.match(setting, /<LoyaltySetting form=\{form\}/);
-  // Inside the existing "sale" top tab, not a new tab.
-  const saleBlock = setting.slice(setting.indexOf('activeTab === "sale"'), setting.indexOf('activeTab === "navigation"'));
+  assert.match(panel, /<LoyaltySetting form=\{form\}/);
+  // Inside the Sale module Settings tab, not global Settings.
+  const saleBlock = panel.slice(panel.indexOf('module === "sale"'), panel.indexOf('module === "purchase"'));
   assert.match(saleBlock, /LoyaltySetting/);
-  assert.doesNotMatch(setting, /id: "loyalty"/);
+  assert.doesNotMatch(read('resources/js/pages/Setting.jsx'), /<LoyaltySetting/);
   for (const f of [
     'loyalty_enabled', 'loyalty_earn_rs_per_point', 'loyalty_point_value',
     'loyalty_expiry_months', 'loyalty_min_redeem_points',
     'loyalty_max_redeem_percent', 'loyalty_exclude_controlled',
     'loyalty_excluded_category_ids', 'loyalty_whatsapp_template',
   ]) {
-    assert.match(setting, new RegExp(`fd\\.append\\("${f}"`), `save ${f}`);
+    assert.match(setting, new RegExp(`appendField\\(fd, fields, "${f}"`), `save ${f}`);
     assert.match(comp + setting, new RegExp(f), `field ${f}`);
   }
   assert.match(setting, /JSON\.stringify\(parseExcludedCategoryIds\(form\.loyalty_excluded_category_ids\)\)/);

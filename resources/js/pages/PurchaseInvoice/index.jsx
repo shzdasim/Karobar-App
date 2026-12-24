@@ -1,9 +1,9 @@
 // src/pages/purchase-invoices/index.jsx
-import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import React, { useEffect, useMemo, useRef, useState, useCallback, Suspense, lazy } from "react";
 import axios from "axios";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import toast from "react-hot-toast";
-import { IconCirclePlus as PlusCircleIcon, IconSearch as MagnifyingGlassIcon, IconX as XMarkIcon, IconRefresh as ArrowPathIcon, IconShieldExclamation as ShieldExclamationIcon, IconClipboardList as ClipboardDocumentListIcon, IconFileSearch as ScanInvoiceIcon, IconChevronsLeft as ChevronDoubleLeftIcon, IconChevronLeft as ChevronLeftIcon, IconChevronRight as ChevronRightIcon, IconChevronsRight as ChevronDoubleRightIcon } from "@tabler/icons-react";
+import { IconCirclePlus as PlusCircleIcon, IconSearch as MagnifyingGlassIcon, IconX as XMarkIcon, IconRefresh as ArrowPathIcon, IconShieldExclamation as ShieldExclamationIcon, IconClipboardList as ClipboardDocumentListIcon, IconFileSearch as ScanInvoiceIcon, IconSettings as CogIcon, IconChevronsLeft as ChevronDoubleLeftIcon, IconChevronLeft as ChevronLeftIcon, IconChevronRight as ChevronRightIcon, IconChevronsRight as ChevronDoubleRightIcon } from "@tabler/icons-react";
 import InvoiceDraftsModal from "@/components/InvoiceDraftsModal.jsx";
 import DocumentHistoryModal from "@/components/DocumentHistoryModal.jsx";
 import VoidInvoiceModal from "@/components/VoidInvoiceModal.jsx";
@@ -24,6 +24,11 @@ import {
   GlassInput,
   GlassBtn,
 } from "@/components/Glass.jsx";
+
+// Settings tab beside Purchase Invoices: purchase tax fields + scanning.
+const PurchaseSettingsTab = lazy(() =>
+  import("@/components/settings/ModuleSettingsPanel.jsx")
+);
 
 // Section configuration with color schemes - matching sidebar design
 const SECTION_CONFIG = {
@@ -49,6 +54,8 @@ const formatDate = (dateStr) => {
 };
 
 export default function PurchaseInvoicesIndex() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = searchParams.get("tab") === "settings" ? "settings" : "invoices";
   const { formatCurrency } = useCurrency();
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -360,8 +367,55 @@ export default function PurchaseInvoicesIndex() {
 
   const hasActions = can.view || can.update || can.delete;
 
+  const tabsBar = (
+    <div className="flex flex-nowrap items-center gap-2 overflow-x-auto" role="tablist" aria-label="Purchase Invoices sections" data-purchase-tabs>
+      {[
+        ["invoices", "Purchase Invoices", ClipboardDocumentListIcon],
+        ["settings", "Settings", CogIcon],
+      ].map(([value, label, Icon]) => (
+        <button
+          key={value}
+          type="button"
+          role="tab"
+          aria-selected={activeTab === value}
+          data-purchase-tab={value}
+          onClick={() =>
+            setSearchParams(
+              (prev) => {
+                const sp = new URLSearchParams(prev);
+                if (value === "settings") sp.set("tab", "settings");
+                else sp.delete("tab");
+                return sp;
+              },
+              { replace: true }
+            )
+          }
+          className={`karobar-tab inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-bold border transition-colors ${
+            activeTab === value
+              ? "is-active"
+              : "bg-white dark:bg-slate-800 border-gray-300 dark:border-slate-600 text-gray-800 dark:text-slate-100 hover:border-indigo-400"
+          }`}
+        >
+          <Icon className="w-4 h-4" /> {label}
+        </button>
+      ))}
+    </div>
+  );
+
+  if (activeTab === "settings") {
+    return (
+      <div className="purchase-invoices-page space-y-4">
+        {tabsBar}
+        <Suspense fallback={<div className="p-6 text-sm font-semibold">Loading Purchase Settings…</div>}>
+          <PurchaseSettingsTab module="purchase" />
+        </Suspense>
+      </div>
+    );
+  }
+
   return (
-    <div className="purchase-invoices-page">
+    <div className="purchase-invoices-page space-y-4">
+      {tabsBar}
       <div className="products-panel">
         {/* Top row */}
         <div className="products-heading">

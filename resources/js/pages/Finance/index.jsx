@@ -8,6 +8,7 @@ const CashDrawerPage = lazy(() => import('../CashDrawer/index.jsx'));
 const AccountsPage = lazy(() => import('../Accounts/index.jsx'));
 const ExpensesIndex = lazy(() => import('../Expenses/index.jsx'));
 const AccountingPage = lazy(() => import('../Accounting/index.jsx'));
+const TaxFbrSettingsTab = lazy(() => import('@/components/settings/ModuleSettingsPanel.jsx'));
 
 const TABS = [
   {
@@ -33,6 +34,12 @@ const TABS = [
     label: 'Operating Expenses',
     icon: CurrencyDollarIcon,
     perms: ['expense.view'],
+  },
+  {
+    key: 'tax-fbr',
+    label: 'Tax & FBR',
+    icon: CalculatorIcon,
+    perms: ['setting.view'],
   },
   {
     key: 'accounting',
@@ -97,6 +104,7 @@ export default function FinanceHub() {
         {activeTab === 'cash-drawer' && <CashDrawerPage />}
         {activeTab === 'accounts' && <AccountsPage />}
         {activeTab === 'expenses' && <ExpensesIndex />}
+        {activeTab === 'tax-fbr' && <TaxFbrSettingsTab module="finance" />}
         {activeTab === 'accounting' && <AccountingPage />}
       </Suspense>
     </div>

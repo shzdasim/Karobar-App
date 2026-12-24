@@ -330,7 +330,7 @@ export default function AppRoutes() {
           <Route path="/background-tasks" element={<BackgroundTasksPage />} />
           <Route path="/image-finder" element={<LegacyRedirect to="/products?tab=images" />} />
           <Route path="/user-manual" element={<LegacyRedirect to="/settings#user-manual" />} />
-          <Route path="/print-previews" element={<LegacyRedirect to="/settings#printer" />} />
+          <Route path="/print-previews" element={<LegacyRedirect to="/sale-invoices?tab=settings" />} />
           <Route path="/server-dashboard" element={<LegacyRedirect to="/settings#server-dashboard" />} />
           <Route path="/live-billing" element={<LiveBilling />} />
           <Route path="/sqlite-import" element={<LegacyRedirect to="/data-management?tab=sqlite-import" />} />

@@ -103,9 +103,9 @@ test('settings: wholesale-only option + channel licences load/save', () => {
   assert.match(setting, /Wholesale Only/);
   assert.match(setting, /retail_license_number/);
   assert.match(setting, /wholesale_license_number/);
-  const page = read('resources/js/pages/Setting.jsx');
+  const page = read('resources/js/components/settings/settingsForm.js');
   assert.match(page, /retail_license_number: data\.retail_license_number/);
-  assert.match(page, /fd\.append\("wholesale_license_number"/);
+  assert.match(page, /appendField\(fd, fields, "wholesale_license_number"/);
 });
 
 test('invoice list: All/Retail/Wholesale filter + wholesale-only create', () => {

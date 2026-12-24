@@ -40,7 +40,7 @@ test('Rx enforcement setting: off default, warn, enforce in pharmacy settings', 
   assert.match(setting, /Prescription \(Rx\) Enforcement/);
   assert.match(setting, /Off \(default\)/);
   assert.match(setting, /rx_enforcement_mode/);
-  const page = read('resources/js/pages/Setting.jsx');
+  const page = read('resources/js/components/settings/settingsForm.js');
   assert.match(page, /rx_enforcement_mode: "off"/);
   const ctx = read('resources/js/context/SaleSystemContext.jsx');
   assert.match(ctx, /rxEnforcementMode/);

@@ -38,8 +38,8 @@ test('wiring: route, sidebar, POS, product row, settings, page tabs', () => {
   const products = read('resources/js/pages/Products/index.jsx');
   assert.match(products, /setHomeUseProduct\(p\)/);
   assert.match(products, /HomeUseQuickIssue/);
-  assert.match(read('resources/js/pages/Setting.jsx'), /HomeUseSetting/);
-  assert.match(read('resources/js/pages/Setting.jsx'), /home_issue_pin_threshold/);
+  assert.match(read('resources/js/components/settings/ModuleSettingsPanel.jsx'), /HomeUseSetting/);
+  assert.match(read('resources/js/components/settings/settingsForm.js'), /home_issue_pin_threshold/);
   const page = read('resources/js/pages/HomeUse/index.jsx');
   for (const label of ['Monthly Report', 'Categories', 'Home Customer Migration', 'Quick Issue']) {
     assert.ok(page.includes(label), label);

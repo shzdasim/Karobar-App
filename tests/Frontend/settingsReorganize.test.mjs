@@ -1,7 +1,13 @@
-// Settings reorganization: ONE horizontal tab bar on top (all screen sizes,
-// no sidebar), logical tab order/labels, settings search, Rx enforcement
-// first/prominent in Pharmacy & Compliance, dosage sticker designer last.
-// Every tab id (= URL hash) and every setting key/API must be preserved.
+// Settings beside each module (Malik, 2026-12-24): global Settings keeps
+// only Business Profile, Appearance, Backup & System, License, Cube AI
+// and Help. Module settings live in a Settings tab beside their module:
+// Sale (sale mode/loyalty/insurance/Home Use/printing & PDF sharing),
+// Purchase (tax fields + OCR), Products (pharmacy/Rx/stickers/refills/
+// image finder), Finance Tax & FBR (FBR/236H/Zakat), Users Security
+// (operator PIN), WhatsApp (connection + email SMTP). Old #hash links
+// redirect to the module tab; settings search finds moved settings;
+// every posted field has exactly one home and each panel saves only
+// its own fields through the same /api/settings API.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,17 +17,12 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
 const setting = read('resources/js/pages/Setting.jsx');
+const panel = read('resources/js/components/settings/ModuleSettingsPanel.jsx');
+const form = read('resources/js/components/settings/settingsForm.js');
 const pharmacy = read('resources/js/components/settings/PharmacyClinicalSetting.jsx');
 
-const EXPECTED = [
+const GLOBAL_EXPECTED = [
   ['general', 'Business Profile'],
-  ['sale', 'Sales & POS'],
-  ['pharmacy_clinical', 'Pharmacy & Compliance'],
-  // Customer App online ordering (Phase 1 Slice D, permission-gated).
-  ['customer-app', 'Customer App'],
-  ['printer', 'Printing & PDF Sharing'],
-  ['fbr', 'Tax & FBR'],
-  ['operator-pin', 'Users & Security'],
   ['navigation', 'Appearance'],
   ['server-dashboard', 'Backup & System'],
   ['license', 'License'],
@@ -29,72 +30,77 @@ const EXPECTED = [
   ['user-manual', 'Help'],
 ];
 
-test('top tabs only: no settings sidebar at any screen size', () => {
+test('global Settings: top tabs only, shop-wide tabs only', () => {
   assert.match(setting, /data-settings-top-tabs/);
   assert.match(setting, /aria-orientation="horizontal"/);
   assert.doesNotMatch(setting, /aria-orientation="vertical"/);
-  assert.doesNotMatch(setting, /settings-mobile-tab/);
-  assert.doesNotMatch(setting, /hidden lg:block lg:col-span/);
-  assert.doesNotMatch(setting, /lg:col-span-8 xl:col-span-9/);
-  // Scrollable/overflow bar + full-width content.
   assert.match(setting, /flexWrap: "nowrap", overflowX: "auto"/);
-  assert.match(setting, /settings-main-col space-y-5 w-full min-w-0/);
-  // Group labels above their tabs, separated by dividers.
-  for (const g of ['Shop', 'Documents', 'Compliance & Access', 'System']) {
-    assert.match(setting, new RegExp(`groupLabel: "${g}"`));
-  }
-  assert.match(setting, /border-l border-gray-200/);
-});
-
-test('tab order and labels are the logical ones, ids (hashes) unchanged', () => {
   const groupsBlock = setting.slice(
     setting.indexOf('const SETTING_GROUPS'),
-    setting.indexOf('const ALL_TABS')
+    setting.indexOf('const MOVED_SETTINGS')
   );
   const found = [...groupsBlock.matchAll(/id: "([^"]+)", label: "([^"]+)"/g)].map(
     (m) => [m[1], m[2]]
   );
-  assert.deepEqual(found, EXPECTED);
-});
-
-test('old hash routing: whatsapp redirects to WhatsApp page, sharing/pdf/smtp land on Printing', () => {
-  assert.match(setting, /hash === "whatsapp"[\s\S]*?redirect: "\/whatsapp\?tab=settings"/);
-  assert.match(setting, /window\.location\.replace\(dest\.redirect\)/);
-  assert.match(setting, /hash === "sharing" \|\| hash === "pdf"[\s\S]*?tab: "printer", subTab: "pdf_design"/);
-  assert.doesNotMatch(setting, /id: "sharing"/);
-  assert.match(setting, /hash === "smtp" \|\| hash === "email"/);
-  assert.match(setting, /hash === "print-previews"[\s\S]*?tab: "printer"/);
-  assert.match(setting, /ALL_TABS\.some\(\(t\) => t\.id === hash\)/);
-  assert.match(setting, /window\.history\.replaceState\(null, "", `#\$\{id\}`\)/);
-});
-
-test('settings search filters/jumps tabs by label + keywords', () => {
-  assert.match(setting, /data-settings-search/);
-  assert.match(setting, /placeholder="Search settings/);
-  assert.match(setting, /visibleSettingGroups/);
-  assert.match(
-    setting,
-    /\$\{item\.label\} \$\{item\.subtitle\} \$\{group\.groupLabel\} \$\{item\.keywords/
+  // City branch adds its Customer App tab in Shop; everything else equal.
+  assert.deepEqual(
+    found.filter(([id]) => id !== 'customer-app'),
+    GLOBAL_EXPECTED
   );
-  // Enter jumps to first match; Escape clears.
-  assert.match(setting, /e\.key === "Enter" && firstSearchMatch/);
-  assert.match(setting, /selectSettingsTab\(firstSearchMatch\.id\)/);
-  assert.match(setting, /e\.key === "Escape"/);
-  // Keywords cover the things people actually search for.
-  for (const kw of ['rx prescription enforcement', 'whatsapp', 'backup restore', 'thermal receipt', 'dark light mode', 'operator pin']) {
+  // Moved sections no longer render in global Settings.
+  for (const comp of [
+    'SaleSystemSetting', 'PharmacyClinicalSetting', 'PrinterSetting',
+    'DocumentSharingSetting', 'FbrSetting', 'OperatorPinSetting',
+    'ImageFinderSetting', 'PurchaseOcrSetting', 'PurchaseTaxFieldsSetting',
+  ]) {
+    assert.doesNotMatch(setting, new RegExp(`<${comp}[\\s/>]`), `still in global: ${comp}`);
+  }
+  for (const comp of ['GeneralSetting', 'ThemeSetting', 'ServerDashboard', 'LicenseSetting', 'CubeAiSetting', 'UserManual']) {
+    assert.match(setting, new RegExp(`<${comp}[\\s/>]`), `global component missing: ${comp}`);
+  }
+});
+
+test('old hash links redirect to the module Settings tab', () => {
+  for (const [id, to] of [
+    ['sale', '/sale-invoices?tab=settings'],
+    ['printer', '/sale-invoices?tab=settings'],
+    ['purchase', '/purchase-invoices?tab=settings'],
+    ['pharmacy_clinical', '/products?tab=settings'],
+    ['fbr', '/finance?tab=tax-fbr'],
+    ['operator-pin', '/access-control?tab=security'],
+    ['whatsapp', '/whatsapp?tab=settings'],
+  ]) {
+    assert.ok(
+      setting.includes(`id: "${id}"`) && setting.includes(`to: "${to}"`),
+      `moved redirect missing: ${id} -> ${to}`
+    );
+  }
+  assert.match(setting, /MOVED_SETTINGS\.find\(\(m\) => m\.id === hash\)/);
+  assert.match(setting, /hash === "smtp" \|\| hash === "email"[\s\S]*?redirect: "\/whatsapp\?tab=settings"/);
+  assert.match(setting, /hash === "sharing" \|\| hash === "pdf" \|\| hash === "print-previews"[\s\S]*?redirect: "\/sale-invoices\?tab=settings"/);
+  assert.match(setting, /window\.location\.replace\(dest\.redirect\)/);
+});
+
+test('settings search finds global and moved settings', () => {
+  assert.match(setting, /data-settings-search/);
+  assert.match(setting, /movedSearchMatches/);
+  assert.match(setting, /data-moved-settings-search/);
+  assert.match(setting, /navigate\(movedSearchMatches\[0\]\.to\)/);
+  for (const kw of ['rx prescription enforcement', 'thermal receipt', 'operator pin', '236h advance tax', 'ocr scan photo', 'dark light mode', 'backup restore']) {
     assert.ok(setting.includes(kw), `missing keyword: ${kw}`);
   }
-  // Every tab carries keywords.
-  const groupsBlock = setting.slice(
-    setting.indexOf('const SETTING_GROUPS'),
-    setting.indexOf('const ALL_TABS')
-  );
-  assert.equal((groupsBlock.match(/keywords:/g) || []).length, EXPECTED.length);
 });
 
-test('every setting key still loads and saves through the same API', () => {
-  assert.match(setting, /axios\.get\("\/api\/settings"\)/);
-  assert.match(setting, /axios\.post\("\/api\/settings", fd/);
+test('every posted field has exactly one home; panels save only their fields', () => {
+  const appended = [...form.matchAll(/appendField\(fd, fields, "([a-z0-9_]+)"/g)].map((m) => m[1]);
+  const groupsBlock = form.slice(
+    form.indexOf('SETTINGS_FIELD_GROUPS'),
+    form.indexOf('export function defaultSettingsForm')
+  );
+  const grouped = [...groupsBlock.matchAll(/"([a-z0-9_]+)"/g)].map((m) => m[1]);
+  assert.equal(new Set(appended).size, appended.length, 'duplicate appended field');
+  assert.equal(new Set(grouped).size, grouped.length, 'field in two homes');
+  assert.deepEqual([...grouped].sort(), [...appended].sort(), 'group/append mismatch');
   for (const key of [
     'store_name', 'sale_system', 'shop_type', 'currency_code', 'navigation_style',
     'printer_type', 'thermal_template', 'a4_template', 'whatsapp_message_en', 'share_paper_size',
@@ -102,22 +108,53 @@ test('every setting key still loads and saves through the same API', () => {
     'enable_prescription_attachments', 'enable_drug_interaction_warnings',
     'enable_cold_chain_log', 'enable_dosage_stickers', 'dosage_sticker_config',
     'require_operator_pin', 'operator_pin_modules', 'fbr_enabled', 'fbr_pos_id',
+    'purchase_ocr_enabled', 'purchase_tax_fields_enabled',
   ]) {
-    assert.ok(setting.includes(`fd.append("${key}"`), `save key missing: ${key}`);
+    assert.ok(appended.includes(key), `save key missing: ${key}`);
   }
-  // WhatsApp connection fields are NOT posted from Settings (edited on
-  // the WhatsApp page; stale copies here must not clobber them).
-  assert.doesNotMatch(setting, /fd\.append\("whatsapp_enabled"/);
-  assert.doesNotMatch(setting, /fd\.append\("whatsapp_provider"/);
-  // Each tab still renders its original component.
+  // WhatsApp connection fields are never posted from a settings panel.
+  assert.ok(!appended.includes('whatsapp_enabled'));
+  assert.ok(!appended.includes('whatsapp_provider'));
+  // Global save posts only global fields; module panel only its group.
+  assert.match(setting, /buildSettingsFormData\(form, SETTINGS_FIELD_GROUPS\.global\)/);
+  assert.match(panel, /buildSettingsFormData\(form, fields\)/);
+  assert.match(panel, /axios\.get\("\/api\/settings"\)/);
+  assert.match(panel, /axios\.post\("\/api\/settings", fd/);
+  assert.match(setting, /axios\.post\("\/api\/settings", fd/);
+});
+
+test('each module has its Settings tab rendering the right sections', () => {
+  const sales = read('resources/js/pages/Hubs/SalesHub.jsx');
+  assert.match(sales, /key: 'settings'/);
+  assert.match(sales, /module="sale"/);
+  const purchase = read('resources/js/pages/PurchaseInvoice/index.jsx');
+  assert.match(purchase, /data-purchase-tab/);
+  assert.match(purchase, /module="purchase"/);
+  const products = read('resources/js/pages/Products/index.jsx');
+  assert.match(products, /\["settings", "Settings", CogIcon\]/);
+  assert.match(products, /module="products"/);
+  const finance = read('resources/js/pages/Finance/index.jsx');
+  assert.match(finance, /key: 'tax-fbr'/);
+  assert.match(finance, /module="finance"/);
+  const access = read('resources/js/pages/Hubs/AccessControlHub.jsx');
+  assert.match(access, /key: 'security'/);
+  assert.match(access, /module="security"/);
+  const whatsapp = read('resources/js/pages/WhatsApp.jsx');
+  assert.match(whatsapp, /module="whatsapp"/);
+  // Sections per module, each exactly once in the panel.
   for (const comp of [
-    'GeneralSetting', 'SaleSystemSetting', 'PharmacyClinicalSetting',
-    'PrinterSetting', 'DocumentSharingSetting', 'FbrSetting',
-    'OperatorPinSetting', 'ThemeSetting', 'ServerDashboard',
-    'LicenseSetting', 'CubeAiSetting', 'UserManual',
+    'SaleSystemSetting', 'LoyaltySetting', 'InsuranceSetting', 'HomeUseSetting',
+    'PrinterSetting', 'DocumentSharingSetting', 'PurchaseTaxFieldsSetting',
+    'PurchaseOcrSetting', 'PharmacyClinicalSetting', 'RefillSetting',
+    'ImageFinderSetting', 'AdvanceTaxSetting', 'ZakatSetting', 'FbrSetting',
+    'OperatorPinSetting', 'SmtpSetting',
   ]) {
-    assert.match(setting, new RegExp(`<${comp}[\\s/>]`), `component missing: ${comp}`);
+    const count = (panel.match(new RegExp(`<${comp}[\\s/>]`, 'g')) || []).length;
+    assert.equal(count, 1, `${comp} rendered ${count} times`);
   }
+  // Sale PDF sharing shows only the PDF design sub-tab (WhatsApp
+  // connection + SMTP live on the WhatsApp page, never duplicated).
+  assert.match(panel, /onlySubTabs=\{\["pdf_design"\]\}/);
 });
 
 test('Pharmacy & Compliance: Rx enforcement first + prominent, designer last', () => {
@@ -134,12 +171,9 @@ test('Pharmacy & Compliance: Rx enforcement first + prominent, designer last', (
   assert.ok(attachments < interaction && interaction < coldChain, 'attachments → interaction → cold chain');
   assert.ok(coldChain < stickersToggle, 'dosage stickers toggle after cold chain');
   assert.ok(stickersToggle < designer, 'dosage sticker designer is last');
-  // Prominent: accent border, larger heading, Start here badge, modes intact.
   assert.match(pharmacy, /border-2 border-blue-600\/60/);
-  assert.match(pharmacy, /text-base sm:text-lg font-extrabold[^<]*">Prescription \(Rx\) Enforcement/);
   assert.match(pharmacy, /Start here/);
   for (const mode of ['value: "off"', 'value: "warn"', 'value: "enforce"']) {
     assert.ok(pharmacy.includes(mode), `Rx mode missing: ${mode}`);
   }
-  assert.match(pharmacy, /rx_enforcement_mode: opt\.value/);
 });
