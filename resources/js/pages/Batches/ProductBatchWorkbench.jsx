@@ -92,7 +92,6 @@ export default function ProductBatchWorkbench() {
 
   // Batch Editor Form State (Add / Edit)
   const [editingBatchId, setEditingBatchId] = useState(null);
-  useDirtyFormGuard({ id: editingBatchId ? `batch-edit-${editingBatchId}` : "batch-create", label: editingBatchId ? "Edit Batch" : "New Batch", value: batchForm, setValue: setBatchForm, baselineKey: String(editingBatchId || "create") });
   const [savingBatch, setSavingBatch] = useState(false);
   const [batchForm, setBatchForm] = useState({
     batch_number: "",
@@ -103,6 +102,9 @@ export default function ProductBatchWorkbench() {
     storage_location_id: "",
     rack: "",
   });
+  // Guard must be registered AFTER batchForm is declared — referencing it
+  // above its useState is a TDZ ReferenceError that crashed /batches.
+  useDirtyFormGuard({ id: editingBatchId ? `batch-edit-${editingBatchId}` : "batch-create", label: editingBatchId ? "Edit Batch" : "New Batch", value: batchForm, setValue: setBatchForm, baselineKey: String(editingBatchId || "create") });
 
   // Global All-Products Batch Directory State (bottom table)
   const [globalLoading, setGlobalLoading] = useState(false);
