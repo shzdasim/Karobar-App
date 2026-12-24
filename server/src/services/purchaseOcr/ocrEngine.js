@@ -1,3 +1,4 @@
+// Invoice OCR rigorous second read build
 'use strict';
 // Purchase-invoice OCR engine (Phase 1 backend): PP-OCRv6-small det+rec
 // + v5 arabic rec dual-read, fully offline ONNX. Node port of
