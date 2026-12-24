@@ -780,9 +780,25 @@ async function extractPdfImages(buffer, { maxImages = 6 } = {}) {
   };
 }
 
+// Rotate a photo by whole quarter-turns (90 / -90 / 180). Phone
+// canvas conversion can strip EXIF orientation, leaving a sideways
+// JPEG the table parser reads as 0 rows (Al Aziz, 2026-12-24); the
+// scan route retries those pages rotated. EXIF is applied first so
+// a correctly-tagged photo is never double-rotated.
+async function rotateImage(buffer, degrees) {
+  let sharp;
+  try {
+    sharp = require('sharp');
+  } catch (_) {
+    throw new Error('sharp is not installed in this build (purchase OCR unavailable).');
+  }
+  return sharp(buffer).rotate().rotate(degrees)
+    .jpeg({ quality: 92 }).toBuffer();
+}
+
 module.exports = {
   MODELS_DIR, MODEL_FILES, modelsPresent, modelsSource, engineReady, loadSessions, warmup,
-  ocrImage, extractPdfText, extractPdfImages, detBoxes,
+  ocrImage, rotateImage, extractPdfText, extractPdfImages, detBoxes,
   chooseDetMax, isArabicCandidate,
   _internals: { bilinearCropToTensor, ctcDecode, recWidth, undoPredictor, recognizeBatch, secondReads, scanPdfStreams, REC_H },
 };

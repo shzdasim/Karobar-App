@@ -65,25 +65,40 @@ function readJson(r){
 }
 // iPhone photos are often HEIC and can be very large. Safari can
 // decode them, so convert to a right-sized JPEG on the phone first.
+// Orientation MUST be applied during conversion: drawing the raw
+// sensor pixels to canvas strips EXIF orientation and sends a
+// sideways invoice the computer cannot read (2026-12-24). Ask the
+// browser for an orientation-corrected bitmap; if that fails, send
+// a JPEG/PNG original unchanged (the server applies EXIF itself).
 // PDFs and anything the browser cannot decode go as-is; the server
-// still checks the real file type.
+// still checks the real file type, and auto-rotates as a backstop.
 function prepare(file){
   if (!file.type || file.type.indexOf('image/') !== 0) return Promise.resolve(file);
+  function draw(source, w, h){
+    return new Promise(function(resolve){
+      try {
+        var scale = Math.min(1, 3200 / Math.max(w, h));
+        var canvas = document.createElement('canvas');
+        canvas.width = Math.round(w * scale);
+        canvas.height = Math.round(h * scale);
+        canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(function(blob){
+          resolve(blob && blob.size ? blob : file);
+        }, 'image/jpeg', 0.9);
+      } catch (e) { resolve(file); }
+    });
+  }
+  if (window.createImageBitmap) {
+    return createImageBitmap(file, {imageOrientation:'from-image'})
+      .then(function(bitmap){ return draw(bitmap, bitmap.width, bitmap.height); })
+      .catch(function(){ return file; });
+  }
   var url = URL.createObjectURL(file);
   return new Promise(function(resolve){
     var img = new Image();
     img.onload = function(){
-      try {
-        var scale = Math.min(1, 2400 / Math.max(img.naturalWidth, img.naturalHeight));
-        var canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.naturalWidth * scale);
-        canvas.height = Math.round(img.naturalHeight * scale);
-        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-        URL.revokeObjectURL(url);
-        canvas.toBlob(function(blob){
-          resolve(blob && blob.size ? blob : file);
-        }, 'image/jpeg', 0.85);
-      } catch (e) { URL.revokeObjectURL(url); resolve(file); }
+      URL.revokeObjectURL(url);
+      draw(img, img.naturalWidth, img.naturalHeight).then(resolve);
     };
     img.onerror = function(){ URL.revokeObjectURL(url); resolve(file); };
     img.src = url;
