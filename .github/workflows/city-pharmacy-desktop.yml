@@ -39,7 +39,9 @@ permissions:
 
 concurrency:
   group: city-pharmacy-desktop
-  cancel-in-progress: false
+  # A newer push cancels the older run: chunked pushes must not queue
+  # behind (or race) a superseded desktop build.
+  cancel-in-progress: true
 
 jobs:
   prepare:
@@ -57,12 +59,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            platform: mac
+          # Windows only while mac/Linux are paused (see build-mac-linux).
           - os: windows-latest
             platform: win
-          - os: ubuntu-latest
-            platform: linux
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout city-pharmacy
@@ -99,6 +98,74 @@ jobs:
             Write-Host "skipping: scripts/fetch-winsw.ps1 not found"
           }
           
+      - name: Build Electron package (${{ matrix.platform }}, City channel)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        # Channel identity lives in electron-builder.city.yml (extends
+        # electron-builder.yml). No -c.* CLI overrides: run #1 failed on
+        # Windows because PowerShell mangled the quoted overrides, and
+        # the run #2 shell:bash workaround still routes a spaced
+        # productName through Git Bash -> npx.cmd shim re-parsing.
+        # A plain command needs no shell override on any OS.
+        run: npx electron-builder --${{ matrix.platform }} --config electron-builder.city.yml --publish never
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: city-pharmacy-desktop-${{ matrix.platform }}
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/*.exe
+            release/*.AppImage
+            release/*.deb
+            release/*.blockmap
+          if-no-files-found: error
+
+  # PAUSED (Malik, 2026-12-24): macOS + Linux builds are paused on both
+  # branches -- only the Windows PC build + PC patch are needed now, and
+  # macOS runner capacity failures were blocking the whole release
+  # (release needed every matrix leg). Definitions kept intact below.
+  # RE-ENABLE: delete the `if: false` line, add build-mac-linux to the
+  # release job's needs, and remove the frozen-asset keeps (*.dmg etc.)
+  # from the stale-asset cleanup so old mac/Linux installers rotate again.
+  build-mac-linux:
+    if: false
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform: mac
+          - os: ubuntu-latest
+            platform: linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout city-pharmacy
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Sync package version
+        run: npm version "${{ needs.prepare.outputs.version }}" --no-git-tag-version --allow-same-version
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Install server production dependencies
+        working-directory: server
+        run: npm ci --omit=dev
+
+      - name: Build React frontend
+        run: npm run build
+
       - name: Build Electron package (${{ matrix.platform }}, City channel)
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
@@ -184,6 +251,8 @@ jobs:
           if-no-files-found: error
 
   release:
+    # Windows + patch only while mac/Linux are paused: this job must
+    # never wait on a macOS/Linux runner again.
     needs: [prepare, build, build-patch]
     runs-on: ubuntu-latest
     steps:
@@ -218,6 +287,10 @@ jobs:
             --jq '.assets[] | [.id, .name] | @tsv' | while IFS="$(printf '\t')" read -r id name; do
             case "$name" in
               karobar-patch.tar.gz|patch-manifest.json) continue ;;
+              # mac/Linux paused: keep the last published mac/Linux
+              # installers frozen. Remove this keep when
+              # build-mac-linux is re-enabled.
+              *.dmg|*.zip|*.AppImage|*.deb) continue ;;
             esac
             case "$name" in *"$VERSION"*) continue ;; esac
             echo "Deleting stale asset: $name"
