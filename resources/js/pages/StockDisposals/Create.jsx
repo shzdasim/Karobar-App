@@ -7,16 +7,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
-import {
-  ShieldExclamationIcon,
-  PlusIcon,
-  TrashIcon,
-  ClockIcon,
-  FireIcon,
-  ArrowLeftIcon,
-  CheckCircleIcon,
-  ExclamationTriangleIcon,
-} from "@heroicons/react/24/solid";
+import { IconShieldExclamation as ShieldExclamationIcon, IconPlus as PlusIcon, IconTrash as TrashIcon, IconClock as ClockIcon, IconFlame as FireIcon, IconArrowLeft as ArrowLeftIcon, IconCircleCheck as CheckCircleIcon, IconAlertTriangle as ExclamationTriangleIcon } from "@tabler/icons-react";
 import { useTheme } from "@/context/ThemeContext";
 import { useCurrency } from "@/context/CurrencyContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";

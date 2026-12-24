@@ -6,7 +6,7 @@ import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 import { lazy, Suspense, useEffect, useRef, useState, useMemo } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import axios from "axios";
-import { TrashIcon, PlusIcon, CheckIcon } from "@heroicons/react/24/outline";
+import { IconTrash as TrashIcon, IconPlus as PlusIcon, IconCheck as CheckIcon } from "@tabler/icons-react";
 import toast from "react-hot-toast";
 import ProductSearchInput from "../../components/ProductSearchInput.jsx";
 import TaxedItemChip from "../../components/TaxedItemChip.jsx";

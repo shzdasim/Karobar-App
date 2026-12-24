@@ -2,11 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import {
-  ArrowLeftIcon,
-  PencilSquareIcon,
-  BuildingStorefrontIcon,
-} from "@heroicons/react/24/solid";
+import { IconArrowLeft as ArrowLeftIcon, IconPencil as PencilSquareIcon, IconBuildingStore as BuildingStorefrontIcon } from "@tabler/icons-react";
 import SupplierForm from "./SupplierForm.jsx";
 import { ExpiryIntimationTable } from "@/components/ExpiryReturnPolicyFields.jsx";
 import { usePermissions } from "@/api/usePermissions.js";

@@ -13,22 +13,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from "react"
 import axios from "axios";
 import toast from "react-hot-toast";
 import { useNavigate } from "react-router-dom";
-import {
-  ServerStackIcon,
-  ArrowLeftIcon,
-  ComputerDesktopIcon,
-  ArrowPathIcon,
-  CheckCircleIcon,
-  XCircleIcon,
-  ExclamationTriangleIcon,
-  CircleStackIcon,
-  CpuChipIcon,
-  ShieldCheckIcon,
-  CloudArrowDownIcon,
-  CloudArrowUpIcon,
-  ClockIcon,
-  TrashIcon,
-} from "@heroicons/react/24/solid";
+import { IconServer2 as ServerStackIcon, IconArrowLeft as ArrowLeftIcon, IconDeviceDesktop as ComputerDesktopIcon, IconRefresh as ArrowPathIcon, IconCircleCheck as CheckCircleIcon, IconCircleX as XCircleIcon, IconAlertTriangle as ExclamationTriangleIcon, IconDatabase as CircleStackIcon, IconCpu as CpuChipIcon, IconShieldCheck as ShieldCheckIcon, IconCloudDownload as CloudArrowDownIcon, IconCloudUpload as CloudArrowUpIcon, IconClock as ClockIcon, IconTrash as TrashIcon } from "@tabler/icons-react";
 import { GlassCard, GlassSectionHeader, GlassBtn } from "@/components/Glass";
 import { usePermissions } from "@/api/usePermissions";
 import SqliteImportPage from "@/pages/SqliteImportPage.jsx";
