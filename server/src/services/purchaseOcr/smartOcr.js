@@ -184,6 +184,20 @@ function needsSmartHelp(reviewOut) {
 
 // Parse MiniCPM table output (OTSL <fcel> cells or markdown) into
 // per-row candidate amounts. Candidates only — solver decides.
+//
+// Candidate filtering (Malik 2026-12-25, all-14-invoice forced test):
+// Smart reads EVERY number on the row — serial, supplier code, batch
+// fragments, expiry month/year/day, qty, pack size, strength — and
+// attaching all of them as special prices polluted the solver
+// (Hafiz specials destroyed, Sameel Caricef 344.25 -> 283 from its
+// batch 283P059). So a Smart number is only a candidate when it is
+// money-like and cannot be explained by a known row field. Old OCR
+// specials keep their existing (trusted) path; Smart candidates are
+// tagged separately (row.smart_prices) and the solver applies
+// stricter rules to them (exact total proof or very close saved
+// price; never a partial match, never a lone guess).
+const FOOTER_NAME = /gross|adjustment|advance tax|net receivable|pak rupees|sub ?total|grand total|total items|amount in words/i;
+
 function parseSmartCandidates(text) {
   const rows = [];
   const lines = String(text || '')
@@ -195,16 +209,29 @@ function parseSmartCandidates(text) {
       : line.split('|').map((c) => c.trim()).filter(Boolean);
     if (cells.length < 2) continue;
     const name = cells.find((c) => /[A-Za-z]{3,}/.test(c) && !/description|product|item|batch|expiry|qty|rate|amount|total/i.test(c));
-    if (!name) continue;
-    const numbers = [];
-    for (const cell of cells) {
-      if (cell === name) continue;
+    if (!name || FOOTER_NAME.test(name)) continue;
+    const candidates = [];
+    cells.forEach((cell, cellIndex) => {
+      if (cell === name) return;
+      // Date cells (2028-07-30, 07/2028, Sep-28): no money inside.
+      if (/\b20\d{2}\b/.test(cell) || /^\d{1,2}[-/]\d{2,4}$|^\d{1,2}\.\d{4}$/.test(cell) ||
+          /^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i.test(cell)) return;
+      // Alphanumeric cells are batch/pack/strength (283P059, 1*S,
+      // 120ML, 50MG) or deal text (2+1) — never a plain price.
+      if (/[A-Za-z]/.test(cell) || /^\d+\s*\+\s*\d+$/.test(cell)) return;
       for (const m of cell.replace(/,/g, '').matchAll(/\d+(?:\.\d{1,2})?/g)) {
         const v = Number(m[0]);
-        if (v > 0 && v < 1000000) numbers.push(v);
+        if (!(v > 0 && v < 1000000)) continue;
+        const decimal = m[0].includes('.');
+        // First cell before the name is serial/supplier code unless
+        // it is written as money (51.00).
+        if (cellIndex === 0 && cells.indexOf(name) > 0 && !decimal) continue;
+        candidates.push({ value: v, raw: m[0], decimal, cell: cellIndex });
       }
+    });
+    if (candidates.length) {
+      rows.push({ name, numbers: candidates.map((c) => c.value), candidates });
     }
-    if (numbers.length) rows.push({ name, numbers });
   }
   return rows;
 }
@@ -214,31 +241,116 @@ function nameTokens(s) {
     .split(/\s+/).filter((t) => t.length >= 3));
 }
 
-// Attach candidate amounts to parsed rows as special_prices so the
-// existing total solver can pick the combination that matches the
-// printed total. Never overwrites printed rate/amount directly.
+function digitRuns(s) {
+  return (String(s || '').match(/\d+(?:\.\d+)?/g) || []).map(Number);
+}
+
+// Every number already explained by this row: serial position, qty,
+// bonus/deal, pack, discount/tax amounts and percents, printed
+// rate/MRP/amount/net (and unit-price lookalikes), batch fragments,
+// expiry components, strength/pack numbers in the product name and
+// supplier-code numbers in the Smart row name.
+function explainedNumbers(row, index, smartName) {
+  const set = new Set();
+  const add = (v) => {
+    const n = Number(v);
+    if (Number.isFinite(n)) set.add(Math.round(n * 100));
+  };
+  add(index + 1); // serial
+  for (const k of ['qty', 'bonus', 'pack', 'disc_pct', 'disc_amt', 'gst',
+    'gst_pct', 'further', 'further_pct', 'add_gst', 'adv', 'mrp', 'tp',
+    'amount', 'net']) add(row[k]);
+  for (const v of row.bonus_candidates || []) add(v);
+  if (row.bonus_deal) { add(row.bonus_deal.buy); add(row.bonus_deal.free); }
+  for (const v of row.special_prices || []) add(v);
+  for (const v of digitRuns(row.batch)) add(v);
+  for (const v of digitRuns(row.expiry)) {
+    add(v); add(2000 + v); // 7-28 -> month 7, year 28 and 2028
+    add(Math.floor((2000 + v) / 10)); // truncated year fragment 202
+  }
+  for (const v of digitRuns(row.invoice_name)) add(v);
+  for (const v of digitRuns(smartName)) add(v);
+  const pack = Math.max(1, Number(row.pack) || 1);
+  if (pack > 1) { add((Number(row.tp) || 0) / pack); add((Number(row.mrp) || 0) / pack); }
+  if (Number(row.qty) > 0) {
+    add((Number(row.amount) || 0) / Number(row.qty));
+    add((Number(row.net) || 0) / Number(row.qty));
+  }
+  return set;
+}
+
+// Bare integers that are structural on pharmacy invoices (pack
+// counts, expiry day, tablet counts) unless written as money.
+const STRUCTURAL_INTEGERS = new Set([14, 15, 20, 27, 28, 29, 30, 31]);
+
+function plausibleSmartCandidate(cand, row, explained) {
+  const v = cand.value;
+  const tp = Number(row.tp) || 0;
+  if (!(v > 10)) return false; // serial/qty/bonus ambiguity
+  if (v >= 2020 && v <= 2039) return false; // expiry year
+  if (explained.has(Math.round(v * 100))) return false;
+  if (!cand.decimal && STRUCTURAL_INTEGERS.has(v)) return false;
+  // A special price must be a real discount on the printed rate,
+  // not a tiny structural number beside a large rate.
+  if (tp > 0 && (v >= tp * 0.98 || v < tp * 0.05)) return false;
+  return true;
+}
+
+// Attach filtered Smart candidate amounts to parsed rows as
+// row.smart_prices (separate provenance from old-OCR specials) so
+// the total solver can pick only a combination that proves itself
+// against the printed total. Never overwrites printed rate/amount.
+const GENERIC_TOKENS = new Set(['TAB', 'TABS', 'TABLET', 'TABLETS', 'CAP',
+  'CAPSULE', 'CAPSULES', 'SYRUP', 'SYP', 'SUSP', 'SUSPENSION', 'INJ',
+  'INJECTION', 'SOLUTION', 'ORAL', 'LIQUID', 'DROPS', 'CREAM', 'OINTMENT',
+  'PLUS', 'FORTE', 'ADVANCE', 'PAK', 'MG', 'ML', 'MCG', 'GM']);
+
 function attachCandidates(parsedRows, smartRows) {
   let attached = 0;
-  for (const row of parsedRows) {
+  parsedRows.forEach((row, index) => {
     const tokens = nameTokens(row.invoice_name);
+    // Distinctive tokens only for identity: TAB/TABLETS/SYRUP ties
+    // attached one Smart row to every tablet row in the 14-invoice
+    // replay (Al Aziz, Sameel 0118866, Premier).
+    const distinctive = [...tokens].filter((t) => t.length >= 3 && !GENERIC_TOKENS.has(t));
+    if (!distinctive.length) return;
     let best = null; let bestScore = 0;
     for (const sr of smartRows) {
       const st = nameTokens(sr.name);
-      let score = 0;
-      for (const t of tokens) if (st.has(t)) score++;
+      const dScore = distinctive.filter((t) => st.has(t)).length;
+      if (!dScore) continue;
+      const score = dScore * 10 + [...tokens].filter((t) => st.has(t)).length;
       if (score > bestScore) { bestScore = score; best = sr; }
     }
-    if (!best || bestScore === 0) continue;
-    const existing = new Set([...(row.special_prices || []), row.tp, row.mrp, row.amount, row.net]
-      .filter((v) => v != null).map((v) => Math.round(Number(v) * 100)));
-    const fresh = [...new Set(best.numbers)]
-      .filter((v) => !existing.has(Math.round(v * 100)) && v !== row.qty && v !== row.bonus);
-    if (!fresh.length) continue;
-    row.special_prices = [...(row.special_prices || []), ...fresh];
+    if (!best) return;
+    // Merge only duplicate Smart rows of the same product (Hafiz
+    // Shine-D printed twice, merged by old parser to qty 30).
+    const norm = (x) => String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const matched = smartRows.filter((sr) => norm(sr.name) === norm(best.name));
+    const explained = explainedNumbers(row, index, best.name);
+    const byValue = new Map();
+    for (const sr of matched) {
+      const cands = sr.candidates && sr.candidates.length
+        ? sr.candidates
+        : (sr.numbers || []).map((v) => ({ value: v, decimal: !Number.isInteger(v) }));
+      for (const cand of cands) {
+        if (!plausibleSmartCandidate(cand, row, explained)) continue;
+        const key = Math.round(cand.value * 100);
+        if (!byValue.has(key) || cand.decimal) byValue.set(key, cand);
+      }
+    }
+    // Cap per row, money-written candidates first, so a dense page
+    // cannot explode the solver's combination search.
+    const fresh = [...byValue.values()]
+      .sort((a, b) => (b.decimal - a.decimal) || (a.value - b.value))
+      .slice(0, 4)
+      .map((c) => c.value);
+    if (!fresh.length) return;
+    row.smart_prices = [...new Set([...(row.smart_prices || []), ...fresh])];
     row.flags = [...(row.flags || []),
       'Smart OCR read extra amount(s) on this row — picked only if the printed total matches'];
     attached++;
-  }
+  });
   return attached;
 }
 

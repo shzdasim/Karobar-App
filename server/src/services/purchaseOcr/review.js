@@ -544,7 +544,11 @@ async function buildReview(parsed, { supplierId = null } = {}) {
       advInNet: parsed.invoice.adv_in_net,
       billDiscount: parsed.invoice.bill_discount ?? null,
     });
-  if (specialResult.totalMatched) {
+  if (specialResult.totalMatched && specialResult.partial) {
+    warnings.push(
+      `special prices picked as the closest match to ${specialResult.evidence} — ` +
+      'remaining difference still to check, totals do not fully agree');
+  } else if (specialResult.totalMatched) {
     warnings.push(
       `special prices picked so the rows match ${specialResult.evidence} — ` +
       'totals now agree, no manual discount needed');
@@ -579,6 +583,7 @@ async function buildReview(parsed, { supplierId = null } = {}) {
       mrp: row.mrp ?? null, tp: row.tp ?? null,
       printed_tp: row.printed_tp ?? null,
       special_prices: row.special_prices || [],
+      smart_prices: row.smart_prices || [],
       qty: row.qty ?? null, bonus: row.bonus ?? 0,
       batch: row.batch ?? null, expiry: row.expiry ?? null,
       amount: row.amount ?? null, disc_pct: row.disc_pct ?? 0,
