@@ -81,14 +81,22 @@ function applySpecialPrices(entries, rawTargets) {
       // A stray unit price (tp/pack) is not a special pack price.
       .filter(({ v }) => !(pack > 1 && Math.abs(v - tp / pack) <= Math.max(0.5, (tp / pack) * 0.05)))
       .map(({ v, from, smart }) => {
-        const saving = r2(qty * (tp - v) * (1 - (Number(row.disc_pct) || 0) / 100));
+        const adjSaving = r2(qty * (tp - v) * (1 - (Number(row.disc_pct) || 0) / 100));
+        // Special rate already inside printed Amount (Amount =
+        // qty x special, Gross/Adjustment printed separately):
+        // picking it changes TP only, never amount/net again.
+        const alreadyApplied = Math.abs(amount - qty * v *
+          (1 - (Number(row.disc_pct) || 0) / 100)) <= Math.max(1.5, amount * 0.01) &&
+          amount < qty * tp - Math.max(1.5, amount * 0.01);
+        const saving = alreadyApplied ? 0 : adjSaving;
         // Distance to the closest saved price (tie-break only).
         let dCand = null; let savedHit = null;
         for (const s of saved) {
           const d = Math.abs(v - s) / s;
           if (dCand == null || d < dCand) { dCand = d; savedHit = s; }
         }
-        return { value: v, saving, netSaving: r2(saving * (1 + taxRatio)),
+        return { value: v, saving, adjSaving, alreadyApplied,
+          netSaving: r2(saving * (1 + taxRatio)),
           dCand, saved: savedHit, repairedFrom: from, smart: Boolean(smart) };
       });
   });
@@ -107,7 +115,8 @@ function applySpecialPrices(entries, rawTargets) {
   for (const { row } of entries) {
     if (row.net == null || row.amount == null) continue;
     baseSum += Number(row.amount) - (Number(row.disc_amt) || 0) +
-      (Number(row.gst) || 0) + (Number(row.further) || 0) + (Number(row.add_gst) || 0);
+      (Number(row.gst) || 0) + (Number(row.further) || 0) +
+      (Number(row.add_gst) || 0) - (Number(row.wht) || 0);
     netSum += Number(row.net);
     advSum += Number(row.adv) || 0;
   }
@@ -147,21 +156,22 @@ function applySpecialPrices(entries, rawTargets) {
     equations.push({ label: `printed net ${printedNet}`,
       kind: 'net', target: printedNet, weight: 2 });
   }
-  const predicted = (saving, netSaving) => ({
+  const predicted = (saving, netSaving, amountSaving = saving) => ({
     saving,
     total: r2(currentNet - netSaving - billDiscount +
       advAddOn - netSaving * advRate),
-    amount: r2(currentAmount - saving),
+    amount: r2(currentAmount - amountSaving),
     net: r2(currentNet - netSaving),
   });
-  const errorOf = (saving, netSaving) => {
-    const p = predicted(saving, netSaving);
+  const errorOf = (saving, netSaving, amountSaving = saving) => {
+    const p = predicted(saving, netSaving, amountSaving);
     let err = 0; let worst = 0;
     for (const eq of equations) {
       // Adjustment may be printed on goods saving or on net saving
       // (GST included) depending on the supplier — either proves it.
       const e = eq.kind === 'saving'
-        ? Math.min(Math.abs(saving - eq.target), Math.abs(netSaving - eq.target))
+        ? Math.min(Math.abs(saving - eq.target), Math.abs(netSaving - eq.target),
+            Math.abs(amountSaving - eq.target))
         : Math.abs(p[eq.kind] - eq.target);
       err += e * eq.weight;
       worst = Math.max(worst, e - tolFor(eq.target));
@@ -194,13 +204,13 @@ function applySpecialPrices(entries, rawTargets) {
     })) + Math.max(...equations.map((eq) => tolFor(eq.target))) + 1;
     const combos = [];
     let visited = 0;
-    const search = (k, saving, netSaving, chosen) => {
+    const search = (k, saving, netSaving, chosen, amountSaving = saving) => {
       if (visited > 400000) return;
       visited += 1;
       if (saving > maxSaving && netSaving > maxSaving) return;
       if (k === idx.length) {
         if (!chosen.length) return;
-        const { err, worst, predicted: p } = errorOf(saving, netSaving);
+        const { err, worst, predicted: p } = errorOf(saving, netSaving, amountSaving);
         // Smart candidates may only be picked by an exact match;
         // a partial ("closest") combination containing one is how
         // forced Smart destroyed Hafiz specials in the 14-invoice
@@ -219,14 +229,15 @@ function applySpecialPrices(entries, rawTargets) {
           err, worst, score: err + penalty, predicted: p });
         return;
       }
-      search(k + 1, saving, netSaving, chosen);
+      search(k + 1, saving, netSaving, chosen, amountSaving);
       for (const o of options[idx[k]]) {
         chosen.push([idx[k], o]);
-        search(k + 1, r2(saving + o.saving), r2(netSaving + o.netSaving), chosen);
+        search(k + 1, r2(saving + (o.adjSaving ?? o.saving)),
+          r2(netSaving + o.netSaving), chosen, r2(amountSaving + o.saving));
         chosen.pop();
       }
     };
-    search(0, 0, 0, []);
+    search(0, 0, 0, [], 0);
     combos.sort((a, b) => a.score - b.score);
     const best = combos[0];
     // Partial proof: one candidate may be clipped/missed entirely,
@@ -279,8 +290,9 @@ function applySpecialPrices(entries, rawTargets) {
         // evidence exists but no combination added up, a fallback
         // pick must at least bring the total closer.
         if (discountEvidence &&
-            errorOf(choice.saving, choice.netSaving).err >= printedError.err) return;
+            errorOf(choice.adjSaving ?? choice.saving, choice.netSaving, choice.saving).err >= printedError.err) return;
         picked.set(i, { value: choice.value, saving: choice.saving,
+          adjSaving: choice.adjSaving, alreadyApplied: choice.alreadyApplied,
           netSaving: choice.netSaving,
           reason: `closest to saved price ${r2(choice.saved)}` });
       } else if (!saved.length &&
@@ -305,13 +317,13 @@ function applySpecialPrices(entries, rawTargets) {
       if (row.net != null) {
         row.net = r2(Number(row.net) - (pick.netSaving ?? pick.saving));
       }
-      appliedSaving = r2(appliedSaving + pick.saving);
+      appliedSaving = r2(appliedSaving + (pick.adjSaving ?? pick.saving));
       if (pick.repairedFrom != null) {
         row.flags.push(`special price digit clipped (${pick.repairedFrom} -> ${pick.value}) — repaired from invoice total, check invoice`);
       }
       row.flags.push(
         `${pick.smart ? 'Smart OCR special price' : 'special price'} ${pick.value.toFixed(2)} picked instead of printed rate ` +
-        `${printedTp.toFixed(2)} (${pick.reason}) — check invoice`);
+        `${printedTp.toFixed(2)} (${pick.reason})${pick.alreadyApplied ? '; amount already at special rate' : ''} — check invoice`);
     } else if (((row.special_prices || []).length || (row.smart_prices || []).length) && options[i].length) {
       const extra = [...(row.special_prices || []), ...(row.smart_prices || [])];
       row.flags.push(ambiguous
@@ -330,9 +342,14 @@ function applySpecialPrices(entries, rawTargets) {
     const deal = row.bonus_deal;
     const cand = (row.bonus_candidates || []).filter((v) => v > 0);
     if (!(Number(row.bonus) > 0)) {
-      if (deal && deal.free > 0) {
+      if (deal && deal.free > 0 &&
+          (deal.context || (Number(row.qty) > 0 && Number(row.qty) >= deal.buy &&
+            deal.free <= Number(row.qty) * 2))) {
         row.bonus = deal.free;
         row.flags.push(`${deal.buy}+${deal.free} deal picked — bonus ${deal.free} free, check invoice`);
+      } else if (deal && deal.free > 0) {
+        // Plus-strength (SAMULIN 70+30, qty 1): identity, not bonus.
+        row.flags.push(`${deal.buy}+${deal.free} read as strength, not a bonus deal — check invoice`);
       } else if (cand.length === 1 && Number(row.qty) > 0 && cand[0] <= Number(row.qty) * 2) {
         row.bonus = cand[0];
         row.flags.push(

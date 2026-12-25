@@ -52,7 +52,7 @@ function tokenFuzzy(textTok, synTok) {
 // Header synonym ontology. Order matters: specific phrases first so
 // "net amount" wins over "amount", "tp value" over "tp", etc.
 const CONCEPTS = [
-  ['net', ['net amount', 'net amt', 'net value', 'net total', 'payable', 'val incl', 'amount payable']],
+  ['net', ['net amount', 'net amt', 'net value', 'net total', 'payable', 'val incl', 'amount payable', 'net']],
   ['amount', ['tp value', 'gross amount', 'gross value', 'extended amount', 'extended price', 'line amount', 'goods value', 'line total', 'value', 'amount', 'amt', 'gross', 'total']],
   ['name', ['product description', 'item description', 'medicine name', 'product name', 'item name', 'description', 'particulars', 'products', 'product', 'medicine', 'item', 'items', 'goods', 'article']],
   ['code', ['item code', 'product code', 'sku', 'code']],
@@ -61,19 +61,21 @@ const CONCEPTS = [
   ['batch', ['batch no', 'batch number', 'lot no', 'lot number', 'batch', 'lot', 'b no']],
   ['expiry', ['expiry date', 'exp date', 'e date', 'expiry', 'expire', 'exp', 'validity']],
   ['qty', ['quantity', 'qty', 'units', 'nos', 'pcs', 'pieces', 'packs', 'inv qty', 'order qty', 'supplied']],
-  ['bonus', ['bonus qty', 'free qty', 'free units', 'bonus', 'bonu', 'bon', 'bns', 'free', 'scheme']],
-  ['special', ['special price', 'deal price', 'offer price', 'special', 'deal']],
+  ['bonus', ['bonus qty', 'free qty', 'free units', 'scheme qty', 'free scheme', 'bonus', 'bonu', 'bon', 'bns', 'free']],
+  ['special', ['special price', 'deal price', 'offer price', 'scheme price', 'sp rate', 'special', 'deal']],
   ['mrp', ['m r p', 'mrp', 'retail price', 'retail', 'sale price', 'list price']],
   ['tp', ['trade price', 'unit price', 'unit rate', 'cost price', 'purchase price', 't p', 'tp', 'rate', 'price', 'cost', 'per unit']],
-  ['disc_amt', ['discount amount', 'disc amount', 'discount amt', 'disc amt']],
-  ['disc_pct', ['discount %', 'disc %', 'discount percent', 'disc percent', '%age', 'discount', 'disc']],
+  ['disc_amt', ['discount amount', 'disc amount', 'discount amt', 'disc amt', 'scheme amount', 'scheme discount', 'allowance amount', 'rebate amount', 'concession amount']],
+  ['disc_pct', ['discount %', 'disc %', 'discount percent', 'disc percent', 'scheme %', 'allowance %', 'rebate %', '%age', 'discount', 'disc']],
+  ['disc_extra', ['scheme', 'allowance', 'rebate', 'concession']],
   ['gst_pct', ['gst %', 'sales tax %', 's tax %', 'vat %', 'tax %']],
   ['further_pct', ['further tax %', 'further %', 'f tax %']],
   ['gst', ['sales tax amount', 'gst amount', 'vat amount', 'sales tax', 'sale tax', 's tax', 'gst', 'vat', 'tax amount', 'tax']],
   ['further', ['further tax amount', 'further amount', 'further tax', 'f tax', 'further']],
   ['add_gst', ['add gst', 'add tax', 'additional tax', 'add s tax']],
   ['adv_pct', ['advance tax %', 'a i tax %', 'ait %', 'wht %', 'adv %']],
-  ['adv', ['advance tax amount', 'a i tax amount', 'ait amount', 'wht amount', 'advance tax', 'advance whtax', 'a i tax', 'ai tax', 'adv tax', 'advance', 'adv', 'ait', 'wht', '236h', 'withholding']],
+  ['adv', ['advance tax amount', 'a i tax amount', 'ait amount', 'advance tax', 'a i tax', 'ai tax', 'adv tax', 'ady tax', 'advance', 'adv', 'ait', '236h']],
+  ['wht', ['wht amount', 'wht', 'withholding tax', 'withholding']],
   ['fed', ['fed', 'excise']],
 ];
 const CONCEPT_KEYS = CONCEPTS.map(([k]) => k);
@@ -128,18 +130,19 @@ const isBatchCell = (t) => {
   return /^[A-Za-z0-9][A-Za-z0-9-]{2,}$/.test(s) && /[A-Za-z]/.test(s) && /\d/.test(s) &&
     !/^\d+(mg|ml|gm|g)$/i.test(s) && !parseExpiry(s);
 };
-const isNumericCell = (t) => /^[✓Vv]?\s*\(?-?[\d,]+(?:\.\d+)?\)?%?$/.test(String(t || '').trim());
+const isNumericCell = (t) => /^[✓Vv]?\s*\(?-?[\d,]+(?:\.\d+)*(?:\.\d+)?\)?%?$/.test(String(t || '').trim()); // dot-thousands 3.864.00
 const FOOTER_RE = /grand total|net payable|payable amount|invoice total|total items|total quantity|sub ?total|total amount|amount in words|rupees only|warranty|terms|signature|continued|page \d|queries|feedback|form 2a|form-5|please check|bank|account no|iban/i;
 const SUBTOTAL_RE = /\b(sub ?total|group total|manufacturer total|company total|brand total)\b|\btotal\s*:/i;
 const GROUP_RE = /^\d+\s*\/\s*[A-Z].*\b(PVT|PHARMAC\w*|PHARMA|LABORATORIES|ENTERPRISES|DISTRIBUTORS|LIMITED)\b/i;
 
 function groupRows(lines, slope) {
+  const tol = Math.abs(slope) > 0.04 ? 26 : 19; // rotated rows spread wider
   const sorted = [...lines].sort((a, b) => (a.y - slope * cx(a)) - (b.y - slope * cx(b)) || a.x - b.x);
   const groups = [];
   for (const l of sorted) {
     const ay = l.y - slope * cx(l);
     const g = groups[groups.length - 1];
-    if (g && Math.abs(ay - g.ay) <= 17) { g.lines.push(l); g.ay = (g.ay * (g.lines.length - 1) + ay) / g.lines.length; }
+    if (g && Math.abs(ay - g.ay) <= tol) { g.lines.push(l); g.ay = (g.ay * (g.lines.length - 1) + ay) / g.lines.length; }
     else groups.push({ ay, y: l.y, lines: [l] });
   }
   for (const g of groups) g.lines.sort((a, b) => a.x - b.x);
@@ -147,16 +150,28 @@ function groupRows(lines, slope) {
 }
 function estimateSlope(lines) {
   let best = 0; let bestScore = -Infinity;
-  for (let s = -0.06; s <= 0.0601; s += 0.01) {
+  for (let s = -0.22; s <= 0.2201; s += 0.005) {
     const groups = groupRows(lines, s);
     let score = 0;
     for (const g of groups) {
       const numeric = g.lines.filter((l) => isNumericCell(l.text)).length;
       const alpha = g.lines.some((l) => /[A-Za-z]{3,}/.test(l.text));
       if (alpha && numeric >= 2) score += 10 + numeric;
+      // Arithmetic triple qty x rate = amount in one deskewed row
+      // is the strongest slope evidence (rotated invoice).
+      const vals = g.lines.filter((l) => isNumericCell(l.text))
+        .map((l) => num(l.text)).filter((v) => v != null && v > 0);
+      let triple = false;
+      for (const q of vals) {
+        if (!Number.isInteger(q) || q > 999) continue;
+        for (const r of vals) for (const a of vals) {
+          if (r !== q && a !== r && Math.abs(q * r - a) <= Math.max(1.5, a * 0.02)) triple = true;
+        }
+      }
+      if (triple) score += 30;
       if (g.lines.length > 14) score -= 20;
     }
-    score -= Math.abs(s) * 400; // prefer flat unless skew clearly explains rows
+    score -= Math.abs(s) * 120; // prefer flat unless skew clearly explains rows
     if (score > bestScore) { bestScore = score; best = s; }
   }
   return best;
@@ -176,9 +191,12 @@ function findHeader(lines, slope) {
           if (l.text.trim().length > 34 || FOOTER_RE.test(l.text)) continue;
           // A header box may contain several words ("Qty Batch Rate"):
           // split by word with interpolated x when it maps to >1 concept.
-          const words = l.text.trim().split(/\s+/);
+          const words = l.text.trim()
+            .replace(/(qty|oty)(bonus)/gi, '$1 $2')
+            .replace(/([a-z])([A-Z])/g, '$1 $2')
+            .split(/\s+/);
           const whole = conceptForText(l.text);
-          if (words.length >= 3 && whole) {
+          if (words.length >= 2 && whole) {
             // try word-pair concepts
             const found = [];
             for (let w = 0; w < words.length; w++) {
@@ -241,7 +259,7 @@ function parseAgnosticPage(lines, state) {
       const text = g.lines.map((l) => l.text).join(' ');
       if (!re.test(text)) continue;
       const nums = g.lines.filter((l) => isNumericCell(l.text)).map((l) => num(l.text)).filter((v) => v != null);
-      const inLine = text.match(/[:=]\s*\(?-?([\d,]+(?:\.\d+)?)\)?\s*$/);
+      const inLine = text.match(/[:=]\s*\(?([+-]?[\d,]+(?:\.\d+)?)\)?\s*$/);
       if (nums.length) return nums[nums.length - 1];
       if (inLine) return num(inLine[1]);
     }
@@ -252,16 +270,19 @@ function parseAgnosticPage(lines, state) {
   if (grand != null && grand > 0) state.printed.grand = grand;
   const advFooter = footerValue(/advance (?:wh)?tax|advance tax u\/s/i);
   if (advFooter != null) state.printed.advance_tax = advFooter;
-  const adj = lines.map((l) => l.text).join(' ').match(/adjustment\s*[:\-]?\s*([\d,]+(?:\.\d+)?)/i);
-  if (adj && num(adj[1]) > 0) state.printed.adjustment = num(adj[1]);
-  const rounded = footerValue(/paisas rounded|rounded off|rounding/i);
+  const adjVal = footerValue(/adjustment|adiustment/i);
+  if (adjVal != null && adjVal > 0) state.printed.adjustment = adjVal;
+  const rounded = footerValue(/paisas rounded|rounded off|rounding off|rounding/i);
   if (rounded != null) { state.printed.rounding = rounded; state.warnings.push(`printed rounding ${rounded} — small Diff vs row net sum is expected`); }
   const billDisc = footerValue(/bill discount|invoice discount|discount amount/i);
   if (billDisc != null && billDisc > 0) state.printed.bill_discount = billDisc;
+  const whtFooter = footerValue(/wht total|withholding tax total/i);
+  if (whtFooter != null) state.printed.wht = whtFooter;
 
   // Candidate row groups: alphabetic name + at least 2 numeric cells,
   // or name + batch/expiry + 1 numeric. Skip footers/subtotals/groups.
   const rawRows = [];
+  const nameOnlyGroups = [];
   for (const g of groups) {
     const text = g.lines.map((l) => l.text).join(' ').trim();
     if (!text) continue;
@@ -279,7 +300,11 @@ function parseAgnosticPage(lines, state) {
     const deal = text.match(/\b(\d{1,3})\s*\+\s*(\d{1,3})\b/);
     if (alpha.length && (numeric.length >= 2 || (numeric.length >= 1 && g.lines.some((l) => isBatchCell(l.text) || isExpiryCell(l.text))))) {
       rawRows.push({ ...g, numeric, alpha, deal });
+    } else if (alpha.length && numeric.length === 0 &&
+               /^\d+\s+[A-Za-z]{3,}/.test(text)) {
+      nameOnlyGroups.push({ ...g, alpha });
     } else if (alpha.length && rawRows.length && numeric.length === 0 &&
+               !/^\d+\s+[A-Za-z]{3,}/.test(text) &&
                !FOOTER_RE.test(text) && text.length < 60 &&
                g.ay - rawRows[rawRows.length - 1].ay < 55) {
       // Wrapped product description continuation line.
@@ -287,6 +312,18 @@ function parseAgnosticPage(lines, state) {
     }
   }
   if (rawRows.length < 1) return false;
+  // Detector duplicate name box stole the last row's cells; the true
+  // name box (serial = row position) sits just below it.
+  rawRows.forEach((raw, i) => {
+    const text = raw.alpha.map((l) => l.text).join(' ');
+    const serial = text.match(/^(\d+)\s+/);
+    if (serial && Number(serial[1]) === i + 1) return;
+    const cand = nameOnlyGroups.find((g) => {
+      const m = g.alpha.map((l) => l.text).join(' ').match(/^(\d+)\s+/);
+      return m && Number(m[1]) === i + 1 && Math.abs(g.ay - raw.ay) < 90;
+    });
+    if (cand) raw.alpha = cand.alpha;
+  });
 
   // Numeric column clusters across rows (geometry), then map clusters
   // to header concepts by x proximity; unmapped clusters stay for
@@ -356,6 +393,30 @@ function parseAgnosticPage(lines, state) {
       if (!clusterKey[best.ai]) clusterKey[best.ai] = 'amount';
     }
   }
+  // Serial column: leftmost integer cluster counting 1,2,3... is Sr,
+  // never bonus (Calpol serial 5 read as bonus 5).
+  clusters.forEach((cl, ci) => {
+    if (clusterKey[ci] && clusterKey[ci] !== 'bonus') return;
+    const vals = rawRows.map((r) => valueIn(r, ci));
+    const present = vals.filter((v) => v != null);
+    const qtyX = mapped('qty') >= 0 ? clusters[mapped('qty')].x : Infinity;
+    if ((present.length >= 3 && present.every((v, i) => v === i + 1) && cl.x < qtyX) ||
+        (present.length >= 1 && vals.every((v, i) => v == null || v === i + 1) &&
+         cl.x < qtyX - 150)) {
+      clusterKey[ci] = 'serial';
+    }
+  });
+  // Qty/bonus swap: arithmetic wins — if the bonus column satisfies
+  // bonus x rate = amount and qty is missing/implausible, it is qty.
+  {
+    const qi = mapped('qty'); const bi = mapped('bonus');
+    const ri = mapped('tp'); const ai = mapped('amount') >= 0 ? mapped('amount') : mapped('net');
+    if (bi >= 0 && ri >= 0 && ai >= 0 && arithScore(bi, ri, ai) >= 0.6 &&
+        (qi < 0 || arithScore(qi, ri, ai) < 0.4)) {
+      clusterKey[bi] = 'qty';
+      if (qi >= 0) clusterKey[qi] = 'bonus';
+    }
+  }
   // Remaining unmapped clusters: classify by value shape vs rate.
   const tpIdx = mapped('tp');
   for (const ci of unmapped) {
@@ -367,6 +428,7 @@ function parseAgnosticPage(lines, state) {
     const med = [...vals].sort((a, b) => a - b)[Math.floor(vals.length / 2)];
     if (mapped('mrp') < 0 && medRate && med >= medRate && vals.every((v) => v > 0)) clusterKey[ci] = 'mrp';
     else if (mapped('bonus') < 0 && vals.every((v) => Number.isInteger(v) && v >= 0 && v <= 999) &&
+             !vals.every((v, i) => v === i + 1) &&
              clusters[ci].x < (tpIdx >= 0 ? clusters[tpIdx].x : Infinity)) clusterKey[ci] = 'bonus';
     else if (mapped('disc_pct') < 0 && vals.every((v) => v >= 0 && v <= 90)) clusterKey[ci] = 'disc_pct';
   }
@@ -394,21 +456,23 @@ function parseAgnosticPage(lines, state) {
     let name = nameCells.map((l) => l.text).join(' ').replace(/\s+/g, ' ').trim();
     name = name.replace(/^\d{1,3}\s+(?=[A-Za-z])/, '')
       .replace(/^\d{3,}\s+(?=[A-Za-z])/, '')
-      .replace(/\b\d{1,3}\s*\+\s*\d{1,3}\b/, ' ')
-      .replace(/\s+/g, ' ').trim();
+      .replace(/\s+/g, ' ').trim(); // plus-strength (70+30) stays in name
     if (raw.cont) name = `${name} ${raw.cont}`.replace(/\s+/g, ' ').trim();
     if (!name || name.length < 3) continue;
     // Batch / expiry pattern cells anywhere in the row.
     let batch = null; let expiry = null;
+    const batchCands = [];
     for (const l of raw.lines) {
       const t = l.text.trim();
+      if (colByKey.code && Math.abs(cx(l) - colByKey.code.x) < 60) continue; // product code, not batch
       if (!expiry && isExpiryCell(t)) expiry = parseExpiry(t);
-      else if (!batch && isBatchCell(t) && !name.toUpperCase().includes(t.toUpperCase())) batch = t;
-      if (!batch && colByKey.batch && Math.abs(cx(l) - colByKey.batch.x) < 80 &&
-          /^[A-Za-z0-9][A-Za-z0-9-]{2,}$/.test(t) && !isExpiryCell(t)) batch = t;
+      else if (isBatchCell(t) && !name.toUpperCase().includes(t.toUpperCase())) {
+        batchCands.push({ t, d: colByKey.batch ? Math.abs(cx(l) - colByKey.batch.x) : cx(l) });
+      }
       const be = t.match(/^([A-Za-z0-9][A-Za-z0-9-]{2,})[\s\/~-]+(.+)$/);
-      if (be && parseExpiry(be[2])) { if (!batch) batch = be[1]; if (!expiry) expiry = parseExpiry(be[2]); }
+      if (be && parseExpiry(be[2])) { batchCands.push({ t: be[1], d: 0 }); if (!expiry) expiry = parseExpiry(be[2]); }
     }
+    if (batchCands.length) batch = batchCands.sort((a, b) => a.d - b.d)[0].t;
     const qty = byKey.qty != null && Number.isInteger(byKey.qty) ? byKey.qty : null;
     const tp = byKey.tp ?? null;
     let amount = byKey.amount ?? byKey.net ?? null;
@@ -428,28 +492,80 @@ function parseAgnosticPage(lines, state) {
       : (pct > 0 && amount != null ? r2(amount * pct / 100) : 0);
     const gst = pctToAmt(byKey.gst_pct, byKey.gst);
     const further = pctToAmt(byKey.further_pct, byKey.further);
-    const discAmt = byKey.disc_amt || 0;
+    let discAmt = byKey.disc_amt || 0;
+    let discPct = byKey.disc_pct ?? null;
+    {
+      const gross0 = qty > 0 && tp > 0 ? qty * tp : amount;
+      const taxAdv = gst + further + (byKey.add_gst || 0) + (byKey.adv || 0) - (byKey.wht || 0);
+      if (discPct > 0 && !(discAmt > 0)) { // mixed Discount column
+        const v = discPct;
+        const amtFits = amount != null && byKey.net != null &&
+          Math.abs(amount - v + taxAdv - byKey.net) <= 1.5;
+        const pctFits = v <= 100 && amount != null && byKey.net != null &&
+          Math.abs(amount * (1 - v / 100) + taxAdv - byKey.net) <= 1.5;
+        if (v > 100 || (amtFits && !pctFits)) {
+          discAmt = v; discPct = 0;
+          flags.push(`discount ${v} read as Rs amount (mixed Discount column) — check invoice`);
+        }
+      }
+      if (byKey.disc_extra > 0 && amount != null) {
+        const v = byKey.disc_extra;
+        const amtErr = byKey.net != null ? Math.abs(amount - v + taxAdv - byKey.net) : Infinity;
+        const pctErr = byKey.net != null && v <= 90
+          ? Math.abs(amount * (1 - v / 100) + taxAdv - byKey.net) : Infinity;
+        if (pctErr <= 1.5 && pctErr < amtErr) {
+          if (!discPct) discPct = v;
+          flags.push(`scheme/allowance ${v} read as discount % — check invoice`);
+        } else {
+          discAmt = r2(discAmt + v);
+          if (amtErr > 1.5) flags.push(`scheme/allowance ${v} ambiguous (% or amount) — read as discount amount on this product, check invoice`);
+        }
+      }
+      if (discPct > 0 && !(discAmt > 0) && gross0 > 0) discAmt = r2(gross0 * discPct / 100);
+      else if (discAmt > 0 && discPct > 0 && gross0 > 0 &&
+          Math.abs(gross0 * discPct / 100 - discAmt) > 0.011) {
+        flags.push(`discount % and amount disagree (${discPct}% vs ${discAmt}) — amount kept on product row, check invoice`);
+        discPct = discAmt / gross0 * 100;
+      } else if (discAmt > 0 && gross0 > 0 && !(discPct > 0)) discPct = discAmt / gross0 * 100;
+    }
     let net = byKey.net ?? null;
+    // Amount cell replaced by net (double discount): qty x tp is
+    // gross, printed amount equals net after discount.
+    if (qty > 0 && tp > 0 && amount != null && net != null && discAmt > 0 &&
+        Math.abs(amount - net) <= 1.5 && Math.abs(qty * tp - amount) > 1.5 &&
+        Math.abs(qty * tp - discAmt + gst + further + (byKey.add_gst || 0) +
+          (byKey.adv || 0) - (byKey.wht || 0) - net) <= 1.5) {
+      flags.push(`amount repaired to qty*tp gross (${amount} -> ${r2(qty * tp)}), net cell had leaked into amount — check invoice`);
+      amount = r2(qty * tp);
+    }
+    // Grand total leaked into last row amount.
+    if (qty > 0 && tp > 0 && amount != null && state.printed.grand != null &&
+        Math.abs(amount - state.printed.grand) <= 1.5 && amount > qty * tp * 1.5) {
+      flags.push(`amount was printed grand total — repaired to qty*tp (${amount} -> ${r2(qty * tp)}) — check invoice`);
+      amount = r2(qty * tp);
+      if (net != null && Math.abs(net - state.printed.grand) <= 1.5) net = null;
+    }
     if (net == null && amount != null) {
-      net = r2(amount - discAmt + gst + further + (byKey.add_gst || 0) + (byKey.adv || 0));
+      net = r2(amount - discAmt + gst + further + (byKey.add_gst || 0) + (byKey.adv || 0) - (byKey.wht || 0));
       flags.push('net derived from amount+taxes (cell missing)');
     }
     rows.push({
       invoice_name: name, brand: state.brand || null,
       special_prices: [...specials, ...(byKey.special != null ? [byKey.special] : [])].filter((v) => tp == null || (v > 0 && v < tp)),
       bonus_candidates: [],
-      bonus_deal: raw.deal ? { buy: Number(raw.deal[1]), free: Number(raw.deal[2]) } : null,
+      bonus_deal: raw.deal ? { buy: Number(raw.deal[1]), free: Number(raw.deal[2]), context: /deal|scheme|bonus|free|offer/i.test(raw.lines.map((l) => l.text).join(' ')) } : null,
       pack: null,
       mrp: byKey.mrp ?? null, tp, qty,
       bonus: byKey.bonus != null && Number.isInteger(byKey.bonus) ? byKey.bonus : 0,
       batch, expiry, amount,
-      disc_pct: byKey.disc_pct ?? (discAmt > 0 && amount > 0 ? r2(discAmt / amount * 100) : 0),
+      disc_pct: discPct ?? 0,
       disc_amt: discAmt,
       gst, gst_pct: byKey.gst_pct ?? null,
       further, further_pct: byKey.further_pct ?? null,
       add_gst: byKey.add_gst || 0,
       adv: byKey.adv ?? (byKey.adv_pct > 0 && amount != null ? r2(amount * byKey.adv_pct / 100) : null),
       adv_pct: byKey.adv_pct ?? null,
+      wht: byKey.wht ?? null,
       net,
       conf: Math.min(...raw.lines.map((l) => l.conf ?? 0.8)),
       flags,

@@ -16,7 +16,7 @@ const { normalizeName } = require('./productMatch');
 
 const CORRECTION_FIELDS = [
   'invoice_name', 'mrp', 'tp', 'qty', 'bonus', 'batch', 'expiry',
-  'amount', 'disc_pct', 'gst', 'add_gst', 'adv', 'net', 'product_id',
+  'amount', 'disc_pct', 'disc_amt', 'gst', 'add_gst', 'adv', 'net', 'product_id',
 ];
 // Fields whose correction is a property of the supplier's print/OCR,
 // not of one invoice's amounts.
