@@ -685,6 +685,7 @@ router.post('/agent/events', async (req, res, next) => {
               mediaPath: data.mediaPath,
               mediaMime: data.mediaMime || null,
               accountType: st?.account_type || 'unknown',
+              remoteJid: data.remoteJid || null,
             });
           } catch (e) {
             console.error(`[whatsapp-bot] prescription process failed: ${e?.message || e}`);
@@ -707,6 +708,7 @@ router.post('/agent/events', async (req, res, next) => {
               incomingMessageId: incomingId,
               accountType: st?.account_type || 'unknown',
               businessProfile: st?.business_profile || null,
+              remoteJid: data.remoteJid || null,
             });
           } catch (e) {
             console.error(`[whatsapp-bot] process failed: ${e?.message || e}`);
@@ -2373,15 +2375,20 @@ router.post('/bot/simulate', requirePerm('whatsapp.manage'), async (req, res) =>
     }
     const { accountType, businessProfile } = await botAccount();
     const sent = [];
-    const capturingSender = async ({ phone: p, message, cards }) => {
+    const capturingSender = async ({ phone: p, message, cards, image, remoteJid }) => {
+      if (image && b.image_fail) {
+        return { ok: false, code: 'card_image_failed',
+          message: 'Simulated: card image failed.' };
+      }
       if (cards && b.interactive_fail) {
         return { ok: false, code: 'interactive_unsupported',
           message: 'Simulated: interactive cards unsupported.' };
       }
       sent.push({ phone: p, message, cards: cards || null,
-        channel: cards ? 'interactive' : 'text' });
+        image: image || null, remote_jid: remoteJid || null,
+        channel: image ? 'image' : cards ? 'interactive' : 'text' });
       return { ok: true, status: 'simulated',
-        channel: cards ? 'interactive' : 'text',
+        channel: image ? 'image' : cards ? 'interactive' : 'text',
         provider_message_id: `SIM-${sent.length}`,
         recorded_message_id: null };
     };
@@ -2402,15 +2409,20 @@ router.post('/bot/simulate', requirePerm('whatsapp.manage'), async (req, res) =>
         || `sim-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
       accountType, businessProfile, simulated: true,
       actorUserId: req.user?.id || null,
-      sender: async ({ phone: p, message, cards }) => {
+      sender: async ({ phone: p, message, cards, image, remoteJid }) => {
+        if (image && b.image_fail) {
+          return { ok: false, code: 'card_image_failed',
+            message: 'Simulated: card image failed.' };
+        }
         if (cards && b.interactive_fail) {
           return { ok: false, code: 'interactive_unsupported',
             message: 'Simulated: interactive cards unsupported.' };
         }
         sent.push({ phone: p, message, cards: cards || null,
-          channel: cards ? 'interactive' : 'text' });
+          image: image || null, remote_jid: remoteJid || null,
+          channel: image ? 'image' : cards ? 'interactive' : 'text' });
         return { ok: true, status: 'simulated',
-          channel: cards ? 'interactive' : 'text',
+          channel: image ? 'image' : cards ? 'interactive' : 'text',
           provider_message_id: `SIM-${sent.length}`,
           recorded_message_id: null };
       },
