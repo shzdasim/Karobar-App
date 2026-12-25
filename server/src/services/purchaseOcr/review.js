@@ -352,9 +352,9 @@ function matchSupplier(supplierName, suppliers) {
   if (!supplierName) return null;
   const norm = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9 ]+/g, ' ')
     .replace(/\bCOSM\b/g, 'COSMETICS').replace(/\bGSTORE\b/g, 'GENERAL STORE')
-    .replace(/\b(PRIVATE|PVT|LIMITED|LTD|THE)\b/g, ' ').replace(/\s+/g, ' ').trim();
+    .replace(/\bDISTRIBUTION\b/g, 'DISTRIBUTORS').replace(/\b(PRIVATE|PVT|LIMITED|LTD|THE)\b/g, ' ').replace(/\s+/g, ' ').trim();
   const target = norm(supplierName);
-  const GENERIC = new Set(['DISTRIBUTORS','DISTRIBUTOR','ENTERPRISES','PHARMA','PHARMACEUTICALS','PHARMACEUTICAL','AGENCY','SARGODHA','PAKISTAN','SALES','STORE','GENERAL','COSMETICS']);
+  const GENERIC = new Set(['DISTRIBUTORS','DISTRIBUTOR','DISTRIBUTION','ENTERPRISES','PHARMA','PHARMACEUTICALS','PHARMACEUTICAL','AGENCY','SARGODHA','PAKISTAN','SALES','STORE','GENERAL','COSMETICS']);
   const tTokens = new Set(target.split(' ').filter((t) => t.length > 1));
   const lev = (a, b) => {
     const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);

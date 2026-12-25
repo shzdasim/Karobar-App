@@ -15,6 +15,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(__dirname, '..', '..');
 const { matchLine, normalizeName, learnAlias } =
   require('../src/services/purchaseOcr/productMatch');
+const { matchSupplier: matchSupplierTop } = require('../src/services/purchaseOcr/review');
 const { parseInvoicePages, repairPremierRow } =
   require('../src/services/purchaseOcr/tableParse');
 
@@ -1000,4 +1001,92 @@ test('parser: expiry formats, GST%, plain Amount/Bonus, bare specials start/mid/
   assert.equal(p.rows[1].bonus, 1); // plain Bonus column
   assert.equal(p.rows[1].gst, 4.77);
   assert.equal(p.invoice.total, 2540); // printed total kept as evidence
+});
+
+
+// UDL Distribution cash memo 982523 (2026-12-25): PRODUCTS header,
+// bare TP + TP VALUE/MRP VALUE merged header, A.I.TAX column,
+// manufacturer subtotal rows, no expiry column. Layout was not
+// recognised at all (0 rows) before this.
+test('parser: UDL 982523 all 4 exact, A.I. tax, subtotals skipped', () => {
+  const lines = JSON.parse(fs.readFileSync(
+    path.join(__dirname, 'fixtures', 'purchase-ocr', 'udl-982523.ocr.json'), 'utf8')).lines;
+  const p = parseInvoicePages([lines]);
+  assert.equal(p.supplier_name, 'UDL DISTRIBUTION (PVT) LTD');
+  assert.equal(p.invoice.number, '982523');
+  assert.equal(p.invoice.date, '2026-12-24');
+  assert.equal(p.rows.length, 4);
+  assert.deepEqual(p.rows.map((r) => [r.invoice_name, r.qty, r.batch, r.tp, r.amount, r.adv, r.net]), [
+    ['INDERAL TAB 10MG 50S', 2, '268D101', 147.74, 295, 1, 296.96],
+    ['TENORMIN TAB 50 MG 21S', 2, '264D023', 389.3, 779, 4, 782.49],
+    ['ZESTRIL TAB 10MG 28S', 1, '262E011', 1113.5, 1114, 6, 1119.07],
+    ['DEXATOB EAR DROPS 5ML 1S', 2, 'AS-215', 204.37, 409, 2, 410.78],
+  ]);
+  assert.equal(p.totals.amount, 2597);
+  assert.equal(p.totals.net, 2609.3);
+  assert.equal(p.invoice.advance_tax, 13);
+  assert.equal(p.invoice.adv_in_net, true);
+  assert.equal(p.invoice.total, 2609);
+  assert.equal(p.totals.printed.rounding, 0.3);
+  assert.ok(p.rows.every((r) => r.expiry === null &&
+    r.flags.some((f) => /expiry not printed/.test(f))));
+});
+
+test('supplier: UDL DISTRIBUTION matches UDL DISTRIBUTORS, not generic distributor', () => {
+  const m = matchSupplierTop('UDL DISTRIBUTION (PVT) LTD', [
+    { id: 97, name: 'AT PHARMA DISTRIBUTOR' },
+    { id: 54, name: 'UDL DISTRIBUTORS' },
+  ]);
+  assert.equal(m.id, 54);
+  assert.equal(m.confidence, 1);
+});
+
+// Layout-agnostic fallback (2026-12-25): every shop/supplier format
+// differs, so unseen headers, fuzzy OCR header misspellings, column
+// reordering and even a missing header must still yield review rows
+// from synonym ontology + geometry + qty*rate=amount arithmetic.
+test('parser: unseen supplier layouts inferred, never zero rows', () => {
+  const L = (x, y, text) => ({ x, y, x1: x + Math.max(30, text.length * 9), y1: y + 18, text, conf: 0.95 });
+  const build = (headers, rows, total) => {
+    const lines = [L(40, 40, 'ABC TRADING COMPANY'), L(700, 40, 'Bill No: 778899'), L(700, 70, 'Date: 24-12-2026')];
+    headers.forEach((h, i) => lines.push(L(40 + i * 150, 140, h)));
+    rows.forEach((r, ri) => r.forEach((c, i) => lines.push(L(40 + i * 150, 180 + ri * 36, String(c)))));
+    lines.push(L(700, 180 + rows.length * 36 + 30, `Net Payable: ${total}`));
+    return parseInvoicePages([lines]);
+  };
+  // Synonym headers: Medicine/Lot/Exp Date/Units/Trade Price/Retail/VAT
+  let p = build(['Medicine', 'Lot', 'Exp Date', 'Units', 'Trade Price', 'Retail', 'Line Total', 'VAT'], [
+    ['PANADOL 500MG TAB', 'B123', '09/28', 10, '100.00', '150.00', '1000.00', '170.00'],
+    ['BRUFEN 400MG TAB', 'C456', '10/28', 5, '200.00', '260.00', '1000.00', '170.00'],
+  ], 2340);
+  assert.equal(p.format, 'inferred');
+  assert.deepEqual(p.rows.map((r) => [r.qty, r.tp, r.amount, r.batch, r.expiry, r.gst]),
+    [[10, 100, 1000, 'B123', '9-28', 170], [5, 200, 1000, 'C456', '10-28', 170]]);
+  assert.equal(p.invoice.number, '778899');
+  assert.equal(p.invoice.total, 2340);
+  // Fuzzy OCR-misspelled headers
+  p = build(['Particulars', 'Batcb', 'Expriy', 'Quantty', 'Rete', 'Amuont'], [
+    ['PANADOL 500MG TAB', 'B123', '09/28', 10, '100.00', '1000.00'],
+    ['BRUFEN 400MG TAB', 'C456', '10/28', 5, '200.00', '1000.00'],
+  ], 2000);
+  assert.deepEqual(p.rows.map((r) => [r.qty, r.tp, r.amount, r.batch, r.expiry]),
+    [[10, 100, 1000, 'B123', '9-28'], [5, 200, 1000, 'C456', '10-28']]);
+  // Reordered columns: money first, product in the middle
+  p = build(['Amount', 'Rate', 'Qty', 'Item', 'Batch', 'Expiry'], [
+    ['1000.00', '100.00', 10, 'PANADOL 500MG TAB', 'B123', '09/28'],
+    ['1000.00', '200.00', 5, 'BRUFEN 400MG TAB', 'C456', '10/28'],
+  ], 2000);
+  assert.deepEqual(p.rows.map((r) => [r.invoice_name, r.qty, r.tp, r.amount]),
+    [['PANADOL 500MG TAB', 10, 100, 1000], ['BRUFEN 400MG TAB', 5, 200, 1000]]);
+  // No header at all: arithmetic identifies qty/rate/amount columns
+  const lines = [L(40, 40, 'XYZ AGENCIES'), L(700, 40, 'Voucher No 445566')];
+  [['PANADOL 500MG', 10, '100.00', '1000.00'],
+   ['BRUFEN 400MG', 5, '200.00', '1000.00'],
+   ['AUGMENTIN 625MG', 2, '500.00', '1000.00']]
+    .forEach((r, ri) => r.forEach((c, i) => lines.push(L(40 + i * 220, 180 + ri * 36, String(c)))));
+  p = parseInvoicePages([lines]);
+  assert.equal(p.rows.length, 3);
+  assert.deepEqual(p.rows.map((r) => [r.qty, r.tp, r.amount]),
+    [[10, 100, 1000], [5, 200, 1000], [2, 500, 1000]]);
+  assert.ok(p.rows.every((r) => r.flags.some((f) => /layout inferred/.test(f))));
 });
