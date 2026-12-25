@@ -93,6 +93,7 @@ export const SETTINGS_FIELD_GROUPS = {
     "wa_bot_model_enabled", "wa_bot_auto_shop_info", "wa_bot_auto_app_offer",
     "wa_bot_auto_product", "wa_bot_auto_order_status", "wa_bot_auto_delivery",
     "wa_bot_prescription_enabled", "wa_bot_auto_prescription",
+    "wa_bot_voice_enabled", "wa_bot_auto_voice",
     "wa_bot_disclosure_enabled", "wa_bot_disclosure_text",
     "wa_bot_handoff_behavior", "wa_bot_rate_per_contact_hour",
     "wa_bot_rate_global_hour", "wa_bot_shop_hours",
@@ -250,6 +251,7 @@ export function defaultSettingsForm() {
     wa_bot_auto_app_offer: false, wa_bot_auto_product: false,
     wa_bot_auto_order_status: false, wa_bot_auto_delivery: false,
     wa_bot_prescription_enabled: false, wa_bot_auto_prescription: false,
+    wa_bot_voice_enabled: false, wa_bot_auto_voice: false,
     wa_bot_disclosure_enabled: true, wa_bot_disclosure_text: "",
     wa_bot_handoff_behavior: "draft_notice",
     wa_bot_rate_per_contact_hour: 10, wa_bot_rate_global_hour: 60,
@@ -490,6 +492,8 @@ const resolvedNoteUr =
       wa_bot_auto_delivery: Boolean(Number(data.wa_bot_auto_delivery ?? 0)),
       wa_bot_prescription_enabled: Boolean(Number(data.wa_bot_prescription_enabled ?? 0)),
       wa_bot_auto_prescription: Boolean(Number(data.wa_bot_auto_prescription ?? 0)),
+      wa_bot_voice_enabled: Boolean(Number(data.wa_bot_voice_enabled ?? 0)),
+      wa_bot_auto_voice: Boolean(Number(data.wa_bot_auto_voice ?? 0)),
       wa_bot_disclosure_enabled: data.wa_bot_disclosure_enabled === undefined
         ? true : Boolean(Number(data.wa_bot_disclosure_enabled)),
       wa_bot_disclosure_text: data.wa_bot_disclosure_text || "",
@@ -666,6 +670,8 @@ export function buildSettingsFormData(form, fields = null) {
   appendField(fd, fields, "wa_bot_auto_delivery", form.wa_bot_auto_delivery ? "1" : "0");
   appendField(fd, fields, "wa_bot_prescription_enabled", form.wa_bot_prescription_enabled ? "1" : "0");
   appendField(fd, fields, "wa_bot_auto_prescription", form.wa_bot_auto_prescription ? "1" : "0");
+  appendField(fd, fields, "wa_bot_voice_enabled", form.wa_bot_voice_enabled ? "1" : "0");
+  appendField(fd, fields, "wa_bot_auto_voice", form.wa_bot_auto_voice ? "1" : "0");
   appendField(fd, fields, "wa_bot_disclosure_enabled", form.wa_bot_disclosure_enabled ? "1" : "0");
   appendField(fd, fields, "wa_bot_disclosure_text", form.wa_bot_disclosure_text ?? "");
   appendField(fd, fields, "wa_bot_handoff_behavior", form.wa_bot_handoff_behavior === "silent" ? "silent" : "draft_notice");

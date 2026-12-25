@@ -1057,8 +1057,24 @@ async function sendWhatsAppImage({ phone, jid = null, imagePath, caption = '' })
   if (sendJid) payload.jid = sendJid;
   const res = await callAgent('/send-image',
     { method: 'POST', body: payload, timeoutMs: 30000 });
+  // History rendering serves only media/<date>/<file> from the agent
+  // storage dir. Generated cards live in wa-bot-cards/ under public
+  // storage, so copy the sent card into media history — otherwise
+  // Karobar chat shows "[IMAGE] — media unavailable" for a card the
+  // customer received fine (Malik live test 2026-12-25).
+  let historyPath = String(imagePath).replace(/^\/+/, '')
+    .replace(/^storage\//, '');
+  try {
+    const day = new Date().toISOString().slice(0, 10);
+    const file = `wa-card-${path.basename(historyPath)}`;
+    const dir = path.join(STORAGE_DIR, 'media', day);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, file),
+      Buffer.from(image.image_base64, 'base64'));
+    historyPath = `media/${day}/${file}`;
+  } catch { /* legacy path still served by the media route */ }
   const media = {
-    mediaPath: String(imagePath).replace(/^\/+/, '').replace(/^storage\//, ''),
+    mediaPath: historyPath,
     mediaMime: image.image_mime,
     mediaSize: Buffer.byteLength(image.image_base64, 'base64'),
     mediaName: path.basename(String(imagePath)),

@@ -700,6 +700,7 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'wa_bot_auto_shop_info', 'wa_bot_auto_app_offer', 'wa_bot_auto_product',
       'wa_bot_auto_order_status', 'wa_bot_auto_delivery',
       'wa_bot_prescription_enabled', 'wa_bot_auto_prescription',
+      'wa_bot_voice_enabled', 'wa_bot_auto_voice',
       'wa_bot_disclosure_enabled',
     ]);
     for (const bf of boolFields) {

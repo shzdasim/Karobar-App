@@ -295,6 +295,10 @@ extraResources:
   # model downloads later from Settings, never in installer)
   - from: server/smart-ocr-sidecar
     to: smart-ocr-sidecar
+  # WhatsApp voice-note whisper.cpp sidecar (fetched+verified in
+  # beforePack; voice model downloads later from Settings)
+  - from: server/whisper-sidecar
+    to: whisper-sidecar
 
 mac:
   category: public.app-category.business
