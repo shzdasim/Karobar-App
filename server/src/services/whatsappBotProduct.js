@@ -624,6 +624,14 @@ async function alternativesFor(pool, row, settings, moneyFn) {
         }
         return true;
       });
+    // Same formulation first (Brufen -> Ibuprofen, never a random
+    // same-category tablet that sorts earlier by name).
+    poolRows.sort((a, b) => {
+      const score = (r) => (row.formulation && r.formulation
+        && String(r.formulation).toLowerCase() === String(row.formulation).toLowerCase() ? 2 : 0)
+        + (strengthTokens(row.name).some((t) => String(r.name).includes(t.replace(/mg|ml/i, ''))) ? 1 : 0);
+      return score(b) - score(a);
+    });
     if (!poolRows.length) return [];
     const stock = await getSellableStock(pool, poolRows.map((r) => r.id));
     const out = [];
@@ -998,10 +1006,101 @@ function parseQuantityReply(text) {
   return null;
 }
 
+// Voice mishearing correction: brand token heard wrong ("rising")
+// but strength/form heard right (20mg capsule). Score catalogue
+// brands phonetically within that strength/form and return
+// clarification choices only — customer picks, bot never guesses.
+function phoneticKey(w) {
+  return String(w || '').toLowerCase().replace(/[^a-z]/g, '')
+    .replace(/ph/g, 'f').replace(/c(?=[aou])/g, 'k')
+    .replace(/(.)\1+/g, '$1').replace(/[aeiou]/g, '');
+}
+function editDist(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) {
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1,
+      d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  }
+  return d[a.length][b.length];
+}
+async function phoneticClarificationFacts(pool, text, settings, moneyFn) {
+  const t = String(text || '').toLowerCase();
+  const strength = (t.match(/(\d+(?:\.\d+)?)\s*(mg|ml|mcg|g)\b/) || [])[0]?.replace(/\s+/g, '');
+  const form = /capsule|cap\b/.test(t) ? 'CAP'
+    : /tablet|tab\b|goli/.test(t) ? 'TAB'
+    : /syrup|syp|suspension|susp/.test(t) ? 'SYP'
+    : /cream/.test(t) ? 'CREAM' : /drops/.test(t) ? 'DROP' : null;
+  if (!strength && !form) return null;
+  const stop = new Set(['do','you','have','available','price','rate','hai','kya','capsule','tablet','syrup','cream','drops','mg','ml','the','please','chahidi','chahiye','kinne','di','da']);
+  const heard = t.replace(/[^a-z\s]/g, ' ').split(/\s+/)
+    .filter((w) => w.length >= 4 && !stop.has(w) && !/^\d+$/.test(w));
+  if (!heard.length) return null;
+  const likes = [];
+  const params = [];
+  if (strength) { likes.push('UPPER(name) LIKE ?'); params.push(`%${strength.toUpperCase()}%`); }
+  if (form) { likes.push('UPPER(name) LIKE ?'); params.push(`%${form}%`); }
+  const [rows] = await pool.query(
+    `SELECT * FROM products WHERE ${likes.join(' AND ')} LIMIT 800`, params);
+  const scored = [];
+  for (const row of rows || []) {
+    if (isControlled(row)) continue;
+    const brand = String(row.name || '').trim().split(/\s+/)[0].toLowerCase().replace(/[^a-z]/g, '');
+    if (brand.length < 4) continue;
+    let best = 0;
+    for (const h of heard) {
+      const sim = 1 - editDist(h, brand) / Math.max(h.length, brand.length);
+      const keySim = phoneticKey(h) && phoneticKey(brand)
+        ? 1 - editDist(phoneticKey(h), phoneticKey(brand))
+          / Math.max(phoneticKey(h).length, phoneticKey(brand).length) : 0;
+      const prefix = h.slice(0, 3) === brand.slice(0, 3) ? 0.15 : 0;
+      best = Math.max(best, sim * 0.6 + keySim * 0.4 + prefix);
+    }
+    if (best >= 0.45) scored.push({ row, score: best });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  const top = [];
+  const seen = new Set();
+  for (const s of scored) {
+    const k = String(s.row.name).toUpperCase();
+    if (seen.has(k)) continue;
+    seen.add(k); top.push(s);
+    if (top.length >= 4) break;
+  }
+  if (!top.length) return null;
+  const cands = [];
+  for (const { row } of top) {
+    const cf = await productFact(pool, row, settings, moneyFn, {});
+    cands.push({
+      product_id: Number(row.id),
+      product_name: String(row.name || '').trim(),
+      display_name: candidateDisplay(row),
+      pack_size: Math.max(1, Number(row.pack_size) || 1),
+      controlled: false, image: row.image || null,
+      availability: cf.availability || null,
+      unit_price: cf.unit_price ?? null,
+      price_text: cf.price_text || null,
+      alternatives: cf.alternatives || [],
+    });
+  }
+  return {
+    protected_names: cands.map((c) => c.display_name),
+    products: [{ status: 'ambiguous', query: text, candidates: cands }],
+    queries: [text], query: text,
+    pending_candidates: { query: text, candidates: cands, requested: {}, unsafe: true },
+    clarification: true, partial: true, complete: false,
+    controlled: false, narcotic: false,
+    candidates: cands.map((c) => c.display_name),
+    last_product_ids: [], last_alternative_ids: [],
+    phonetic_voice_correction: true,
+  };
+}
+
 module.exports = {
   cleanSegment, splitProductSegments, meaningfulTokens, matchSegment,
   gatherProductInquiry, productFact, productReply, fetchProduct,
   resolveCandidateChoice, isOrderRequest, isDemandRequest,
   isAlternativeRequest, followUpKind, parseQuantityReply,
   candidateDisplay, isControlled, tokenSimilarity, brandSimilarity,
+  phoneticClarificationFacts,
 };

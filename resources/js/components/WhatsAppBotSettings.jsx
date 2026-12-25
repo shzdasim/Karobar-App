@@ -219,7 +219,7 @@ export default function WhatsAppBotSettings({ canUpdate }) {
 
       <Section title="Auto-send only these safe replies" testId="wa-bot-auto">
         <p className="text-[13px] leading-5 text-[#8E8E93]">
-          All off by default. These work only in Auto-send mode. Medical advice,
+          All off by default. These work only in Auto-send mode — ticked replies send themselves, no permission needed, including product choices when more than one medicine matches. Medical advice,
           prescriptions, complaints, refunds and unclear messages always go to
           a person — they can never auto-send.
         </p>
