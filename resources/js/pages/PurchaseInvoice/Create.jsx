@@ -44,7 +44,7 @@ export default function CreatePurchaseInvoice() {
       toast.error("You don't have permission to create purchase invoices.");
       return;
     }
-    const { data } = await axios.post("/api/purchase-invoices", { ...payload, purchase_order_id: orderId || null });
+    const { data } = await axios.post("/api/purchase-invoices", { ...payload, purchase_order_id: orderId || initialData?.purchase_order_id || payload.purchase_order_id || null });
     toast.success(
       data.purchase_order
         ? data.purchase_order.status === "partially_received"

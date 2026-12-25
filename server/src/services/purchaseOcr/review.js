@@ -6,9 +6,11 @@
 // NEVER posts/saves an invoice and NEVER creates a product: scan/review
 // are read-only except explicit alias learning (human pick in review).
 const { pool } = require('../../db');
-const { normalizeName, matchLine, buildProductIndex } = require('./productMatch');
+const { normalizeName, matchLine, buildProductIndex, scoreCandidate } = require('./productMatch');
 const learning = require('./learning');
 const { applySpecialPrices, savedPackPrices } = require('./specialPrices');
+const poMatch = require('./poMatch');
+const crypto = require('crypto');
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const isSqlite = (process.env.DB_DRIVER || 'sqlite').toLowerCase() !== 'mysql';
@@ -492,7 +494,7 @@ async function buildReview(parsed, { supplierId = null } = {}) {
   const products = await loadProducts();
   const productIndex = buildProductIndex(products);
   const aliases = await loadAliases(effectiveSupplierId);
-  const warnings = [...(parsed.warnings || [])];
+  const warnings = [...new Set(parsed.warnings || [])]; // 5-page scan: one continuation warning, not four
   if (!supplier && parsed.supplier_name) {
     warnings.push(`supplier "${parsed.supplier_name}" not matched — pick supplier in review`);
   } else if (supplier && supplier.confidence < 1) {
@@ -530,6 +532,75 @@ async function buildReview(parsed, { supplierId = null } = {}) {
     const product = match.product || preselected || null;
     return { row, match, preselected, product };
   });
+  // PO-first matching (Malik, 2026-12-25): the shop makes a proper
+  // purchase order first, so check open/partial POs of this supplier
+  // before review. PO lines improve product picks and flag qty/rate/
+  // bonus differences; printed invoice truth always wins. Extra
+  // invoice products stay as flagged invoice rows; PO products missing
+  // from the invoice are shown short against PO remaining and are
+  // NEVER added as invoice rows.
+  const scanRowsForPo = matched.map(({ row, match, product }) => ({
+    invoice_name: row.invoice_name,
+    product_id: product ? Number(product.id) : null,
+    product_name: product ? product.name : null,
+    candidate_ids: (match.candidates || []).map((c) => Number(c.product.id)),
+    candidates: (match.candidates || []).map((c) => ({
+      product_id: Number(c.product.id), blockers: c.blockers || [],
+    })),
+    qty: row.qty ?? null, bonus: row.bonus ?? 0, tp: row.tp ?? null,
+    disc_pct: row.disc_pct ?? 0, batch: row.batch ?? null,
+    expiry: row.expiry ?? null,
+    pack_size: product ? Number(product.pack_size) || 1 : null,
+  }));
+  const poResult = await poMatch.findPoCandidates({
+    supplierId: effectiveSupplierId, rows: scanRowsForPo, invoice: parsed.invoice,
+  }).catch(() => ({ candidates: [], best: null, ambiguous: false }));
+  const poBest = poResult.best;
+  if (poBest && !poResult.ambiguous && poBest.confidence >= 0.6) {
+    const lineByRow = new Map(poBest.lines.map((l) => [l.row_index, l]));
+    matched.forEach((m, i) => {
+      const line = lineByRow.get(i);
+      if (!line) return;
+      if (m.match.status === 'review' || m.match.status === 'none') {
+        const poProduct = products.find((p) => Number(p.id) === line.product_id);
+        const identity = poProduct ? scoreCandidate(
+          { name: m.row.invoice_name, rate: m.row.tp, pack: m.row.pack || undefined },
+          poProduct) : null;
+        const identityBlocked = identity && identity.blockers.some((b) =>
+          /strength .* !=|form differs|variant differs/.test(b));
+        if (poProduct && !identityBlocked &&
+            (!m.product || Number(m.product.id) !== line.product_id)) {
+          m.product = poProduct;
+          m.preselected = true;
+          m.match = { ...m.match, status: 'po', confidence: poBest.confidence };
+          m.row.flags.push(
+            `matched from Purchase Order ${poBest.number} — check product`);
+        } else if (poProduct && !identityBlocked && m.match.status === 'review') {
+          m.match = { ...m.match, status: 'po', confidence: poBest.confidence };
+          m.row.flags.push(
+            `confirmed by Purchase Order ${poBest.number} — check product`);
+        }
+      }
+    });
+    warnings.push(
+      `Purchase Order ${poBest.number} matches this invoice ` +
+      `(${Math.round(poBest.confidence * 100)}%, ${poBest.matched_rows}/${poBest.invoice_rows} rows) — ` +
+      'receive against it or import without PO below');
+    if (poBest.extra.length) {
+      warnings.push(
+        `${poBest.extra.length} invoice product(s) not on PO ${poBest.number} — ` +
+        'kept as invoice rows for review, PO remaining unchanged for them');
+    }
+    if (poBest.not_on_invoice.length) {
+      warnings.push(
+        `${poBest.not_on_invoice.length} PO product(s) missing from this invoice — ` +
+        'not added to invoice rows; they stay short on the PO');
+    }
+  } else if (poResult.ambiguous) {
+    warnings.push(
+      'more than one open Purchase Order matches this invoice — pick the right one below');
+  }
+
   // Total intelligence: the printed invoice total/Adjustment/gross
   // decide which candidate prices are correct (Malik 2026-12-24) —
   // the combination that makes the rows add up to the printed total
@@ -564,7 +635,16 @@ async function buildReview(parsed, { supplierId = null } = {}) {
       'more than one special-price combination matches the printed ' +
       'invoice total — none picked, check the flagged rows');
   }
-  const rows = matched.map(({ row, match, preselected, product }) => {
+  // Row PO links only when the best PO is accepted (same gate as
+  // status/warning); a weak candidate stays in po_candidates for a
+  // manual pick and must not silently link rows for receiving.
+  const poAccepted = Boolean(poBest && !poResult.ambiguous &&
+    poBest.confidence >= 0.6);
+  const poLineByRow = new Map(
+    (poAccepted ? poBest.lines : []).map((l) => [l.row_index, l]));
+  const poExtraRows = new Set(
+    (poAccepted ? poBest.extra : []).map((e) => e.row_index));
+  const rows = matched.map(({ row, match, preselected, product }, rowIndex) => {
     const adv = row.adv != null ? r2(Number(row.adv))
       : (row.net != null && advRate != null ? r2(Number(row.net) * advRate) : null);
     return {
@@ -587,9 +667,28 @@ async function buildReview(parsed, { supplierId = null } = {}) {
       qty: row.qty ?? null, bonus: row.bonus ?? 0,
       batch: row.batch ?? null, expiry: row.expiry ?? null,
       amount: row.amount ?? null, disc_pct: row.disc_pct ?? 0,
-      gst: row.gst ?? null, further: row.further ?? null, add_gst: row.add_gst ?? null, net: row.net ?? null,
+      disc_amt: row.disc_amt ?? null,
+      gst: row.gst ?? null, further: row.further ?? null, add_gst: row.add_gst ?? null, wht: row.wht ?? null, net: row.net ?? null,
       adv,
-      flags: row.flags || [],
+      pack_size: product ? Number(product.pack_size) || 1 : null,
+      po: poLineByRow.get(rowIndex) ? {
+        purchase_order_id: poBest.purchase_order_id,
+        purchase_order_item_id: poLineByRow.get(rowIndex).purchase_order_item_id,
+        number: poBest.number,
+        ordered_packs: poLineByRow.get(rowIndex).ordered_packs,
+        remaining_packs: poLineByRow.get(rowIndex).remaining_packs,
+        qty_diff_packs: poLineByRow.get(rowIndex).qty_diff_packs,
+        po_tp: poLineByRow.get(rowIndex).po_tp,
+        rate_diff_pct: poLineByRow.get(rowIndex).rate_diff_pct,
+      } : null,
+      po_extra: poExtraRows.has(rowIndex),
+      flags: [
+        ...(row.flags || []),
+        ...(poLineByRow.get(rowIndex) ? poLineByRow.get(rowIndex).flags : []),
+        ...(poExtraRows.has(rowIndex)
+          ? [`not on Purchase Order ${poBest.number} — extra product, check before receiving`]
+          : []),
+      ],
       sale_price_flag: salePriceFlag(row, product),
       purchase_price_changed: purchasePriceChanged(row, product),
     };
@@ -619,6 +718,9 @@ async function buildReview(parsed, { supplierId = null } = {}) {
       correction_hints: corrected.hints,
     },
     rows,
+    po_candidates: poResult.candidates,
+    po_best_id: poAccepted ? poBest.purchase_order_id : null,
+    po_ambiguous: poResult.ambiguous,
     totals: {
       // Special prices applied: row sums are the truth now (Hafiz
       // gross 8726.36 -> 4406.36, agreeing with printed 4,406).
@@ -631,11 +733,17 @@ async function buildReview(parsed, { supplierId = null } = {}) {
       net: specialResult.appliedSaving > 0
         ? r2(rows.reduce((s, r) => s + (Number(r.net) || 0), 0))
         : parsed.totals.net,
+      // Per-product discount total (ECP 7.85) stays on its row;
+      // bill_discount is only a true invoice-level discount.
+      discount: r2(rows.reduce((s, row) => s + (Number(row.disc_amt) || 0), 0)),
+      bill_discount: parsed.invoice.bill_discount ?? null,
       adjustment: parsed.invoice.adjustment ?? null,
       special_saving: specialResult.appliedSaving,
       special_total_matched: specialResult.totalMatched,
       adv_in_net: Boolean(parsed.invoice.adv_in_net),
       adv: r2(rows.reduce((s, r) => s + (r.adv || 0), 0)),
+      wht: r2(rows.reduce((s, r) => s + (Number(r.wht) || 0), 0)),
+      rounding: parsed.invoice.rounding ?? null,
       printed: parsed.totals.printed || {},
     },
     warnings,
@@ -659,10 +767,35 @@ function formExpiry(expiry) {
  * (gst_rate/gst_amount/.../adv_tax_rate/adv_tax_amount, gst_claimable);
  * the legacy OFF form ignores them and uses footer advance_tax_amount.
  */
-async function buildPrefill({ supplier_id, invoice = {}, rows = [] }) {
+async function buildPrefill({ supplier_id, invoice = {}, rows = [], purchase_order_id = null }) {
   const [supRows] = await pool.query('SELECT * FROM suppliers WHERE id = ? LIMIT 1', [supplier_id]);
   if (!supRows.length) { const e = new Error('Supplier not found'); e.status = 422; throw e; }
   const supplier = supRows[0];
+  // Receive against a PO chosen in scan review: validate it is open
+  // and belongs to this supplier, link matched items to PO lines.
+  // Extra invoice products stay unlinked rows (existing PO-receive
+  // rule); PO products missing from the invoice are not added.
+  let po = null;
+  const poLineByProduct = new Map();
+  if (purchase_order_id) {
+    const [poRows] = await pool.query(
+      'SELECT * FROM purchase_orders WHERE id = ? LIMIT 1', [Number(purchase_order_id)]);
+    if (!poRows.length) { const e = new Error('Purchase Order not found'); e.status = 422; throw e; }
+    po = poRows[0];
+    if (!['ordered', 'partially_received'].includes(po.status)) {
+      const e = new Error('This Purchase Order cannot be received.'); e.status = 422; throw e;
+    }
+    if (Number(po.supplier_id) !== Number(supplier_id)) {
+      const e = new Error('Supplier must be the Purchase Order supplier.'); e.status = 422; throw e;
+    }
+    const [poItems] = await pool.query(
+      'SELECT * FROM purchase_order_items WHERE purchase_order_id = ? ORDER BY id', [po.id]);
+    for (const it of poItems) {
+      if (!poLineByProduct.has(Number(it.product_id))) {
+        poLineByProduct.set(Number(it.product_id), it);
+      }
+    }
+  }
   const productIds = [...new Set(rows.map((r) => Number(r.product_id)).filter((id) => id > 0))];
   const products = new Map();
   if (productIds.length) {
@@ -692,15 +825,27 @@ async function buildPrefill({ supplier_id, invoice = {}, rows = [] }) {
     // reproduces the printed tax amount to the paisa — same contract as
     // amount-edited tax cells. Rounding the rate here drifted GST/Adv
     // totals (Premier: Adv 55.40 shown vs 57.42 printed).
-    const goodsBase = packQty * packPurchase * (1 - (Number(row.disc_pct) || 0) / 100);
+    // Printed row discount amount is truth: derive Disc% at full
+    // precision from it so the form row net reproduces the invoice
+    // (ECP qty10 x 26.17 - 7.85 + adv1.27 = 255.12), never as a
+    // bottom bill discount.
+    const rowDiscAmt = Number(row.disc_amt) || 0;
+    const grossGoods = packQty * packPurchase;
+    const rowDiscPct = rowDiscAmt > 0 && grossGoods > 0
+      ? (rowDiscAmt / grossGoods) * 100
+      : (Number(row.disc_pct) || 0);
+    const goodsBase = grossGoods * (1 - rowDiscPct / 100);
     const rateOf = (amt) => (goodsBase > 0 && amt > 0 ? (amt / goodsBase) * 100 : 0);
     const net = row.net != null ? Number(row.net) : r2(amount + gstAmount + addGstAmount);
     const advAmount = row.adv != null ? Number(row.adv) : 0;
+    const whtAmount = row.wht != null ? Number(row.wht) : 0;
     advTotal += advAmount;
     const unitSale = Number(p.unit_sale_price || 0);
     const wholeUnit = Number(p.whole_sale_unit_price || 0);
     items.push({
       product_id: Number(p.id),
+      purchase_order_item_id: po && poLineByProduct.has(Number(p.id))
+        ? Number(poLineByProduct.get(Number(p.id)).id) : null,
       brand_id: p.brand_id || null,
       brand_name: p.brand_name || null,
       pack_size: packSize,
@@ -715,7 +860,8 @@ async function buildPrefill({ supplier_id, invoice = {}, rows = [] }) {
       unit_sale_price: unitSale,
       whole_sale_pack_price: Number(p.whole_sale_pack_price || 0) || r2(wholeUnit * packSize),
       whole_sale_unit_price: wholeUnit,
-      item_discount_percentage: Number(row.disc_pct) || 0,
+      item_discount_percentage: rowDiscPct,
+      item_discount_amount: rowDiscAmt,
       batch: row.batch || '',
       expiry: formExpiry(row.expiry),
       gst_rate: rateOf(gstAmount), gst_amount: gstAmount, gst_claimable: 0,
@@ -728,16 +874,24 @@ async function buildPrefill({ supplier_id, invoice = {}, rows = [] }) {
       adv_tax_rate: rateOf(advAmount),
       adv_tax_amount: advAmount,
       fed_rate: 0, fed_amount: 0,
-      wht_rate: 0, wht_amount: 0,
+      wht_rate: rateOf(whtAmount), wht_amount: whtAmount,
       product: { ...p, brand: p.brand_id ? { id: p.brand_id, name: p.brand_name || null } : null },
     });
   }
   return {
+    purchase_order_id: po ? Number(po.id) : null,
+    purchase_order: po ? { id: Number(po.id), number: po.number || `PO-${po.id}` } : null,
+    receipt_key: po ? crypto.randomUUID() : null,
     supplier_id: Number(supplier.id),
     supplier,
     invoice_number: invoice.number || '',
     invoice_amount: invoice.total != null ? Number(invoice.total) : '',
     posted_date: invoice.date || new Date().toISOString().slice(0, 10),
+    // Bottom discount only for a true bill-level discount; row
+    // discounts (disc_amt) already sit on their product rows above.
+    discount_amount: Number(invoice.bill_discount) > 0
+      ? Number(invoice.bill_discount) : '',
+    discount_percentage: '',
     advance_tax_amount: r2(advTotal),
     advance_tax_rate: 0.5,
     items,

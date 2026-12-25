@@ -14,16 +14,17 @@ import { IconChevronDown as ChevronDownIcon, IconChevronUp as ChevronUpIcon, Ico
  * on the Purchase Invoices index, where Import opens Create prefilled.
  */
 
-const NUM_FIELDS = ["mrp", "tp", "qty", "bonus", "amount", "disc_pct", "gst", "further", "add_gst", "adv", "net"];
+const NUM_FIELDS = ["mrp", "tp", "qty", "bonus", "amount", "disc_pct", "disc_amt", "gst", "further", "add_gst", "adv", "net"];
 // Enter / Shift+Enter walk these fields in order, then the next row's MRP.
-const ROW_FIELDS = ["mrp", "tp", "qty", "bonus", "batch", "expiry", "amount", "disc_pct", "gst", "further", "add_gst", "adv", "net"];
+const ROW_FIELDS = ["mrp", "tp", "qty", "bonus", "batch", "expiry", "amount", "disc_pct", "disc_amt", "gst", "further", "add_gst", "adv", "net"];
 const STATUS_BADGE = {
   alias: "bg-violet-100 text-violet-800 dark:bg-violet-900/40 dark:text-violet-200",
   auto: "bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-200",
   review: "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200",
   none: "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200",
+  po: "bg-teal-100 text-teal-800 dark:bg-teal-900/40 dark:text-teal-200",
 };
-const STATUS_LABEL = { alias: "Remembered", auto: "Matched", review: "Check", none: "No match" };
+const STATUS_LABEL = { alias: "Remembered", auto: "Matched", review: "Check", none: "No match", po: "PO match" };
 const inputCls =
   "h-7 w-full min-w-0 rounded border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-1 text-[11px] text-gray-900 dark:text-slate-100";
 const badgeCls = "inline-block rounded px-1 py-px text-[10px] font-semibold leading-4";
@@ -74,7 +75,12 @@ const purchaseFlagText = (row) => {
 const rowMathDiff = (row, advInNet) => {
   const tp = numOrNull(row.tp); const qty = numOrNull(row.qty); const net = numOrNull(row.net);
   if (tp == null || qty == null || net == null) return null;
-  const expected = qty * tp * (1 - (numOrNull(row.disc_pct) || 0) / 100)
+  // Printed Discount Amount on the product row wins over Disc%
+  // (never both — that would double-count, e.g. Muller ECP 7.85).
+  const discAmt = numOrNull(row.disc_amt);
+  const expected = (discAmt != null && discAmt > 0
+    ? qty * tp - discAmt
+    : qty * tp * (1 - (numOrNull(row.disc_pct) || 0) / 100))
     + (numOrNull(row.gst) || 0) + (numOrNull(row.further) || 0) + (numOrNull(row.add_gst) || 0)
     + (advInNet ? (numOrNull(row.adv) || 0) : 0);
   const diff = expected - net;
@@ -118,6 +124,7 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
   const [supplierHits, setSupplierHits] = useState([]);
   const [rowSearch, setRowSearch] = useState({}); // key -> {q, hits}
   const [duplicateAck, setDuplicateAck] = useState(false);
+  const [selectedPoId, setSelectedPoId] = useState(null);
   const [capture, setCapture] = useState(null); // QR phone-capture session
   const [phoneSetup, setPhoneSetup] = useState(null); // one-time iPhone/Android trust setup QR
   const captureTimer = useRef(null);
@@ -166,7 +173,7 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
   }, [open, result]);
 
   const discard = () => {
-    setResult(null); setRows([]); setSupplier(null); setInvoice({}); setDuplicateAck(false);
+    setResult(null); setRows([]); setSupplier(null); setInvoice({}); setDuplicateAck(false); setSelectedPoId(null);
     setSupplierQuery(""); setSupplierHits([]); setRowSearch({}); setError("");
   };
 
@@ -181,6 +188,7 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
   const acceptScanResult = (data) => {
     setOpen(true);
     setDuplicateAck(false);
+    setSelectedPoId(data?.po_best_id ?? null);
     setResult(data);
     setSupplier(data?.supplier?.id ? { id: data.supplier.id, name: data.supplier.name || "" } : null);
     setSupplierQuery(data?.supplier?.name || "");
@@ -384,7 +392,12 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
   const canApply = Boolean(supplier?.id) && rows.length > 0 && missingProduct.length === 0
     && !(duplicateExact && !duplicateAck) && !applying;
 
-  const apply = async () => {
+  const poCandidates = result?.po_candidates || [];
+  const selectedPo = poCandidates.find((c) => String(c.purchase_order_id) === String(selectedPoId)) || null;
+  const apply = async (mode) => {
+    const receivePoId = mode === "none" ? null
+      : mode === "po" ? selectedPoId
+      : (selectedPoId ?? null);
     if (!supplier?.id) { setError("Pick the supplier first — the scan could not confirm it."); return; }
     if (duplicateExact && !duplicateAck) {
       setError("This looks like an exact duplicate. Tick \u201cThis is not a duplicate \u2014 enter it anyway\u201d first if it really is a new invoice.");
@@ -405,6 +418,7 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
       });
       const { data } = await axios.post("/api/purchase-ocr/prefill", {
         supplier_id: supplier.id,
+        purchase_order_id: receivePoId ? Number(receivePoId) : null,
         invoice: {
           ...invoice,
           total: numOrNull(invoice.total), gst: numOrNull(invoice.gst),
@@ -465,7 +479,7 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
     }
   };
 
-  const statusCounts = { auto: 0, alias: 0, review: 0, none: 0 };
+  const statusCounts = { auto: 0, alias: 0, review: 0, none: 0, po: 0 };
   rows.forEach((r) => { if (r.status in statusCounts) statusCounts[r.status] += 1; });
   const flagsCount = rows.reduce((s, r) => s + (r.flags || []).length, 0);
   const saleChecksCount = rows.filter((r) => r.sale_price_flag).length;
@@ -714,6 +728,49 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
               )}
             </div>
           )}
+          {poCandidates.length > 0 && (
+            <div data-purchase-ocr-po className="mb-2 rounded-lg border border-teal-300 dark:border-teal-800 bg-teal-50 dark:bg-teal-900/20 px-3 py-2">
+              <p className="text-sm font-bold">
+                {result.po_ambiguous
+                  ? "More than one Purchase Order matches — pick the right one"
+                  : "Purchase Order found for this invoice"}
+              </p>
+              <p className="text-xs text-gray-600 dark:text-slate-300">
+                Invoice quantity, rate, batch and expiry are used as printed. Extra products stay as invoice rows;
+                PO products missing from the invoice are not added — they stay short on the PO.
+              </p>
+              <div className="mt-1 space-y-1">
+                {poCandidates.map((c) => (
+                  <label key={c.purchase_order_id}
+                    className="flex cursor-pointer items-start gap-2 rounded border border-teal-200 dark:border-teal-800 bg-white dark:bg-slate-800 px-2 py-1 text-xs">
+                    <input type="radio" name="ocr-po" className="mt-0.5"
+                      checked={String(selectedPoId) === String(c.purchase_order_id)}
+                      onChange={() => {
+                        setSelectedPoId(c.purchase_order_id);
+                        if (c.supplier_differs && c.supplier_id) {
+                          setSupplier({ id: c.supplier_id, name: c.supplier_name || "" });
+                          setSupplierQuery(c.supplier_name || "");
+                        }
+                      }} />
+                    <span>
+                      <b>{c.number}</b> · {Math.round(Number(c.confidence || 0) * 100)}% match ·
+                      {" "}{c.matched_rows}/{c.invoice_rows} invoice rows on PO
+                      {c.date ? ` · PO date ${c.date}` : ""}
+                      {c.supplier_name ? ` · ${c.supplier_name}` : ""}
+                      {c.remaining_value != null ? ` · still to receive ${fmt(c.remaining_value)}` : ""}
+                      {c.extra?.length > 0 && <> · <b className="text-amber-700 dark:text-amber-300">{c.extra.length} extra product(s) not on PO</b></>}
+                      {c.not_on_invoice?.length > 0 && <> · <b className="text-amber-700 dark:text-amber-300">{c.not_on_invoice.length} PO product(s) missing — short on PO</b></>}
+                      {(c.differences || []).length > 0 && (
+                        <span className="mt-0.5 block max-h-24 overflow-auto text-[11px] text-gray-600 dark:text-slate-300">
+                          {c.differences.map((d, i) => <span key={i} className="block">• {d}</span>)}
+                        </span>
+                      )}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="mb-2 flex flex-wrap items-center gap-1" aria-label="Scan summary">
             {[
               `${rows.length} rows`,
@@ -721,6 +778,7 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
               `Remembered ${statusCounts.alias}`,
               `Check ${statusCounts.review}`,
               `No match ${statusCounts.none}`,
+              ...(statusCounts.po ? [`PO match ${statusCounts.po}`] : []),
               `Flags ${flagsCount}`,
               `Sale checks ${saleChecksCount}`,
             ].map((chip) => (
@@ -778,17 +836,17 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
           <div className="mt-2 overflow-x-hidden rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900">
             <table className="w-full table-fixed text-[11px]">
               <colgroup>
-                <col style={{ width: "2.5%" }} /><col style={{ width: "23%" }} /><col style={{ width: "6%" }} />
+                <col style={{ width: "2.5%" }} /><col style={{ width: "20%" }} /><col style={{ width: "6%" }} />
                 <col style={{ width: "5%" }} /><col style={{ width: "5.5%" }} /><col style={{ width: "3.5%" }} />
                 <col style={{ width: "3.5%" }} /><col style={{ width: "7%" }} /><col style={{ width: "7.5%" }} />
-                <col style={{ width: "7%" }} /><col style={{ width: "4%" }} /><col style={{ width: "5%" }} />
+                <col style={{ width: "7%" }} /><col style={{ width: "4%" }} /><col style={{ width: "5%" }} /><col style={{ width: "5%" }} />
                 <col style={{ width: "5%" }} /><col style={{ width: "5%" }} /><col style={{ width: "5%" }} />
                 <col style={{ width: "5.5%" }} />
               </colgroup>
               <thead>
                 <tr className="bg-gray-50 dark:bg-slate-800 text-left">
                   {["#", "Invoice name → your product", "Match", "MRP", "TP", "Qty", "Bonus", "Batch",
-                    "Expiry", "Amount", "Disc%", "GST", "Further", "Add GST", "Adv", "Net"].map((h) => (
+                    "Expiry", "Amount", "Disc%", "Disc Amt", "GST", "Further", "Add GST", "Adv", "Net"].map((h) => (
                     <th key={h} className="px-1 py-1 font-semibold">{h}</th>
                   ))}
                 </tr>
@@ -897,6 +955,7 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
                       <td className="px-1 py-1">{cell("expiry", "text")}</td>
                       <td className="px-1 py-1">{cell("amount")}</td>
                       <td className="px-1 py-1">{cell("disc_pct")}</td>
+                      <td className="px-1 py-1">{cell("disc_amt")}</td>
                       <td className="px-1 py-1">{cell("gst")}</td>
                       <td className="px-1 py-1">{cell("further")}</td>
                       <td className="px-1 py-1">{cell("add_gst")}</td>
@@ -911,9 +970,23 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
           </div>
 
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <button ref={applyRef} type="button" disabled={!canApply} onClick={apply} className="g-btn-primary disabled:opacity-50">
-              {applying ? "Filling form…" : applyLabel}
-            </button>
+            {poCandidates.length > 0 ? (
+              <>
+                <button ref={applyRef} type="button" disabled={!canApply || !selectedPo}
+                  onClick={() => apply("po")} className="g-btn-primary disabled:opacity-50">
+                  {applying ? "Filling form…" : selectedPo
+                    ? `Receive against ${selectedPo.number}` : "Pick a Purchase Order first"}
+                </button>
+                <button type="button" disabled={!canApply} onClick={() => apply("none")}
+                  className="g-btn-secondary disabled:opacity-50">
+                  Import without PO
+                </button>
+              </>
+            ) : (
+              <button ref={applyRef} type="button" disabled={!canApply} onClick={() => apply()} className="g-btn-primary disabled:opacity-50">
+                {applying ? "Filling form…" : applyLabel}
+              </button>
+            )}
             <button type="button" disabled={applying} onClick={discard} className="g-btn-secondary">
               Cancel (Esc) — discard scan
             </button>

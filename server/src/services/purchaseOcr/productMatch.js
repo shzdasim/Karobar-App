@@ -10,7 +10,7 @@ const FORM_WORDS = new Set([
   'SUSP','SUS','INJECTION','INJ','CREAM','OINTMENT','OINT','DROPS','DROP','REGULAR','FORTE',
   'PLUS','EXTRA','SR','MR','XR','ER','DS','PAEDIATRIC','PEDIATRIC','ORAL','SOLUTION',
   'SOL','POWDER','SACHET','SACH','SPRAY','GEL','LOTION','SHAMPOO','SOAP','STRIP','PACK','BOX',
-  'LIQUID','SATCHE','JELLY','PAK','BLIS','BLISTER','SYP','SUSPENTION','VEG','VAGINAL','OF','SPANSULE','AMP','VIAL',
+  'LIQUID','SATCHE','JELLY','PAK','BLIS','BLISTER','SYP','SUSPENTION','VEG','VAGINAL','OF','SPANSULE','AMP','VIAL','INFUSION','CAPULES','TA8','TA8S','MDI','HFA',
   'MG','ML','MCG','GM','G','IU','%','W','V',
 ]);
 // NOTE: FORTE/PLUS/EXTRA/SR can distinguish products (Panadol Extra != Panadol).
@@ -23,7 +23,7 @@ const VARIANT_WORDS = new Set(['FORTE','PLUS','EXTRA','SR','MR','XR','ER','DS','
 // != Novidat Tablet): both sides printed and different blocks auto.
 const FORM_MAP = { TABLET:'TAB',TABLETS:'TAB',TAB:'TAB',TABS:'TAB',CAPSULE:'CAP',CAPSULES:'CAP',CAP:'CAP',CAPS:'CAP',CP:'CAP',SPANSULE:'CAP',
   SYRUP:'LIQ',SYP:'LIQ',SUSPENSION:'LIQ',SUSP:'LIQ',SUS:'LIQ',SUSPENTION:'LIQ',DROP:'DROP',DROPS:'DROP',
-  INJECTION:'INJ',INJ:'INJ',CREAM:'CREAM',OINTMENT:'OINT',OINT:'OINT',GEL:'GEL',JELLY:'GEL',
+  INJECTION:'INJ',INJ:'INJ',INFUSION:'INJ',CAPULES:'CAP',TA8:'TAB',TA8S:'TAB',CREAM:'CREAM',OINTMENT:'OINT',OINT:'OINT',GEL:'GEL',JELLY:'GEL',
   SACHET:'SACHET',SACH:'SACHET',SATCHE:'SACHET',SPRAY:'SPRAY',LOTION:'LOTION',POWDER:'POWDER',LIQUID:'LIQ',SOLUTION:'LIQ',SOL:'LIQ' };
 function formOf(tokens) {
   for (const t of tokens) if (FORM_MAP[t]) return FORM_MAP[t];
@@ -33,8 +33,8 @@ function formOf(tokens) {
 
 function parseStrength(name) {
   const s = String(name).toUpperCase();
-  let m = s.match(/(\d+(?:\.\d+)?\s*\/\s*\d+(?:\.\d+)?)\s*(MG|MCG|ML|GM|G|IU)?/);
-  if (m) return { value: m[1].replace(/\s+/g, ''), unit: m[2] === 'GM' ? 'G' : (m[2] || '') };
+  let m = s.match(/(\d+(?:\.\d+)?\s*[\/+]\s*\d+(?:\.\d+)?(?:\s*[\/+]\s*\d+(?:\.\d+)?)?)\s*(MG|MCG|ML|GM|G|IU)?/);
+  if (m) return { value: m[1].replace(/\s+/g, '').replace(/\+/g, '/'), unit: m[2] === 'GM' ? 'G' : (m[2] || '') }; // 12.5+500MG = 12.5/500MG
   m = s.match(/(\d+(?:\.\d+)?)\s*(MG|MCG|ML|GM|G|IU)\b/);
   if (m) return { value: parseFloat(m[1]), unit: m[2] === 'GM' ? 'G' : m[2] };
   return null;
@@ -44,14 +44,17 @@ function normalizeName(name) {
   const raw = String(name || '').toUpperCase()
     .replace(/\bRS\.?\s*\d+(?:\.\d+)?\b/g, ' ')   // printed MRP in name (RS.210) is not identity
     .replace(/\b(\d+)GM\b/g, '$1G')
-    .replace(/[^A-Z0-9./ ]+/g, ' ')
+    .replace(/[^A-Z0-9./+ ]+/g, ' ') // keep + : 12.5+500MG strength
     .replace(/\b(\d+)\s+(MG|MCG|ML|GM|G|IU)\b/g, '$1$2')
     .replace(/\b(\d+)GM\b/g, '$1G')
     .replace(/VAGINALTABLET/g, 'VAGINAL TABLET')
     .replace(/\b(\d+)\s+S\b/g, '$1')
     .replace(/\s+/g, ' ').trim();
   const tokens = raw.split(' ').filter(Boolean);
-  const core = tokens.map(t=>(t==='M'&&!/PAMPER|DIAPER/.test(raw))?t:(SYNONYMS[t]||t)).filter(t => /[A-Z0-9]/.test(t) && !FORM_WORDS.has(t) && !/^\d+ML\d+ML$/.test(t) && !/^\d+(MG|MCG|ML|GM|G|IU)$/.test(t) && !/^\d+(?:\.\d+)?$/.test(t) && !/^\d+\/\d+(MG|MCG|ML|GM|G|IU)?(TAB|CAP)?$/.test(t) && !/^\d+S$/.test(t)).map(t=>t.length>3&&t.endsWith('S')?t.slice(0,-1):t);
+  const core = tokens.map(t=>(t==='M'&&!/PAMPER|DIAPER/.test(raw))?t:(SYNONYMS[t]||t))
+    .map(t=>/[A-Z]/.test(t)&&/\d/.test(t)&&!/^\d/.test(t)?t.replace(/8/g,'B').replace(/0/g,'O'):t) // SAL80->SALBO OCR confusable
+    .map(t=>t.replace(/\+/g,'/'))
+    .filter(t => /[A-Z0-9]/.test(t) && !FORM_WORDS.has(t) && !/^\d+ML\d+ML$/.test(t) && !/^\d+(MG|MCG|ML|GM|G|IU)$/.test(t) && !/^\d+(?:\.\d+)?$/.test(t) && !/^\d+\/\d+(MG|MCG|ML|GM|G|IU)?(TAB|CAP)?$/.test(t) && !/^\d+S$/.test(t)).map(t=>t.length>3&&t.endsWith('S')?t.slice(0,-1):t);
   const variants = tokens.filter(t => VARIANT_WORDS.has(t) && t !== 'REGULAR');
   return { raw, tokens, core, variants, form: formOf(tokens), strength: parseStrength(raw),
            key: core.join(' ') + (parseStrength(raw) ? ' ' + parseStrength(raw).value + parseStrength(raw).unit : '') };
@@ -195,7 +198,9 @@ function candidateEntries(index, L, rate) {
   for (const t of coreToks) {
     if (t.length < 4) continue;
     for (const v of index.vocab) {
-      if (v === t || v[0] !== t[0] || Math.abs(v.length - t.length) > 2) continue;
+      if (v === t || Math.abs(v.length - t.length) > 2) continue;
+      // First-letter OCR confusable (OIAMPA->DIAMPA) needs high sim.
+      if (v[0] !== t[0] && !(t.length >= 5 && sim(t, v) >= 0.8)) continue;
       if (sim(t, v) >= 0.72) {
         const idxs = index.byToken.get(v);
         if (idxs && idxs.length <= cap) add(idxs, 1);

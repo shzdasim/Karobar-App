@@ -760,6 +760,8 @@ router.post('/prefill', async (req, res, next) => {
       supplier_id: supplierId,
       invoice: (req.body && req.body.invoice) || {},
       rows,
+      purchase_order_id: req.body && req.body.purchase_order_id
+        ? Number(req.body.purchase_order_id) : null,
     });
     return res.json(serialize(initialData));
   } catch (e) {

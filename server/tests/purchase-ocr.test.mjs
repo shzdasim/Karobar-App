@@ -1090,3 +1090,206 @@ test('parser: unseen supplier layouts inferred, never zero rows', () => {
     [[10, 100, 1000], [5, 200, 1000], [2, 500, 1000]]);
   assert.ok(p.rows.every((r) => r.flags.some((f) => /layout inferred/.test(f))));
 });
+
+
+test('parser: row discount versatile — %/amount/both/scheme/allowance/special/bill', () => {
+  const L = (x, y, text) => ({ x, y, x1: x + Math.max(30, text.length * 9), y1: y + 18, text, conf: 0.95 });
+  const build = (headers, rows, footer = []) => {
+    const lines = [L(40, 40, 'ABC TRADING COMPANY'), L(900, 40, 'Bill No: 778899'), L(900, 70, 'Date: 24-12-2026')];
+    headers.forEach((h, i) => lines.push(L(40 + i * 150, 140, h)));
+    rows.forEach((r, ri) => r.forEach((c, i) => lines.push(L(40 + i * 150, 180 + ri * 36, String(c)))));
+    footer.forEach((f, i) => lines.push(L(700, 200 + rows.length * 36 + i * 30, f)));
+    return parseInvoicePages([lines]);
+  };
+  // Disc% before Amount, zero on second row
+  let p = build(['Product Description', 'Qty', 'Batch', 'Expiry', 'TP', 'Disc%', 'Gross Amount', 'Net Amount'], [
+    ['PANADOL 500MG TAB', 10, 'B123', '09/28', '100.00', '5', '1000.00', '950.00'],
+    ['BRUFEN 400MG TAB', 5, 'C456', '10/28', '200.00', '0', '1000.00', '1000.00'],
+  ], ['Net Payable: 1950']);
+  assert.deepEqual(p.rows.map((r) => [r.disc_pct, r.disc_amt, r.net]), [[5, 50, 950], [0, 0, 1000]]);
+  assert.equal(p.totals.discount, 50); assert.equal(p.invoice.bill_discount, null);
+  // Scheme Amount after Amount + Allowance Amount wording
+  p = build(['Product Description', 'Qty', 'Batch', 'Expiry', 'TP', 'Gross Amount', 'Scheme Amount', 'Net Amount'], [
+    ['PANADOL 500MG TAB', 10, 'B123', '09/28', '100.00', '1000.00', '75.00', '925.00'],
+    ['BRUFEN 400MG TAB', 5, 'C456', '10/28', '200.00', '1000.00', '0.00', '1000.00'],
+  ], ['Net Payable: 1925']);
+  assert.deepEqual(p.rows.map((r) => [r.disc_amt, r.net]), [[75, 925], [0, 1000]]);
+  assert.equal(p.rows[0].disc_pct, 7.5);
+  // Both % and amount, disagreeing: amount wins on row, flagged
+  p = build(['Product Description', 'Qty', 'Batch', 'Expiry', 'TP', 'Discount %', 'Discount Amount', 'Gross Amount', 'Net Amount'], [
+    ['PANADOL 500MG TAB', 10, 'B123', '09/28', '100.00', '5', '80.00', '1000.00', '920.00'],
+    ['BRUFEN 400MG TAB', 5, 'C456', '10/28', '200.00', '10', '100.00', '1000.00', '900.00'],
+  ], ['Net Payable: 1820']);
+  assert.deepEqual(p.rows.map((r) => r.disc_amt), [80, 100]);
+  assert.ok(p.rows[0].flags.some((f) => /disagree/.test(f)));
+  assert.equal(p.totals.discount, 180);
+  // Bare Scheme = % by arithmetic; bare Allowance = amount by arithmetic
+  p = build(['Product Description', 'Qty', 'Batch', 'Expiry', 'TP', 'Gross Amount', 'Scheme', 'Net Amount'], [
+    ['PANADOL 500MG TAB', 10, 'B123', '09/28', '100.00', '1000.00', '5', '950.00'],
+    ['BRUFEN 400MG TAB', 5, 'C456', '10/28', '200.00', '1000.00', '10', '900.00'],
+  ], ['Net Payable: 1850']);
+  assert.deepEqual(p.rows.map((r) => [r.disc_pct, r.disc_amt]), [[5, 50], [10, 100]]);
+  p = build(['Product Description', 'Qty', 'Batch', 'Expiry', 'TP', 'Gross Amount', 'Allowance', 'Net Amount'], [
+    ['PANADOL 500MG TAB', 10, 'B123', '09/28', '100.00', '1000.00', '125.00', '875.00'],
+    ['BRUFEN 400MG TAB', 5, 'C456', '10/28', '200.00', '1000.00', '50.00', '950.00'],
+  ], ['Net Payable: 1825']);
+  assert.deepEqual(p.rows.map((r) => r.disc_amt), [125, 50]);
+  // Scheme Qty is bonus/free, not discount
+  p = build(['Product Description', 'Qty', 'Scheme Qty', 'Batch', 'Expiry', 'TP', 'Gross Amount', 'Net Amount'], [
+    ['PANADOL 500MG TAB', 10, '2', 'B123', '09/28', '100.00', '1000.00', '1000.00'],
+    ['BRUFEN 400MG TAB', 5, '1', 'C456', '10/28', '200.00', '1000.00', '1000.00'],
+  ], ['Net Payable: 2000']);
+  assert.deepEqual(p.rows.map((r) => [r.bonus, r.disc_amt]), [[2, 0], [1, 0]]);
+  // Special Price column is a deal-rate candidate, discount stays row amount
+  p = build(['Product Description', 'Qty', 'Batch', 'Expiry', 'TP', 'Special Price', 'Gross Amount', 'Discount Amount', 'Net Amount'], [
+    ['PANADOL 500MG TAB', 10, 'B123', '09/28', '100.00', '80.00', '1000.00', '50.00', '950.00'],
+    ['BRUFEN 400MG TAB', 5, 'C456', '10/28', '200.00', '170.00', '1000.00', '100.00', '900.00'],
+  ], ['Net Payable: 1850']);
+  assert.deepEqual(p.rows.map((r) => [r.tp, r.special_prices, r.disc_amt]), [[100, [80], 50], [200, [170], 100]]);
+  // Row discount + separate invoice-level bill discount in footer
+  p = build(['Product Description', 'Qty', 'Batch', 'Expiry', 'TP', 'Gross Amount', 'Discount Amount', 'Net Amount'], [
+    ['PANADOL 500MG TAB', 10, 'B123', '09/28', '100.00', '1000.00', '50.00', '950.00'],
+    ['BRUFEN 400MG TAB', 5, 'C456', '10/28', '200.00', '1000.00', '0.00', '1000.00'],
+  ], ['Bill Discount: 30', 'Net Payable: 1920']);
+  assert.equal(p.totals.discount, 50);
+  assert.equal(p.invoice.bill_discount, 30);
+});
+
+// Muller & Phipps 5-page main-supplier cash memo (2026-12-25, exact
+// Malik photos): 47 rows, qty 78, gross 29455.97, discount 7.85,
+// advance 147.29, net 29595.41, payable 29596. Regression for:
+// advance-tax money stolen as expiry, TP anchor stolen by "TP 3X10"
+// continuation, supplier-code slash row folded, footer Town Code junk
+// row, glued batch/expiry/TP, clipped amount, dot-thousands total.
+test('parser: Muller 5-page saved OCR -> 47 rows, totals exact', () => {
+  const pages = [1, 2, 3, 4, 5].map((i) => loadLines(`muller-5page-page${i}.ocr.json`));
+  const p = parseInvoicePages(pages);
+  assert.equal(p.rows.length, 47);
+  assert.equal(p.rows.reduce((s, r) => s + (r.qty || 0), 0), 78);
+  assert.equal(Math.round(p.rows.reduce((s, r) => s + (r.amount || 0), 0) * 100) / 100, 29455.97);
+  assert.equal(Math.round(p.rows.reduce((s, r) => s + (r.adv || 0), 0) * 100) / 100, 147.29);
+  assert.equal(Math.round(p.rows.reduce((s, r) => s + (r.net || 0), 0) * 100) / 100, 29595.41);
+  assert.equal(p.invoice.total, 29596);
+  // Discount 7.85 is on the E C P product row, never bill-level below.
+  const ecp = p.rows.find((r) => /^E\s?C\s?P$/i.test(r.invoice_name.trim()));
+  assert.ok(ecp, 'ECP row present');
+  assert.deepEqual([ecp.qty, ecp.tp, ecp.amount, ecp.disc_amt, ecp.adv, ecp.net],
+    [10, 26.17, 261.70, 7.85, 1.27, 255.12]);
+  assert.ok(Math.abs(ecp.qty * ecp.tp - ecp.disc_amt + ecp.adv - ecp.net) <= 0.01);
+  assert.ok(Math.abs(ecp.disc_pct - (7.85 / 261.70) * 100) < 1e-9, 'full-precision Disc% from amount');
+  assert.equal(p.totals.discount, 7.85);
+  assert.equal(p.totals.amount, 29455.97);
+  assert.equal(p.totals.net, 29595.41);
+  assert.equal(Math.round((p.totals.net - p.invoice.total) * 100) / 100, -0.59);
+  assert.equal(p.invoice.bill_discount, null);
+  assert.equal(p.invoice.date, '2026-12-23');
+  assert.ok(p.warnings.some((w) => /multiple invoices/.test(w)));
+  const rigix = p.rows.find((r) => /RIGIX TABLETS/.test(r.invoice_name));
+  assert.ok(rigix && rigix.qty === 2 && rigix.amount === 765, 'Rigix own row, not folded into Osnate');
+  const diampa = p.rows.filter((r) => /DIAMPA|OIAMPA/.test(r.invoice_name));
+  assert.equal(diampa.length, 3);
+  assert.ok(diampa.some((r) => /12\.5\+500/.test(r.invoice_name) && r.qty === 2 && r.tp === 499.8));
+  const nebcin = p.rows.find((r) => /NEBCIN/.test(r.invoice_name));
+  assert.equal(nebcin.qty, 3);
+  assert.equal(nebcin.amount, 736.32);
+  assert.ok(!p.rows.some((r) => /Town Code/.test(r.invoice_name)), 'footer is not a product');
+});
+
+test('matcher: OCR confusables + plus-strength identity', () => {
+  const prods = [
+    { id: 1, name: 'SALBO INHALER 100MCG', pack_purchase_price: 351.1 },
+    { id: 2, name: 'DIAMPA M 12.5/500MG TAB', pack_purchase_price: 499.8 },
+    { id: 3, name: 'DIAMPA M 12.5/1000MG TAB', pack_purchase_price: 501.5 },
+    { id: 4, name: 'VELOSEF CAP 250MG', pack_purchase_price: 307.06 },
+    { id: 5, name: 'VELOSEF INJECTION 500MG', pack_purchase_price: 300 },
+    { id: 6, name: 'RISEK INJECTION 40MG', pack_purchase_price: 495.55 },
+    { id: 7, name: 'INFUSION SET', pack_purchase_price: 50 },
+  ];
+  assert.equal(matchLine({ name: 'SAL80 HFA 100 MOI', tp: 351.1 }, prods).candidates[0].product.id, 1);
+  assert.equal(matchLine({ name: 'DIAMPA M 12.5+500MG', tp: 499.8 }, prods).candidates[0].product.id, 2);
+  assert.equal(matchLine({ name: 'OIAMPA M 12.5+1000MG', tp: 501.5 }, prods).candidates[0].product.id, 3);
+  assert.equal(matchLine({ name: 'VELOSEF CAPULES 250MG', tp: 307.06 }, prods).candidates[0].product.id, 4);
+  assert.equal(matchLine({ name: 'RISEK INFUSION INJ 40MG', tp: 495.55 }, prods).candidates[0].product.id, 6);
+});
+
+// Full-test general misses (2026-12-25): difficult unseen layouts +
+// real regressions. Synthetic OCR lines, exact arithmetic.
+test('parser: QtyBonus merged header, Sr serial, dot date, slash invoice no, Medicine Mart supplier', () => {
+  const L = (x, y, text) => ({ x, y, x1: x + Math.max(30, String(text).length * 9), y1: y + 18, text: String(text), conf: 0.95 });
+  const build = (headers, rows, footer = []) => {
+    const lines = [L(40, 20, 'Chaudhry Medicine Mart'), L(900, 20, 'Invoice No: CLT/5517'), L(900, 50, 'Date: 21.12.2026')];
+    headers.forEach((h, i) => lines.push(L(40 + i * 150, 140, h)));
+    rows.forEach((r, ri) => r.forEach((c, i) => {
+      if (c !== null && c !== undefined) lines.push(L(40 + i * 150, 180 + ri * 36, c));
+    }));
+    footer.forEach((f, i) => lines.push(L(700, 220 + rows.length * 36 + i * 30, f)));
+    return parseInvoicePages([lines]);
+  };
+  let p = build(['Sr', 'Product', 'QtyBonus', 'Batch', 'Expiry', 'TP', 'Amount', 'Net'], [
+    [1, 'PANADOL 500MG TAB', '10', 'B123', '09/28', '100.00', '1000.00', '1000.00'],
+    [2, 'BRUFEN 400MG TAB', '5', 'C456', '10/28', '200.00', '1000.00', '1000.00'],
+  ], ['Net Payable: 2000']);
+  assert.equal(p.supplier_name, 'Chaudhry Medicine Mart');
+  assert.equal(p.invoice.number, 'CLT/5517');
+  assert.equal(p.invoice.date, '2026-12-21');
+  // Qty cell is qty (qty*rate=amount), serial is never bonus.
+  assert.deepEqual(p.rows.map((r) => [r.qty, r.bonus, r.batch, r.amount, r.net]),
+    [[10, 0, 'B123', 1000, 1000], [5, 0, 'C456', 1000, 1000]]);
+
+  // Mixed Discount column: 5% is percent, 145.00 is rupees (never 145%).
+  p = build(['Product', 'Qty', 'Batch', 'Expiry', 'TP', 'Discount', 'Amount', 'Net'], [
+    ['PANADOL 500MG TAB', 10, 'B123', '09/28', '100.00', '5%', '1000.00', '950.00'],
+    ['BRUFEN 400MG TAB', 5, 'C456', '10/28', '200.00', '145.00', '1000.00', '855.00'],
+  ], ['Net Payable: 1805']);
+  assert.deepEqual(p.rows.map((r) => [r.disc_amt, r.net]), [[50, 950], [145, 855]]);
+  assert.ok(p.rows.every((r) => r.disc_pct <= 100));
+
+  // GST/Further/Adv/WHT printed amounts win; WHT subtracted in net
+  // and exposed on row + totals + invoice.
+  p = build(['Product', 'Qty', 'Batch', 'Expiry', 'TP', 'Amount', 'GST', 'Further', 'Adv Tax', 'WHT', 'Net'], [
+    ['METHOTREXATE TAB', 2, 'B123', '09/28', '954.00', '1908.00', '343.44', '0.00', '9.54', '19.08', '2241.90'],
+    ['HYDREA CAP', 4, 'C456', '10/28', '930.00', '3720.00', '669.60', '148.80', '18.60', '0.00', '4557.00'],
+  ], ['Net Payable: 6798.90']);
+  assert.deepEqual(p.rows.map((r) => [r.gst, r.further, r.adv, r.wht, r.net]),
+    [[343.44, 0, 9.54, 19.08, 2241.9], [669.6, 148.8, 18.6, 0, 4557]]);
+  assert.equal(p.totals.wht, 19.08);
+  assert.equal(p.invoice.wht, 19.08);
+
+  // Product code is never batch; dot-thousands amounts; bill
+  // discount + adjustment + signed rounding footer.
+  p = build(['Code', 'Product', 'Qty', 'Batch', 'Expiry', 'TP', 'Amount', 'Net'], [
+    ['MD4100', 'PANADOL 500MG TAB', 10, 'B123', '09/28', '386.40', '3.864.00', '3.864.00'],
+    ['MD4101', 'BRUFEN 400MG TAB', 5, 'C456', '10/28', '200.00', '1000.00', '1000.00'],
+  ], ['Bill Discount: 100', 'Adjustment: 50', 'Rounding Off: +0.28', 'Net Payable: 4714.28']);
+  assert.deepEqual(p.rows.map((r) => [r.batch, r.amount, r.net]),
+    [['B123', 3864, 3864], ['C456', 1000, 1000]]);
+  assert.equal(p.invoice.bill_discount, 100);
+  assert.equal(p.invoice.adjustment, 50);
+  assert.equal(p.invoice.rounding, 0.28);
+  assert.equal(p.invoice.total, 4714.28);
+
+  // SAMULIN 70+30 is strength, not a bonus deal; Neo Antial amount
+  // is gross (net includes Adv — never repair amount up to net);
+  // 2Sum missing net cell derives Adv+net at invoice Adv rate.
+  p = build(['Product', 'Qty', 'Batch', 'Expiry', 'TP', 'Amount', 'Net'], [
+    ['SAMULIN 70+30 100 IU INJ', 1, 'B123', '09/28', '789.59', '789.59', '793.54'],
+    ['NEO ANTIAL 5MG TAB', 1, 'C456', '10/28', '246.50', '246.50', '247.73'],
+    ['2SUM 2G INJECTION', 3, 'D789', '11/28', '527.00', '1581.00', null],
+    ['PANADOL 500MG TAB', 10, 'E111', '12/28', '100.00', '1000.00', '1005.00'],
+  ], ['Net Payable: 3635.18']);
+  assert.match(p.rows[0].invoice_name, /70\+30/);
+  assert.equal(p.rows[0].bonus, 0);
+  assert.deepEqual([p.rows[1].amount, p.rows[1].adv, p.rows[1].net], [246.5, 1.23, 247.73]);
+  assert.deepEqual([p.rows[2].amount, p.rows[2].adv, p.rows[2].net], [1581, 7.91, 1588.91]);
+});
+
+test('special prices: already-applied rate does not double-reduce amount/net', () => {
+  const { applySpecialPrices } = require('../src/services/purchaseOcr/specialPrices');
+  const rows = [
+    { row: { invoice_name: 'X TAB', qty: 2, tp: 100, amount: 160, net: 160, disc_amt: 0, disc_pct: 0, gst: 0, further: 0, add_gst: 0, adv: 0, special_prices: [80], flags: [] }, product: null },
+    { row: { invoice_name: 'Y TAB', qty: 1, tp: 100, amount: 100, net: 100, disc_amt: 0, disc_pct: 0, gst: 0, further: 0, add_gst: 0, adv: 0, special_prices: [], flags: [] }, product: null },
+  ];
+  const sp = applySpecialPrices(rows, { adjustment: 40, invoiceTotal: 260, printedAmount: 300, advInNet: false });
+  assert.equal(sp.totalMatched, true);
+  assert.deepEqual(rows.map((x) => [x.row.tp, x.row.amount, x.row.net]), [[80, 160, 160], [100, 100, 100]]);
+});

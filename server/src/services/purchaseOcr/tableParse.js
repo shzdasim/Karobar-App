@@ -20,6 +20,8 @@ const num = (s) => {
   if (s == null) return null;
   let t = String(s).replace(/[Oo]/g, '0').replace(/,/g, '').replace(/[^0-9.\-]/g, '');
   if (/^\d{1,3}(\.\d{3})+\.\d{2}$/.test(t)) t = t.replace(/\.(?=\d{3}\.)/g, ''); // 1.024.25
+  // NOTE: 29.596 dot-thousands handled only for printed grand total
+  // (footerValue) — row money 5.865 is a real 3-decimal tax value.
   if (!t || t === '-' || t === '.') return null;
   const v = parseFloat(t);
   return Number.isFinite(v) ? v : null;
@@ -40,10 +42,15 @@ function parseDateText(text) {
     const y = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
     return `${y}-${String(MONTHS[m[2].slice(0, 3).toLowerCase()]).padStart(2, '0')}-${String(m[1]).padStart(2, '0')}`;
   }
-  m = s.match(/(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})/);
+  m = s.match(/(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})/) ||
+      s.match(/(\d{1,2})\.(\d{1,2}),(\d{4})/); // DD.MM.YYYY / 23.12,2026
   if (m && Number(m[1]) >= 1 && Number(m[1]) <= 31 &&
       Number(m[2]) >= 1 && Number(m[2]) <= 12) { // DD-MM-YYYY (PK)
     return `${m[3]}-${String(m[2]).padStart(2, '0')}-${String(m[1]).padStart(2, '0')}`;
+  }
+  m = s.match(/\b(20\d{2})\.(\d{1,2})\.(\d{1,2})\b/);
+  if (m && Number(m[2]) >= 1 && Number(m[2]) <= 12) {
+    return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
   }
   return null;
 }
@@ -54,7 +61,7 @@ function extractHeader(allLines) {
   // Supplier: printed company name near the top. Sameel Pharma splits
   // it over two boxes ("SAMEEL" + "PHARMACEUTICALS (PVT) LTD").
   const supplierLines = sorted.filter((l) => l.y < 520 &&
-    /(premier sales|cosm\s*&?\s*gstore|distributors?\b|distribution\b|enterprises?\b|pharmaceuticals?\b|pharma\b|muller|agency\b|agencies\b|linkers\b|medicine company\b|trading\b|traders\b|healthcare\b|laboratories\b|industries\b|corporation\b|&\s*co\b|company\b|sons\b|brothers\b)/i.test(l.text) &&
+    /(premier sales|cosm\s*&?\s*gstore|distributors?\b|distribution\b|enterprises?\b|pharmaceuticals?\b|pharma\b|muller|agency\b|agencies\b|linkers\b|medicine company\b|medicine mart\b|\bmart\b|trading\b|traders\b|healthcare\b|laboratories\b|industries\b|corporation\b|&\s*co\b|company\b|sons\b|brothers\b)/i.test(l.text) &&
     !/advance tax|product\(s\)|customer|address|booking|warranty|authorised|authorized|bank|account|note|city pharmacy/i.test(l.text));
   if (supplierLines.length) {
     const topY = Math.min(...supplierLines.map((l) => l.y));
@@ -71,11 +78,11 @@ function extractHeader(allLines) {
   for (const l of sorted) {
     if (!header.number && /invoice|inv\.?\s*no|cash memo|bill\s*no|voucher|doc(?:ument)?\s*no|ref(?:erence)?\s*no|memo\s*no/i.test(l.text) &&
         !/sale order|due|multiple|total for|this invoice|contains/i.test(l.text)) {
-      const m = l.text.match(/(?:invoice|inv\.?|cash memo|bill|voucher|doc(?:ument)?|ref(?:erence)?|memo)\s*(?:no\.?|number|#)?\s*[:=]\s*([A-Za-z]{0,4}-?\d{3,})/i) || l.text.match(/(?:invoice|inv\.?|cash memo|bill|voucher|doc(?:ument)?|ref(?:erence)?|memo)\s*(?:no\.?|#)\s*[:=]?\s*([A-Za-z]?\s*\d{3,})/i);
+      const m = l.text.match(/(?:invoice|inv\.?|cash memo|bill|voucher|doc(?:ument)?|ref(?:erence)?|memo)\s*(?:no\.?|number|#)?\s*[:=]\s*([A-Za-z]{1,5}\/\d{3,}|[A-Za-z]{0,4}-?\d{3,})/i) || l.text.match(/(?:invoice|inv\.?|cash memo|bill|voucher|doc(?:ument)?|ref(?:erence)?|memo)\s*(?:no\.?|#)\s*[:=]?\s*([A-Za-z]?\s*\d{3,})/i);
       if (m) header.number = m[1].replace(/\s+/g, '');
       else if (/(?:invoice|inv\.?)\s*(?:no\.?|#)/i.test(l.text)) {
         const near = sorted.filter((o) => o !== l && Math.abs(o.y - l.y) < 18 &&
-          /^[A-Za-z]?\d{3,}$/.test(o.text.trim()))
+          /^([A-Za-z]{1,5}\/\d{3,}|[A-Za-z]?\d{3,})$/.test(o.text.trim()))
           .sort((a, b) => Math.abs(a.y - l.y) - Math.abs(b.y - l.y) || a.x - b.x)[0];
         if (near) {
           const prefix = l.text.trim().match(/\b([A-Z])$/) ||
@@ -447,7 +454,8 @@ function repairPremierRow(row) {
   if (row.qty == null) row.flags.push('qty missing — check invoice');
   if (row.tp == null) row.flags.push('tp missing — check invoice');
   if (row.amount == null) row.flags.push('amount missing — check invoice');
-  row.disc_pct = row.amount > 0 && disc > 0 ? r2((disc / (row.amount + disc)) * 100) : 0;
+  row.disc_amt = disc > 0 ? r2(disc) : 0; // row discount, never bill-level
+  row.disc_pct = row.amount > 0 && disc > 0 ? (disc / (row.amount + disc)) * 100 : 0;
 }
 
 // ---- CH-style ------------------------------------------------------------
@@ -532,20 +540,22 @@ function parseChPage(lines, state) {
 // never overwritten; arithmetic only fills missing/clipped cells and
 // every derivation is flagged for the human review.
 const GENERIC_ANCHORS = [
-  ['code', /item code|product code/i],
+  ['serial', /\bsr\.?\b|\bs\.?\s*no\b|serial/i],
+  ['code', /item code|product code|\bcode\b/i],
   ['name', /product description|item description|medicine name|product name|item name|description|particulars|\bproducts?\b/i],
   ['pack', /\bpack\b|\bunits\b/i],
   ['batch', /\bbatch\b|\blot\b/i],
   ['expiry', /\bexpiry\b|\bexp\.?\s*date\b|\bexp\.|\be\s*\/\s*date\b/i],
-  ['qty', /\bquantity\b|\bqty\b|\binv\./i],
-  ['bonus', /\bbonus\b|\bbonu\b|\bbon\b|\bbns\b|free\s*qty/i],
+  ['qty', /\bquantity\b|qty|oty|\binv\./i], // QtyBonus/OtyBonus merged header: qty part
+  ['bonus', /bonus|\bbonu\b|\bbon\b|\bbns\b|free\s*qty|scheme\s*(?:qty|quantity|free)/i], // Bonus part of QtyBonus
   ['tp', /tp\s*\/\s*rate|trade price|unit price|unit rate|cost price|\bt\.p\b|\btp\b|\brate\b|\bprice\b/i],
   ['mrp', /m\.?r\.?p|retail/i],
   ['amount', /tp\s*value|gross amount|g\.amt|gr\.amt|\bgross\b|\bvalue\b/i],
   ['gst', /s\.\s*tax|sales tax|sale tax|\bgst\b|\bvat\b|\bsales?\b/i],
   ['further', /f\.tax|\bfurther\b/i],
   ['add_gst', /add\.?\s*(gst|tax)/i],
-  ['adv', /a\.?\s*i\.?\s*tax|ad\.t\b|adv\.?\s*tax|advance\s*tax|\badvance\b|\badv\b|\bawh\b|\bwht\b|\bait\b|236h/i],
+  ['adv', /a\.?\s*i\.?\s*tax|ad\.t\b|adv\.?\s*tax|ady\s*tax|advance\s*tax|\badvance\b|\badv\b|\bawh\b|\bait\b|236h/i],
+  ['wht', /\bwht\b|withholding/i],
   ['net', /net amount|net amt|net value|val\.incl/i],
 ];
 function anchorCentre(line, m) {
@@ -559,21 +569,21 @@ function anchorRight(line, m) {
   return line.x + ((m.index + m[0].length) / len) * w;
 }
 function findGenericAnchors(lines) {
-  const nameLine = lines.find((l) => /product description|item name/i.test(l.text)) ||
+  const nearHeader = (l, re) => lines.some((o) => Math.abs(o.y - l.y) <= 80 && re.test(o.text));
+  const nameLine = lines.find((l) => /product description|item name|product name/i.test(l.text)) ||
     lines.find((l) => /\bdescription\b/i.test(l.text) && /qty|quantity|rate|price/i.test(lines.map((x) => x.text).join(' '))) ||
-    // Health Linkers prints a lone "Product" header (Qty | Product |
-    // Batch No | Rate | %age | Net Amount | S.Tax | Net Value).
-    lines.find((l) => /^\s*products?\s*$/i.test(l.text) &&
-      lines.some((o) => Math.abs(o.y - l.y) <= 75 && /\bqty\b/i.test(o.text)) &&
-      lines.some((o) => Math.abs(o.y - l.y) <= 75 && /\bbatch\b/i.test(o.text)) &&
-      lines.some((o) => Math.abs(o.y - l.y) <= 75 && /\btp\b|\brate\b/i.test(o.text))) ||
-    lines.find((l) => /^\s*product\s*$/i.test(l.text) &&
-      lines.some((o) => Math.abs(o.y - l.y) <= 75 && /^\s*qty\s*$/i.test(o.text)) &&
-      lines.some((o) => Math.abs(o.y - l.y) <= 75 && /\bbatch\b/i.test(o.text)) &&
-      lines.some((o) => Math.abs(o.y - l.y) <= 75 && /\brate\b/i.test(o.text)));
+    // "Sr Product", "Sr. Product Name", lone "Product" (+ split "Name"
+    // box) with qty/batch/rate headers beside it (Health Linkers and
+    // most small-distributor prints).
+    lines.find((l) => /^\s*(?:sr\.?\s*)?products?(?:\s+name)?\s*$/i.test(l.text) &&
+      nearHeader(l, /qty|oty|quantity/i) &&
+      nearHeader(l, /batch|expiry|exp\b/i) &&
+      nearHeader(l, /\btp\b|t\.p|\brate\b|\blp\b|amount|amou/i));
   if (!nameLine) return null;
-  const headerLines = lines.filter((l) => Math.abs(l.y - nameLine.y) <= 75 &&
-    /products?|item|description|code|pack|units|batch|expiry|exp\.|e\s*\/\s*date|quantity|qty|inv\.|bonus|bonu|\bbon\b|\bbns\b|rate|price|t\.p|\btp\b|m\.?r\.?p|gross|value|disc|discount|s\.tax|f\.tax|sales?|tax|further|add|advance|adv|ad\.t|a\.?\s*i\.?\s*tax|net|total|amount|val\.incl|%|^\s*(no\.|date|sr\.|extra|s\.#)\s*$/i.test(l.text));
+  const headerLines = lines.filter((l) => l.y >= nameLine.y - 75 && l.y <= nameLine.y + 45 &&
+    !/sales? tax invoice|cash memo|sale invoice/i.test(l.text) &&
+    /products?|\bname\b|item|description|code|pack|units|batch|expiry|\bexp\b|exp\.|e\s*\/\s*date|quantity|qty|oty|inv\.|bonus|bonu|\bbon\b|\bbns\b|rate|price|t\.p|\btp\b|\blp\b|m\.?r\.?p|gross|value|disc|discount|scheme|allowance|rebate|concession|s\.tax|f\.tax|sales?|tax|\bgst\b|\bvat\b|further|add|advance|adv|ady|ad\.t|a\.?\s*i\.?\s*tax|wht|net|total|amount|amou|val\.incl|%|^\s*(no\.|date|sr\.?|extra|s\.#)\s*$/i.test(l.text) &&
+    !/^[\d,]+(?:\.\d+)?%?$/.test(l.text.trim())); // first-row 5% cell is not a header
   const anchors = {};
   const findAll = (re) => {
     const out = [];
@@ -587,28 +597,60 @@ function findGenericAnchors(lines) {
   for (const [key, re] of GENERIC_ANCHORS) {
     const hits = findAll(re);
     if (hits.length) {
-      anchors[key] = ['gst', 'adv', 'further'].includes(key)
-        ? (hits.find((h) => /amount|amt/i.test(h.line.text)) ||
-           hits.find((h) => !/%/.test(h.line.text)) || hits[0])
-        : hits[0];
+      // Continuation under description can print "TP 3X10" (Muller
+      // Rovista) inside header band and steal TP anchor, collapsing
+      // name column. TP/rate sits right of Qty.
+      let usableHits = key === 'tp' && anchors.qty && anchors.qty.x > (anchors.name?.x ?? 0)
+        ? hits.filter((h) => h.x > anchors.qty.x) : hits;
+      if (key === 'tp') { // Scheme/Special/Deal Price is a special price, not TP
+        const nonSpecial = usableHits.filter((h) => !/scheme|special|deal|offer/i.test(h.line.text));
+        if (nonSpecial.length) usableHits = nonSpecial;
+      }
+      let pool = usableHits.length ? usableHits : hits;
+      if (['gst', 'adv', 'further', 'wht'].includes(key) && anchors.name) {
+        const right = pool.filter((h) => h.x > anchors.name.x + 40);
+        if (right.length) pool = right;
+      }
+      anchors[key] = ['gst', 'adv', 'further', 'wht'].includes(key)
+        ? (pool.find((h) => /amount|amt/i.test(h.line.text)) ||
+           pool.find((h) => !/%/.test(h.line.text)) || pool[0])
+        : pool[0];
     }
   }
   if (!anchors.name) { // lone "Product" header (Health Linkers)
     anchors.name = { x: (nameLine.x + (nameLine.x1 || nameLine.x)) / 2,
       right: nameLine.x1 || nameLine.x, y: nameLine.y, line: nameLine, text: nameLine.text };
   }
-  // Discount columns: first Disc/Discount is %, a second is amount,
-  // a third (Extra Disc) is also amount-side.
-  const discs = findAll(/\bdisc(?:ount)?\b/i);
+  // Row-discount columns, any supplier wording/position: Disc/
+  // Discount/Scheme/Allowance/Rebate/Concession, % and/or amount,
+  // before or after Amount. Scheme Qty/Free is bonus, Scheme/
+  // Special/Deal Price is a special price — neither is discount.
+  // Bare Scheme/Allowance/Rebate is ambiguous (% vs amount vs free
+  // qty): captured as disc_extra and decided per row by arithmetic.
+  const discs = findAll(/\b(?:disc(?:ount)?|scheme|allowance|rebate|concession)\b/i)
+    .filter((d) => !/\b(?:qty|quantity|free|price|rate)\b/i.test(d.line.text) ||
+      /disc|allowance|rebate|concession/i.test(d.line.text) && /amount|amt|%/i.test(d.line.text));
   if (discs.length) {
-    const amtDisc = discs.find((d) => /amount|amt/i.test(d.line.text));
-    const pctDisc = discs.find((d) => /%|percent/i.test(d.line.text));
+    const short = (d) => d.line.text.trim().length <= 34;
+    const amtDisc = discs.find((d) => short(d) && /amount|amt|\brs\b/i.test(d.line.text));
+    const pctDisc = discs.find((d) => short(d) && /%|percent/i.test(d.line.text));
     if (amtDisc) anchors.disc_amt = amtDisc;
     if (pctDisc) anchors.disc_pct = pctDisc;
     const rest = discs.filter((d) => d !== amtDisc && d !== pctDisc);
-    if (!anchors.disc_pct && rest.length) anchors.disc_pct = rest.shift();
-    if (!anchors.disc_amt && rest.length) anchors.disc_amt = rest.shift();
-    if (rest.length) anchors.disc_extra = rest[0];
+    for (const d of rest) {
+      const bareAmbiguous = /scheme|allowance|rebate|concession/i.test(d.text) &&
+        !/disc/i.test(d.line.text);
+      if (bareAmbiguous && !anchors.disc_extra) anchors.disc_extra = d;
+      else if (!anchors.disc_pct) anchors.disc_pct = d;
+      else if (!anchors.disc_amt) anchors.disc_amt = d;
+      else if (!anchors.disc_extra) anchors.disc_extra = d;
+    }
+  }
+  // Special/Scheme/Deal Price column: candidate deal rate, distinct
+  // from row discount amount/% (review total intelligence decides).
+  {
+    const sp = findAll(/\b(?:special|scheme|deal|offer)\s*(?:price|rate)\b|\bsp\.?\s*rate\b/i);
+    if (sp.length) anchors.special = sp[0];
   }
   // GST printed as plain "Tax Amount" (Al Aziz) when no S.Tax/Sales Tax.
   if (!anchors.gst) {
@@ -654,14 +696,27 @@ function findGenericAnchors(lines) {
       if (anchors[amtKey] && Math.abs(anchors[amtKey].x - hits[0].x) < 40) delete anchors[amtKey];
     }
   }
+  if (!anchors.tp) { // T.P. misread as LP (scanned PDF)
+    const lp = findAll(/\blp\b/i);
+    if (lp.length) anchors.tp = lp[0];
+  }
   // Plain "Amount" is the goods amount when no Gross/Value column
   // claims it (Mudassar keeps Amount as payable because Value exists).
+  if (!anchors.amount) {
+    const clipped = findAll(/\bamou\b|\bamt\b/i); // right-edge clipped "Amou"
+    if (clipped.length) anchors.amount = clipped[clipped.length - 1];
+  }
   if (!anchors.amount) {
     const amounts = findAll(/\bamount\b/i);
     if (amounts.length) anchors.amount = amounts[amounts.length - 1];
   }
   // Net printed as plain Total (Sameel Pharma) or Amount (Mudassar,
   // where Value is the goods amount and Amount the payable).
+  if (!anchors.net) {
+    const loneNet = findAll(/\bnet\b/i)
+      .filter((h) => !anchors.amount || Math.abs(h.x - anchors.amount.x) > 40);
+    if (loneNet.length) anchors.net = loneNet[loneNet.length - 1];
+  }
   if (!anchors.net) {
     const totals = findAll(/\btotal\b/i);
     const amounts = findAll(/\bamount\b/i);
@@ -682,7 +737,7 @@ function findGenericAnchors(lines) {
   return { nameLine, headerLines, anchors };
 }
 function genericExpiry(text) {
-  const s = String(text || '').replace(/0CT/gi, 'OCT').replace(/(\d)E(?=\b|\s|$)/g, '$18').replace(/E(?=\s*✓)/g, '8');
+  const s = String(text || '').replace(/0C[1T]/gi, 'OCT').replace(/(\d)E(?=\b|\s|$)/g, '$18').replace(/E(?=\s*✓)/g, '8');
   // ISO E/Date (Hafiz 2029-05-30 -> 5-29); rate may glue after the
   // day ("2028-08-30170.00"), so 2-digit month/day need no boundary.
   let m = s.match(/\b(20\d{2})[-\/](\d{2})[-\/](\d{2})/) || s.match(/\b(20\d{2})[-\/](\d{1,2})[-\/](\d{1,2})\b/);
@@ -695,7 +750,11 @@ function genericExpiry(text) {
   if (m && MONTHS[m[2].slice(0, 3).toLowerCase()]) {
     return `${MONTHS[m[2].slice(0, 3).toLowerCase()]}-${String(m[3]).slice(-2)}`;
   }
-  m = s.match(/([A-Za-z]{3,9})[-\/.\s](\d{2,4})\b/); // Sep-28, Sep 2028
+  m = s.match(/([A-Za-z]{3,9})[71](20\d{2})/); // NOV72029/AUG12029 slash read 7/1
+  if (m && MONTHS[m[1].slice(0, 3).toLowerCase()]) {
+    return `${MONTHS[m[1].slice(0, 3).toLowerCase()]}-${m[2].slice(-2)}`;
+  }
+  m = s.match(/([A-Za-z]{3,9})[-\/.\s](20\d{2}|\d{2}\b)/); // Sep-28, Sep 2028 (year may glue to TP; not Novidat 500mg)
   if (m && MONTHS[m[1].slice(0, 3).toLowerCase()]) {
     return `${MONTHS[m[1].slice(0, 3).toLowerCase()]}-${String(m[2]).slice(-2)}`;
   }
@@ -717,7 +776,7 @@ function cleanGenericName(t) {
        .replace(/^\d{5,}\s+/, '')                  // long supplier code
        .replace(/^\d+\s+[\d,]+\.\d{2}\s*(?=[A-Za-z])/, '') // code + rate merged (Al Aziz)
        .replace(/^\d{3,}\s+(?=[A-Za-z])/, '')      // short code (Muller 0300012)
-       .replace(/^\d{1,3}\s+(?=[A-Za-z])/, '')      // serial (UDL 2 TENORMIN)
+       .replace(/^\d{1,3}\.?\s+(?=[A-Za-z])/, '')   // serial (UDL 2 TENORMIN, 2. RISEK)
        .replace(/^✓\s*/, '')
        .replace(/\s+✓\s*\d+\s*$/, '')              // tick + qty glued to name
        .replace(/([A-Za-z])(\d+(?:\.\d+)?(?:MG|ML|GM|G))\b/g, '$1 $2')
@@ -758,7 +817,7 @@ function parseGenericPage(lines, state) {
   // 625, so qty leaked into bonus; Adv cells likewise leaked into
   // Tax). Assign those by nearest predicted right edge (skew shifts
   // right edges ~3% of the y distance below the header).
-  const RIGHT_COLS = new Set(['batch','expiry','qty','bonus','tp','amount','disc_pct','disc_amt','disc_extra','gst','gst_pct','further','further_pct','add_gst','adv','net']);
+  const RIGHT_COLS = new Set(['batch','expiry','qty','bonus','tp','amount','disc_pct','disc_amt','disc_extra','special','gst','gst_pct','further','further_pct','add_gst','adv','wht','net']);
   const colOfCell = (l) => {
     const cx = (l.x + (l.x1 || l.x)) / 2;
     const band = colOf(cx);
@@ -788,7 +847,7 @@ function parseGenericPage(lines, state) {
   const afterName = cols.filter((c) => c.x > nameCol.x && !['code'].includes(c.key))
     .sort((a, b) => a.x - b.x)[0];
   const footerLine = sorted.find((l) => l.y > nameLine.y + 30 &&
-    /total items|total for invoice|invoice total|grand total|this page total|net total|net payable|payable amount|continued on next|previous pages total|^items\s*$|^-+\s*end\s*-+$|queries\/feedback|^sub-total|paisas rounded/i.test(l.text));
+    /total items|total for invoice|invoice total|grand total|this page total|net total|net payable|payable amount|continued on next|previous pages total|^items\s*$|^-+\s*end\s*-+$|queries\/feedback|^sub-total|paisas rounded|town code|total weight|sur total|instruction for/i.test(l.text));
   const footerY = footerLine ? footerLine.y : Infinity;
   if (/continued on next/i.test(sorted.map((l) => l.text).join(' ')) ||
       /page\s*1\s*of\s*[2-9]/i.test(sorted.map((l) => l.text).join(' '))) {
@@ -810,21 +869,64 @@ function parseGenericPage(lines, state) {
     if (EXCLUDE.test(l.text)) return false;
     if (/\btotal\s*:/i.test(l.text)) return false; // manufacturer subtotal (UDL LCI-(P)/SANT-(P))
     if (/^\d+\s*\/\s*[A-Z].*\b(PVT|PHARMAC\w*|PHARMA|LABORATORIES|ENTERPRISES|DISTRIBUTORS)\b/i.test(l.text.trim())) return false; // manufacturer group heading (Noor 0208794)
+    if (/^manufacturer\s*:/i.test(l.text.trim())) return false; // manufacturer group heading
+    if (/\bsubtotal\b/i.test(l.text)) return false; // manufacturer subtotal, rows continue below
     if (/^\d+(?:\.\d+)?\s*(?:''S|'S|S|ML|MG|GM|G)$/i.test(l.text.trim())) return false; // pack size cell, not a row
     if (/^(?:LOT-)?[A-Z]{1,3}-?\d{3,}$/.test(l.text.trim())) return false; // batch token, not a product row
     return true;
   });
   if (!rawCandidates.length) return false;
+  // Same-row name fragments from the detector (tiny print: "PANADOL"
+  // + "TAB 5" + "500MG" boxes on one printed line) merge into one
+  // candidate; a leading qty+expiry glued to the name ("13 08-27
+  // MONTIKA...") is extracted as that row's qty/expiry evidence.
+  const mergedRaw = [];
+  for (const l of rawCandidates) {
+    const prev = mergedRaw[mergedRaw.length - 1];
+    // Same-row name fragments sit side by side (tiny dense
+    // PANADOL + TAB 5 + 500MG). Overlapping boxes are duplicate
+    // reads or wrapped continuations of the row above — "(PAK)"
+    // under Gravinate Liquid must not merge into Gravinate Tab
+    // below it, and a stray "AL" box must not join VAPTOR.
+    const sequential = prev && (l.x >= (prev.x1 || prev.x) - 25 ||
+      prev.x >= (l.x1 || l.x) - 25);
+    const fragmentLike = prev && sequential &&
+      (l.text.trim().length <= 14 || prev.text.trim().length <= 14 ||
+      /^(TAB|CAP|SYRUP|SUSP|MG|ML|\d)/i.test(l.text.trim()));
+    if (prev && fragmentLike && Math.abs(l.y - prev.y) <= 7 &&
+        (!afterName || l.x < afterName.x - 20) &&
+        (!afterName || prev.x < afterName.x - 20)) {
+      prev._parts.push(l);
+      prev._parts.sort((a, b) => a.x - b.x);
+      prev.text = prev._parts.map((x) => x.text.trim()).join(' ').replace(/\s+/g, ' ');
+      prev.x = Math.min(prev.x, l.x);
+      prev.x1 = Math.max(prev.x1 || prev.x, l.x1 || l.x);
+      continue;
+    }
+    mergedRaw.push({ ...l, _parts: [l] });
+  }
+  for (const c of mergedRaw) {
+    const t = c.text.trim();
+    let m = t.match(/^(\d{1,4})\s+(\d{1,2}[-\/]\d{2})\s+(?=[A-Za-z])/);
+    if (m) { c._qty = Number(m[1]); c._expiry = genericExpiry(m[2]); c.text = t.slice(m[0].length); continue; }
+    m = t.match(/^(\d{1,2}[-\/]\d{2})\s+(?=[A-Za-z])/);
+    if (m && genericExpiry(m[1])) { c._expiry = genericExpiry(m[1]); c.text = t.slice(m[0].length); }
+  }
   // Wrapped description lines fold into their row before cell
   // assignment, or they steal the next row's cells (Muller & Phipps).
   const candidates = [];
-  for (const l of rawCandidates) {
+  for (const l of mergedRaw) {
     const t = l.text.trim();
-    const fragment = (!/^\d{2,3}\s*\//.test(t) && (/^\(/.test(t) ||
-      /^\d+(?:\.\d+)?\s*(?:MG|ML|GM|G|%|\/\d)/i.test(t) ||
-      /^(VAGINAL|TABLET|CAPSULE|SYRUP|SUSPENSION|INJECTION|CREAM|DROPS|OF)/i.test(t)));
+    const fragment = (!/^\d{3,}\s*\//.test(t) && (/^\(/.test(t) ||
+      /^\d{1,3}(?:\.\d+)?\s*(?:MG|ML|GM|G|%|MCG|IU)/i.test(t) ||
+      /^\d+(?:\.\d+)?\s*\+\s*\d/i.test(t) ||
+      /^\d+\/\d+\s*(?:MG|ML|GM)/i.test(t) ||
+      /^(VAGINAL|TABLET|CAPSULE|SYRUP|SUSPENSION|INJECTION|INJ|VIALS?|CREAM|DROPS|OF|MCG|HFA|MDI)/i.test(t)));
     const prev = candidates[candidates.length - 1];
-    if (prev && fragment && !/^\d{3,}\s+[A-Za-z]/.test(t) && l.y - prev.y < 42) {
+    const moneyOnLine = /^(VAGINAL|TABLET|CAPSULE|SYRUP|SUSPENSION|INJECTION|CREAM|DROPS)/i.test(t) &&
+      sorted.some((o) => o !== l && Math.abs(o.y - l.y) <= 5 &&
+        o.x > nameCol.hi && /^[\d,]+\.\d{2}$/.test(o.text.trim()));
+    if (prev && fragment && !moneyOnLine && !/^\d{3,}\s+[A-Za-z]/.test(t) && l.y - prev.y < 42) {
       prev._cont = `${prev._cont || ''} ${cleanGenericName(t)}`.trim();
       continue;
     }
@@ -911,10 +1013,21 @@ function parseGenericPage(lines, state) {
     if (/^(batch|no\.|expiry|date|quantity|bonus|rate|gross|disc|amount|extra|sale|add|tax|net|sr\.|item name)$/i.test(text)) continue; // header word, never a cell (Sameel 0118866 'Date' shifted batch one row)
     const cx = (l.x + (l.x1 || l.x)) / 2;
     let col = colOfCell(l);
+    // Product-code / serial column cells are never batch, qty or a
+    // special price, however batch-like the code looks (MD4100).
+    if (col === 'code' || col === 'serial') continue;
+    if (anchors.code && Math.abs(cx - anchors.code.x) < 55 &&
+        /^[A-Za-z]{1,4}\d{3,}$/.test(text)) continue;
+    const moneyBatch = text.match(/^([\d,]+\.\d{2})\s+([A-Za-z]{1,3}\d{2,}[A-Za-z0-9]*)$/);
+    if (moneyBatch && anchors.batch) { // "536.90 DP338" MRP + batch merged
+      pushCell(col === 'batch' ? 'mrp' : col, { ...l, text: moneyBatch[1], x1: l.x + (l.x1 - l.x) * 0.6 });
+      pushCell('batch', { ...l, text: moneyBatch[2], x: l.x + (l.x1 - l.x) * 0.6 });
+      continue;
+    }
     // Date-shaped cells are expiry even when a handwritten tick widens
     // the box into the qty column; batch-token cells are batch even
     // when merged into a name line. Tick fragments are not qty.
-    if (genericExpiry(text) && /^(20\d{2}|\d{1,2}[-\/.]|[A-Za-z]{3,9}[-\/.\s]\d)/.test(text)) col = 'expiry';
+    if (genericExpiry(text) && !/^\d+\.\d{2}$/.test(text) && /([A-Za-z]{3,9}|20\d{2}|^\d{1,2}[-\/]\d)/.test(text)) col = 'expiry'; // money 1.27 is advance tax, never expiry 1-27
     else if (anchors.batch && /[A-Z]{2,}\d{3,}$/.test(text) && l.x > anchors.batch.x - 110 && l.x < (anchors.expiry ? anchors.expiry.x + 40 : Infinity)) col = 'batch';
     if (/^\d+(?:\.\d+)?\s*(?:''S|'S|S|ML|MG|GM|G)$/i.test(text) &&
         (col === 'batch' || col === 'name' || col === 'pack')) col = 'pack';
@@ -989,7 +1102,7 @@ function parseGenericPage(lines, state) {
         (/^\d{6}$/.test(text) && !anchors.batch && anchors.qty && cx < anchors.qty.x && cx > nameCol.x)) {
       pushCell('batch', l); continue;
     }
-    if (!col || col === 'name' || col === 'code') continue;
+    if (!col || col === 'name' || col === 'code' || col === 'serial') continue;
     // Pack + TP glued ("20''S391.00", "3 ×10 654.50", "25 ML194.65").
     if (col === 'pack' || col === 'tp') {
       const m = text.match(/^(.*?)\s*(\d+\.\d{2})$/);
@@ -1022,6 +1135,13 @@ function parseGenericPage(lines, state) {
       pushCell(colOfCell({ ...l, x: mid }), { ...l, text: two[2], x: mid });
       continue;
     }
+    const beTp = text.match(/^([A-Za-z0-9][A-Za-z0-9-]{2,})\s+([A-Za-z]{3,9}\/\d{4})(\d[\d,]*\.\d{2})$/);
+    if (beTp && col !== 'name' && col !== 'code') { // "659C27 AUG/20281.253.75"
+      pushCell('batch', { ...l, text: beTp[1] });
+      pushCell('expiry', { ...l, text: beTp[2] });
+      pushCell('tp', { ...l, text: beTp[3], x: l.x1 - 40 });
+      continue;
+    }
     const be = text.match(/^([A-Za-z0-9][A-Za-z0-9-]{2,})\s+(.+)$/);
     if (be && col !== 'name' && col !== 'code' && genericExpiry(be[2]) &&
         !genericExpiry(be[1])) { // batch+expiry merged box, any expiry shape
@@ -1037,6 +1157,9 @@ function parseGenericPage(lines, state) {
       pushCell('expiry', { ...l, text: expSpecial[1] });
       pushCell('special', { ...l, text: `price:${expSpecial[2]}` });
       continue;
+    }
+    if (col === 'special' && /^[\d,]+(?:\.\d{1,2})?$/.test(text)) {
+      pushCell('special', { ...l, text: `price:${text}` }); continue;
     }
     pushCell(col, l);
   }
@@ -1065,7 +1188,8 @@ function parseGenericPage(lines, state) {
   const rowCells = candidates.map(() => ({}));
   for (const [col, cells] of Object.entries(cellsByCol)) {
     const usable = cells.filter((c) => col === 'batch' || col === 'expiry' || col === 'pack' || col === 'special' ||
-      (/^[✓Vv]?\s*[-–—\d][\d.,\s]*$/.test(c.text.trim()) &&
+      (col === 'qty' && /^[0-9①✓VvIiLl|rn\s]+$/.test(c.text.trim())) || // qty+hand tick 1V/1r/In/①
+      (/^[✓Vv]?\s*[-–—\d][\d.,\s]*%?$/.test(c.text.trim()) &&
        num(c.text.replace(/^[✓Vv]\s*/, '')) != null));
     // Row anchoring is by y-position ONLY, never by zip order: one
     // leaked header/footer cell ('Date' above row 1) used to shift
@@ -1125,6 +1249,13 @@ function parseGenericPage(lines, state) {
       const c = cells[col];
       if (!c) return null;
       if (/^[-–—]$/.test(c.text.trim())) return 0;
+      if (col === 'qty') {
+        const t = c.text.trim().replace(/①/g, '1');
+        const m = t.match(/\d+/);
+        if (m) return Number(m[0]);
+        if (/^[IiLl|]/.test(t)) return 1;
+        return null;
+      }
       return num(c.text.replace(/^[✓Vv]\s*/, ''));
     };
     let batch = nameBatch; let expiry = null; let gluedTp = null;
@@ -1163,6 +1294,7 @@ function parseGenericPage(lines, state) {
     {
       const rawLead = nl.text.trim().match(/^([\d,]+(?:\.\d{2})?)\s+(?=[A-Za-z])/);
       if (rawLead && Number(rawLead[1].replace(/,/g, '')) >= 10 &&
+          Number(rawLead[1].replace(/,/g, '')) !== i + 1 && // serial, not special
           !specialPrices.includes(num(rawLead[1]))) {
         specialPrices.push(num(rawLead[1]));
       }
@@ -1179,8 +1311,14 @@ function parseGenericPage(lines, state) {
       }
       const dealInName = name.match(/\b(\d{1,3})\s*\+\s*(\d{1,3})\b/);
       if (dealInName && !bonusDeal) {
-        bonusDeal = { buy: Number(dealInName[1]), free: Number(dealInName[2]) };
-        name = name.replace(dealInName[0], ' ').replace(/\s+/g, ' ').trim();
+        // Plus-strength (SAMULIN 70+30 insulin) is identity, not a
+        // bonus deal: keep it in the name; review only applies the
+        // deal when qty proves it (buy <= qty) or deal words print.
+        bonusDeal = { buy: Number(dealInName[1]), free: Number(dealInName[2]),
+          context: /deal|scheme|bonus|free|offer/i.test(name) };
+        if (bonusDeal.context) {
+          name = name.replace(dealInName[0], ' ').replace(/\s+/g, ' ').trim();
+        }
       }
     }
     const row = {
@@ -1194,17 +1332,25 @@ function parseGenericPage(lines, state) {
       batch, expiry,
       amount: cellNum('amount'),
       disc_pct: cellNum('disc_pct'), disc_amt: cellNum('disc_amt'),
+      disc_extra: cellNum('disc_extra'),
       gst: cellNum('gst'), gst_pct: cellNum('gst_pct'),
       further: cellNum('further'), further_pct: cellNum('further_pct'),
       add_gst: cellNum('add_gst'), adv: cellNum('adv'), adv_pct: cellNum('adv_pct'),
+      wht: cellNum('wht'),
       net: cellNum('net'),
       conf: nl.conf ?? 0, flags: [], _y: nl.y,
     };
+    if (row.batch && /^8[A-Z]\d/.test(row.batch)) {
+      row.flags.push(`batch ${row.batch} may start with letter B — check invoice`);
+    }
+    if (row.qty == null && nl._qty != null) { row.qty = nl._qty; row.flags.push('qty read from name line (merged cell) — check invoice'); }
+    if (!row.expiry && nl._expiry) row.expiry = nl._expiry;
     if (row.bonus == null) row.bonus = 0; // dash/blank/no column = 0
     for (const k of ['gst', 'further', 'add_gst']) {
       if (row[k] == null) row[k] = 0; // blank/no tax column = 0
     }
     if (anchors.adv && row.adv == null) row.adv = 0;
+    if (anchors.wht && row.wht == null) row.wht = 0;
     if ((cells.batch && cells.batch._d > 13) || (cells.expiry && cells.expiry._d > 13)) {
       row.flags.push('batch/expiry position uncertain — check invoice');
     }
@@ -1216,15 +1362,109 @@ function parseGenericPage(lines, state) {
   if (!rows.length) return false;
   // Arithmetic fill/flag per row. Printed values stand; only missing
   // cells derive, and mismatches flag instead of silently changing.
+  // Advance-tax-in-net evidence from printed rows: Sameel/Muller net
+  // includes Adv, Al Aziz/Premier net excludes it (grand = net+Adv).
+  // A missing net cell must derive on the same basis as its invoice.
+  let advInNetVotes = 0, advOutNetVotes = 0;
+  for (const r of rows) {
+    if (!(r.adv > 0.01) || r.net == null || r.amount == null) continue;
+    const base = r.amount - (r.disc_amt || 0) + (r.gst || 0) +
+      (r.further || 0) + (r.add_gst || 0) - (r.wht || 0);
+    if (Math.abs(base + r.adv - r.net) <= 1.5) advInNetVotes++;
+    else if (Math.abs(base - r.net) <= 1.5) advOutNetVotes++;
+  }
+  const advInNetEvidence = advInNetVotes >= advOutNetVotes;
   for (const row of rows) {
     // A special price is a cheaper deal rate; a candidate at/above
     // the printed rate is a code/serial/amount fragment, not a deal.
     if (row.tp > 0 && row.special_prices) {
       row.special_prices = row.special_prices.filter((v) => v > 0 && v < row.tp);
     }
-    const discAmt = row.disc_amt || 0;
-    if (row.disc_pct == null) {
-      row.disc_pct = discAmt > 0 && row.amount > 0 ? r2((discAmt / row.amount) * 100) : 0;
+    // Normalize row discount to BOTH amount + % on the product row.
+    // Printed amount is truth; % derived full-precision (ECP 7.85 on
+    // 261.70). %-only derives amount from gross. Both printed but
+    // disagreeing: amount wins, flagged. Bare Scheme/Allowance
+    // (disc_extra) decided by row arithmetic, flagged if ambiguous.
+    let discAmt = row.disc_amt || 0;
+    {
+      const gross0 = row.qty > 0 && row.tp > 0 ? row.qty * row.tp : row.amount;
+      const taxAdv = (row.gst || 0) + (row.further || 0) + (row.add_gst || 0) + (row.adv || 0) - (row.wht || 0);
+      // Mixed Discount column: "5%" rows are percent, "145.00" rows
+      // are rupees. A value over 100 can never be a percent; row
+      // arithmetic (amount - value = net) decides the rest.
+      if (row.disc_pct > 0 && !(discAmt > 0)) {
+        const v = row.disc_pct;
+        const amtFits = row.amount != null && row.net != null &&
+          Math.abs(row.amount - v + taxAdv - row.net) <= 1.5;
+        const pctFits = v <= 100 && row.amount != null && row.net != null &&
+          Math.abs(row.amount * (1 - v / 100) + taxAdv - row.net) <= 1.5;
+        if (v > 100 || (amtFits && !pctFits)) {
+          discAmt = v; row.disc_pct = 0;
+          row.flags.push(`discount ${v} read as Rs amount (mixed Discount column) — check invoice`);
+        }
+      }
+      if (row.disc_extra > 0 && row.amount != null) {
+        const v = row.disc_extra;
+        const amtErr = row.net != null ? Math.abs(row.amount - v + taxAdv - row.net) : Infinity;
+        const pctErr = row.net != null && v <= 90
+          ? Math.abs(row.amount * (1 - v / 100) + taxAdv - row.net) : Infinity;
+        const bonusErr = row.net != null && Number.isInteger(v)
+          ? Math.abs(row.amount + taxAdv - row.net) : Infinity;
+        if (bonusErr <= 1.5 && bonusErr < amtErr && bonusErr < pctErr) {
+          if (!row.bonus) row.bonus = v;
+          row.flags.push(`scheme ${v} read as free/bonus qty — check invoice`);
+        } else if (pctErr <= 1.5 && pctErr < amtErr) {
+          if (!row.disc_pct) row.disc_pct = v;
+          row.flags.push(`scheme/allowance ${v} read as discount % — check invoice`);
+        } else if (amtErr <= 1.5) {
+          discAmt = r2(discAmt + v);
+        } else {
+          discAmt = r2(discAmt + v);
+          row.flags.push(`scheme/allowance ${v} ambiguous (% or amount) — read as discount amount on this product, check invoice`);
+        }
+      }
+      if (row.disc_pct > 0 && !(discAmt > 0) && gross0 > 0) {
+        discAmt = r2(gross0 * row.disc_pct / 100);
+      } else if (discAmt > 0 && row.disc_pct > 0 && gross0 > 0 &&
+          Math.abs(gross0 * row.disc_pct / 100 - discAmt) > 0.011) {
+        row.flags.push(`discount % and amount disagree (${row.disc_pct}% vs ${discAmt}) — amount kept on product row, check invoice`);
+        row.disc_pct = (discAmt / gross0) * 100;
+      } else if (discAmt > 0 && gross0 > 0 && !(row.disc_pct > 0)) {
+        row.disc_pct = (discAmt / gross0) * 100;
+      }
+      if (row.disc_pct == null) row.disc_pct = 0;
+      row.disc_amt = discAmt;
+      delete row.disc_extra;
+    }
+    // Amount leading digit clipped (736.32 read 136.32): net-adv
+    // implies true amount, divides exactly by TP.
+    if (row.tp > 0 && row.amount != null && row.net != null && row.adv != null) {
+      // Net may already include advance tax (Neo Antial: gross
+      // 246.50, net 247.73 incl. Adv): with adv unprinted the
+      // implied gross double-counts it, so never repair then. A
+      // printed amount that is an exact qty x tp is proven gross.
+      const implied = r2(row.net - (row.adv || 0) + discAmt -
+        ((row.gst || 0) + (row.further || 0) + (row.add_gst || 0)) + (row.wht || 0));
+      const amountProven = Math.abs(row.amount / row.tp -
+        Math.round(row.amount / row.tp)) < 0.02;
+      if (!amountProven && implied > 0 && Math.abs(implied - row.amount) > 1 &&
+          Math.abs(implied / row.tp - Math.round(implied / row.tp)) < 0.002 &&
+          // Never when qty*tp already proves printed amount (adv
+          // separate from net on Sameel/Al Aziz layouts).
+          !(row.qty != null && Math.abs(row.qty * row.tp - row.amount) <= 1.5) &&
+          (row.qty == null || Math.abs(row.qty * row.tp - implied) <= 1.5)) {
+        row.flags.push(`amount repaired from net-advance (${row.amount} -> ${implied}) — check invoice`);
+        row.amount = implied;
+      }
+    }
+    // TP leading digit clipped (1253.75 read 253.75, qty 1).
+    if (row.qty > 0 && row.tp > 0 && row.amount != null &&
+        Math.abs(row.qty * row.tp - row.amount) > Math.max(1.5, row.amount * 0.01)) {
+      const impliedTp = r2(row.amount / row.qty);
+      if (String(impliedTp).endsWith(String(row.tp)) && impliedTp > row.tp) {
+        row.flags.push(`tp repaired from amount/qty (${row.tp} -> ${impliedTp}) — check invoice`);
+        row.tp = impliedTp;
+      }
     }
     if (row.qty == null && row.tp > 0 && row.amount != null) {
       const q = row.amount / row.tp;
@@ -1241,13 +1481,14 @@ function parseGenericPage(lines, state) {
       row.tp = r2(row.amount / row.qty);
       row.flags.push('tp derived from amount/qty (cell missing)');
     }
+    const effDiscPct = discAmt > 0 ? 0 : (row.disc_pct || 0); // amount is gross when discount amount prints separately
     if (row.qty != null && row.tp > 0 && row.amount != null &&
-        Math.abs(row.qty * row.tp * (1 - (row.disc_pct || 0) / 100) - row.amount) > Math.max(1.5, row.amount * 0.01)) {
+        Math.abs(row.qty * row.tp * (1 - effDiscPct / 100) - row.amount) > Math.max(1.5, row.amount * 0.01)) {
       // Rigorous check: qty x rate must equal printed gross. When
       // amount/rate is an exact whole number, the qty cell was
       // misread/misassigned (Extor 5/80 qty 4 read as 1, Gravinate
       // qty 3 read as 4) — repair qty, flagged, never silent.
-      const q = row.amount / (row.tp * (1 - (row.disc_pct || 0) / 100));
+      const q = row.amount / (row.tp * (1 - effDiscPct / 100));
       if (q >= 1 && q <= 9999 && Math.abs(q - Math.round(q)) < 0.02 &&
           Math.round(q) !== row.qty) {
         row.flags.push(`qty repaired from amount/tp (${row.qty} -> ${Math.round(q)}) — check invoice`);
@@ -1266,7 +1507,7 @@ function parseGenericPage(lines, state) {
     // above 90% are misassigned money cells, never real rates.
     if (row.gst_pct > 40) { row.flags.push(`gst % cell garbled (${row.gst_pct}) — check invoice`); row.gst_pct = null; }
     if (row.further_pct > 40) { row.flags.push(`further % cell garbled (${row.further_pct}) — check invoice`); row.further_pct = null; }
-    if (row.disc_pct > 90) { row.flags.push(`disc % cell garbled (${row.disc_pct}) — check invoice`); row.disc_pct = 0; }
+    if (row.disc_pct > 100) { row.flags.push(`disc % cell garbled (${row.disc_pct}) — check invoice`); row.disc_pct = 0; }
     // GST%/Further% columns: amount = rate x discounted goods base.
     if (row.gst_pct > 0 && !(row.gst > 0) && row.amount != null) {
       row.gst = r2(row.amount * row.gst_pct / 100);
@@ -1276,21 +1517,44 @@ function parseGenericPage(lines, state) {
       row.further = r2(row.amount * row.further_pct / 100);
       row.flags.push(`further amount derived from Further ${row.further_pct}% column`);
     }
+    // Tax cell OCR garble (0.00 read 0.66): net already equals
+    // amount-disc+adv exactly, so printed taxes are zero.
+    if (row.net != null && row.amount != null && row.adv != null &&
+        ((row.gst || 0) + (row.further || 0) + (row.add_gst || 0)) > 0 &&
+        Math.abs(row.amount - discAmt + (row.adv || 0) - (row.wht || 0) - row.net) <= 0.011) {
+      row.flags.push('tax cell garbled (net proves zero tax) — check invoice');
+      row.gst = 0; row.further = 0; row.add_gst = 0;
+    }
     const taxes = (row.gst || 0) + (row.further || 0) + (row.add_gst || 0);
+    // Footer total leaked into last row net (VAPTOR net 7,855.68
+    // on a 382.50 row): net far above amount+taxes is not a net.
+    if (row.net != null && row.amount > 0 &&
+        row.net > (row.amount - discAmt + taxes + (row.adv || 0)) * 1.5 + 10) {
+      row.flags.push(`net cell was footer total (${row.net}) — check invoice`);
+      row.net = null;
+    }
     // A bare special-price integer can land in the Net column; a net
     // far below the goods amount is that fragment, not a real net.
     if (row.net != null && row.amount > 0 && row.net < row.amount * 0.5) {
       row.flags.push(`net cell garbled (${row.net}) — check invoice`);
       row.net = null;
     }
+    if (row.net != null && row.amount != null && row.adv != null && advInNetEvidence) {
+      const impliedNet = r2(row.amount - discAmt + taxes + (row.adv || 0) - (row.wht || 0));
+      if (Math.abs(impliedNet - row.net) >= 0.055 && Math.abs(impliedNet - row.net) <= 0.1) { // printed rounding <=0.05 stays
+        row.flags.push(`net repaired from amount+advance (${row.net} -> ${impliedNet}) — check invoice`);
+        row.net = impliedNet;
+      }
+    }
     if (row.net == null && row.amount != null) {
-      row.net = r2(row.amount - discAmt + taxes + (row.adv || 0));
+      row.net = r2(row.amount - discAmt + taxes +
+        (advInNetEvidence ? (row.adv || 0) : 0) - (row.wht || 0));
       row.flags.push('net derived from amount+taxes (cell missing)');
     }
     // Advance tax not printed per row but inside Net (Sameel Sulaiman):
     // the small residual is 236H, flagged as derived.
     if (row.adv == null && row.net != null && row.amount != null) {
-      const residual = r2(row.net - (row.amount - discAmt + taxes));
+      const residual = r2(row.net - (row.amount - discAmt + taxes - (row.wht || 0)));
       if (residual > 0.01 && residual < row.amount * 0.02) {
         row.adv = residual;
         row.flags.push('advance tax derived from net-amount (not printed per row)');
@@ -1300,6 +1564,30 @@ function parseGenericPage(lines, state) {
     if (row.tp == null) row.flags.push('tp missing — check invoice');
     delete row._y;
     state.rows.push(row);
+  }
+  // Net cell missed on an adv-in-net layout (2Sum: net 1,588.91 not
+  // OCR'd, amount 1,581): when most rows prove advance tax inside
+  // net at a consistent small rate, derive this row's adv + net at
+  // that rate, flagged — never leave Diff short by the advance tax.
+  {
+    const rates = rows.filter((r) => r.adv > 0 && r.amount > 0 &&
+      r.net != null && Math.abs(r.amount - (r.disc_amt || 0) +
+        (r.gst || 0) + (r.further || 0) + (r.add_gst || 0) -
+        (r.wht || 0) + r.adv - r.net) <= 1.5)
+      .map((r) => r.adv / r.amount).sort((a, b) => a - b);
+    const med = rates.length >= 3 ? rates[Math.floor(rates.length / 2)] : null;
+    if (med && med > 0.001 && med < 0.02 && !anchors.adv) {
+      for (const r of rows) {
+        if (r.adv == null && r.amount > 0 && r.net != null &&
+            Math.abs(r.net - (r.amount - (r.disc_amt || 0) +
+              (r.gst || 0) + (r.further || 0) + (r.add_gst || 0) -
+              (r.wht || 0))) <= 0.011) {
+          r.adv = r2(r.amount * med);
+          r.net = r2(r.net + r.adv);
+          r.flags.push('advance tax + net derived at invoice adv rate (net cell missing) — check invoice');
+        }
+      }
+    }
   }
   // Expiry year glyph repair: this print font's 8 reads as E/5/6/9
   // (Al Aziz 2028 -> 202E/2025/2026/2029). When most rows share one
@@ -1344,14 +1632,17 @@ function parseGenericPage(lines, state) {
   // Printed footer totals: grand + advance tax (value on the label
   // line or the nearest numeric cell to its right).
   const footerValue = (re) => {
+    // Printed grand total dot-thousands: 29.596 = 29596 (Muller).
+    const totalNum = (t) => (/^\d{2,3}\.\d{3}$/.test(String(t).trim())
+      ? Number(String(t).trim().replace('.', '')) : num(t));
     for (const l of sorted) {
       if (!re.test(l.text)) continue;
-      const inLine = l.text.match(/[:=]\s*=?\s*([\d,]+\.?\d*)\s*=?\s*$/);
-      if (inLine && num(inLine[1]) > 0) return num(inLine[1]);
+      const inLine = l.text.match(/[:=]\s*=?\s*([+-]?[\d][\d.,]*)\s*=?\s*$/);
+      if (inLine && totalNum(inLine[1]) !== 0) return totalNum(inLine[1]);
       const near = sorted.filter((o) => o !== l && Math.abs(o.y - l.y) < 18 &&
-        /^=?\(?[\d,]+\.?\d*\)?=?$/.test(o.text.trim()) && o.x > l.x)
+        /^=?\(?\+?[\d][\d.,]*\)?=?$/.test(o.text.trim()) && o.x > l.x)
         .sort((a, b) => b.x - a.x)[0];
-      if (near) return num(near.text);
+      if (near) return totalNum(near.text);
     }
     return null;
   };
@@ -1365,16 +1656,29 @@ function parseGenericPage(lines, state) {
   // Printed Adjustment (Hafiz "Gross Value: 8726.36 - Adjustment
   // 4320"): the special-price savings total. Review reconciles the
   // picked special prices against it exactly.
-  const adj = sorted.map((l) => l.text).join(' ')
-    .match(/adjustment\s*[:\-]?\s*([\d,]+(?:\.\d+)?)/i);
-  if (adj && num(adj[1]) > 0) state.printed.adjustment = num(adj[1]);
-  const rounded = footerValue(/paisas rounded|rounded off/i);
+  // Adjustment value sits beside its label (value box may sort
+  // before the label box); never capture the next footer's total.
+  let adjVal = null;
+  for (const l of sorted) {
+    const m = l.text.match(/(?:adjustment|adiustment)\s*[:\-]?\s*([\d,]+(?:\.\d+)?)/i);
+    if (m && num(m[1]) > 0) { adjVal = num(m[1]); break; }
+  }
+  if (adjVal == null) adjVal = footerValue(/adjustment|adiustment/i);
+  if (adjVal != null && adjVal > 0) state.printed.adjustment = adjVal;
+  else {
+    const adj = sorted.map((l) => l.text).join(' ')
+      .match(/(?:adjustment|adiustment)\s*[:\-]?\s*([\d,]+(?:\.\d+)?)/i);
+    if (adj && num(adj[1]) > 0) state.printed.adjustment = num(adj[1]);
+  }
+  const rounded = footerValue(/paisas rounded|rounded off|rounding off|rounding/i);
   if (rounded != null) {
     state.printed.rounding = rounded;
     state.warnings.push(`printed paisas rounded off ${rounded} — small Diff vs row net sum is expected`);
   }
   const billDisc = footerValue(/bill discount|discount amount/i);
   if (billDisc != null && billDisc > 0) state.printed.bill_discount = billDisc;
+  const whtFooter = footerValue(/wht total|withholding tax total/i);
+  if (whtFooter != null) state.printed.wht = whtFooter;
   return true;
 }
 
@@ -1399,7 +1703,10 @@ function parseInvoicePages(pages) {
   }
   const all = pages.flat();
   const header = extractHeader(all);
-  const state = { rows: [], warnings: [], brand: null, printed: {}, invoiceDate: header.date };
+  const multipleInvoice = /multiple invoice/i.test(all.map((l) => l.text).join(' '));
+  const state = { rows: [], warnings: multipleInvoice
+    ? ['this cash memo contains multiple invoices combined — check invoice numbers on page 1'] : [],
+    brand: null, printed: {}, invoiceDate: header.date };
   let format = 'unknown';
   for (const lines of pages) {
     if (isPremier(lines)) { format = 'premier'; parsePremierPage(lines, state); continue; }
@@ -1417,7 +1724,10 @@ function parseInvoicePages(pages) {
       const got = state.rows.slice(before);
       const checkable = got.filter((r) => r.qty > 0 && r.tp > 0 && r.amount != null);
       const exact = checkable.filter((r) =>
-        Math.abs(r.qty * r.tp * (1 - (r.disc_pct || 0) / 100) - r.amount) <= Math.max(1.5, r.amount * 0.02)).length;
+        Math.min(Math.abs(r.qty * r.tp - r.amount),
+          Math.abs(r.qty * r.tp * (1 - (r.disc_pct || 0) / 100) - r.amount),
+          Math.abs(r.qty * r.tp - (r.disc_amt || 0) - r.amount)) <=
+          Math.max(1.5, r.amount * 0.02)).length;
       if (checkable.length >= 3 && exact / checkable.length < 0.5) {
         const alt = { rows: [], warnings: [], brand: state.brand, printed: {}, invoiceDate: header.date };
         if (parseAgnosticPage(lines, alt)) {
@@ -1459,7 +1769,7 @@ function parseInvoicePages(pages) {
     if (sameBatch) {
       sameBatch.qty += r.qty;
       sameBatch.bonus = (sameBatch.bonus || 0) + (r.bonus || 0);
-      for (const k of ['amount', 'net', 'gst', 'further', 'add_gst', 'adv', 'disc_amt']) {
+      for (const k of ['amount', 'net', 'gst', 'further', 'add_gst', 'adv', 'wht', 'disc_amt']) {
         if (r[k] != null) sameBatch[k] = r2((sameBatch[k] || 0) + r[k]);
       }
       if (sameBatch.tp != null) sameBatch.amount = r2(sameBatch.qty * sameBatch.tp);
@@ -1510,9 +1820,19 @@ function parseInvoicePages(pages) {
   }
   const totals = {
     amount: sum('amount'), gst: sum('gst'), further: sum('further'),
-    add_gst: sum('add_gst'), adv: sum('adv'),
+    add_gst: sum('add_gst'), adv: sum('adv'), wht: sum('wht'),
+    // Row discount total (sum of per-product Discount Amount cells,
+    // e.g. Muller ECP 7.85) — NOT a bill/invoice discount.
+    discount: sum('disc_amt'),
     net: sum('net'), printed: state.printed,
   };
+  // A footer/subtotal "Discount Amount 7.85" that equals the sum of
+  // row discounts is those row discounts totalled, never an extra
+  // bill-level discount below the products.
+  if (state.printed.bill_discount != null && totals.discount > 0 &&
+      Math.abs(state.printed.bill_discount - totals.discount) <= 0.01) {
+    delete state.printed.bill_discount;
+  }
   // Advance tax printed only as a footer total (Mudassar, New Popular):
   // allocate over rows by amount, flagged — never silently exact.
   if (format === 'generic' && state.printed.advance_tax != null &&
@@ -1532,7 +1852,7 @@ function parseInvoicePages(pages) {
     for (const r of rows) {
       if (!(r.adv > 0) || r.net == null || r.amount == null) continue;
       const base = r.amount - (r.disc_amt || 0) + (r.gst || 0) +
-        (r.further || 0) + (r.add_gst || 0);
+        (r.further || 0) + (r.add_gst || 0) - (r.wht || 0);
       if (Math.abs(base + r.adv - r.net) <= 1.5) inside += 1;
       else if (Math.abs(base - r.net) <= 1.5) outside += 1;
     }
@@ -1584,6 +1904,8 @@ function parseInvoicePages(pages) {
       advance_tax: advanceTax, adv_in_net: advInNet,
       adjustment: state.printed.adjustment ?? null,
       bill_discount: state.printed.bill_discount ?? null,
+      rounding: state.printed.rounding ?? null,
+      wht: totals.wht || state.printed.wht || 0,
     },
     rows, totals, warnings: state.warnings,
   };
