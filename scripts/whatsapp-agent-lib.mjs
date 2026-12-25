@@ -496,6 +496,28 @@ export function unwrapMessageContent(wamessage) {
   return content;
 }
 
+
+// Card/button tap selection id (AI reply assistant product cards).
+// Native-flow taps arrive as interactiveResponseMessage with a JSON
+// params blob; legacy list/button/template taps carry their own id
+// fields. Returns the raw selection id string or null.
+export function extractSelectionId(wamessage) {
+  const content = unwrapMessageContent(wamessage);
+  const str = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
+  const native = content.interactiveResponseMessage
+    ?.nativeFlowResponseMessage;
+  if (native?.paramsJson) {
+    try {
+      const parsed = JSON.parse(native.paramsJson);
+      if (str(parsed?.id)) return str(parsed.id);
+    } catch { /* malformed params: fall through */ }
+  }
+  return str(content.listResponseMessage?.singleSelectReply?.selectedRowId)
+    || str(content.buttonsResponseMessage?.selectedButtonId)
+    || str(content.templateButtonReplyMessage?.selectedId)
+    || null;
+}
+
 export function extractMessageText(wamessage) {
   const content = unwrapMessageContent(wamessage);
   if (typeof content.conversation === "string" && content.conversation) return content.conversation;
@@ -540,6 +562,7 @@ export function extractMessageText(wamessage) {
     str(content.buttonsResponseMessage?.selectedDisplayText) ||
     str(content.listResponseMessage?.title) ||
     str(content.templateButtonReplyMessage?.selectedDisplayText) ||
+    str(content.interactiveResponseMessage?.body?.text) ||
     str(content.orderMessage?.message) ||
     str(content.productMessage?.product?.title) ||
     str(content.invoiceMessage?.note) ||

@@ -29,6 +29,7 @@
  *                            outbox pending/dead counts + last error, skip counters
  *   POST /pair-code      -> Request 8-digit phone number pairing code { phone: "923001234567" }
  *   POST /send-text      -> Send a text message { phone, text }
+ *   POST /send-interactive -> Send native-flow product cards { phone, message, cards, content, header_image? }
  *   POST /send-document  -> Send actual PDF Buffer + caption { phone, filename, document_base64, caption }
  *   POST /refresh-profile-photo -> Re-fetch a contact's profile picture { phone } (force, 200 + ok:false when hidden/missing)
  *   POST /fetch-older    -> Ask phone for older messages in one chat { remote_jid, oldest_message_id, oldest_timestamp, oldest_from_me, count } (rate-limited; answer arrives via messaging-history.set)
@@ -74,6 +75,8 @@ import makeWASocket, {
   fetchLatestWaWebVersion,
   Browsers,
   downloadMediaMessage,
+  generateWAMessageFromContent,
+  prepareWAMessageMedia,
 } from "@whiskeysockets/baileys";
 import QRCode from "qrcode";
 import pino from "pino";
@@ -102,6 +105,7 @@ import {
   extractPhoneFromJid,
   extractPhoneFromKey,
   extractMessageText,
+  extractSelectionId,
   extractMessageType,
   hasMedia,
   hashId,
@@ -1077,6 +1081,7 @@ function buildInboundEvent(wamessage) {
     direction: "inbound",
     message_type: extractMessageType(wamessage),
     body: extractMessageText(wamessage) || null,
+    selection_id: extractSelectionId(wamessage),
     push_name: typeof wamessage.pushName === "string" ? wamessage.pushName.slice(0, 255) : null,
     message_timestamp: messageTimestamp,
     media_path: null,
@@ -2332,6 +2337,119 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 500, {
         ok: false,
         message: `Failed to send text via Local WhatsApp Agent: ${err?.message || err}`,
+      });
+    }
+    return;
+  }
+
+
+  // Send interactive product cards (AI reply assistant). Native-flow
+  // interactiveMessage via relayMessage with the biz/interactive
+  // additional node WhatsApp clients require to render buttons/list.
+  // Rendering is client-dependent on the unofficial link: an explicit
+  // interactive_unsupported result lets the server fall back to the
+  // numbered-text reply; ambiguous relay errors are NOT marked
+  // unsupported (the message may already have gone out).
+  if (req.method === "POST" && pathname === "/send-interactive") {
+    try {
+      const body = await parseJsonBody(req);
+      const rawPhone = String(body.phone || body.to || "").replace(/\D+/g, "");
+      const content = body.content?.interactiveMessage
+        ? body.content : null;
+      if (!rawPhone && !String(body.jid || "").trim()) {
+        sendJson(res, 422, { ok: false, message: "Recipient phone number is required." });
+        return;
+      }
+      if (!content) {
+        sendJson(res, 422, { ok: false, code: "interactive_unsupported",
+          message: "Interactive content is missing." });
+        return;
+      }
+      if (accountType === "personal") {
+        sendJson(res, 422, { ok: false, status: connectionStatus, account_type: accountType, message: PERSONAL_ACCOUNT_MESSAGE });
+        return;
+      }
+      if (connectionStatus !== "connected" || !sock) {
+        sendJson(res, 422, { ok: false, code: "interactive_unsupported",
+          status: connectionStatus,
+          message: "Built-in Free WhatsApp Agent is not linked yet." });
+        return;
+      }
+      if (accountDetectionPending) {
+        sendJson(res, 422, { ok: false, status: connectionStatus, message: "Verifying the WhatsApp Business account — try again in a few seconds." });
+        return;
+      }
+      if (typeof sock.relayMessage !== "function"
+        || typeof generateWAMessageFromContent !== "function") {
+        sendJson(res, 501, { ok: false, code: "interactive_unsupported",
+          message: "This WhatsApp link cannot send interactive cards." });
+        return;
+      }
+      const resolved = await resolveSendTarget({ phone: rawPhone, jid: body.jid });
+      if (resolved.error) {
+        sendJson(res, 422, { ok: false, message: resolved.error });
+        return;
+      }
+      const targetJid = resolved.jid;
+      const interactive = JSON.parse(JSON.stringify(content.interactiveMessage));
+      // Single-card header image: real catalogue image only, uploaded
+      // through Baileys media prep. Any image failure sends the card
+      // without an image — never a guessed picture.
+      const headerImage = body.header_image || null;
+      if (headerImage && (headerImage.image_base64 || headerImage.image_url)) {
+        try {
+          let buffer = null;
+          if (headerImage.image_base64) {
+            buffer = Buffer.from(String(headerImage.image_base64), "base64");
+          } else if (/^https:\/\//i.test(String(headerImage.image_url))) {
+            const resp = await fetch(String(headerImage.image_url),
+              { signal: AbortSignal.timeout(8000) });
+            if (resp.ok) {
+              const buf = Buffer.from(await resp.arrayBuffer());
+              if (buf.length && buf.length <= 2 * 1024 * 1024) buffer = buf;
+            }
+          }
+          if (buffer && buffer.length) {
+            const media = await prepareWAMessageMedia(
+              { image: buffer },
+              { upload: sock.waUploadToServer, mediaTypeOverride: "image" });
+            if (media?.imageMessage) {
+              interactive.header = {
+                ...(interactive.header || {}),
+                hasMediaAttachment: true,
+                imageMessage: media.imageMessage,
+              };
+            }
+          }
+        } catch { /* card without image */ }
+      }
+      const msg = generateWAMessageFromContent(
+        targetJid, { interactiveMessage: interactive },
+        { userJid: sock.user?.id });
+      await sock.relayMessage(targetJid, msg.message, {
+        messageId: msg.key.id,
+        additionalNodes: [{
+          tag: "biz",
+          attrs: {},
+          content: [{
+            tag: "interactive",
+            attrs: { type: "native_flow", v: "1" },
+            content: [{
+              tag: "native_flow",
+              attrs: { v: "2", name: "mixed" },
+            }],
+          }],
+        }],
+      });
+      rememberMessage(msg);
+      sendJson(res, 200, {
+        ok: true, sent: true, channel: "interactive",
+        message_id: msg.key?.id || null, recipient: targetJid,
+      });
+    } catch (err) {
+      sendJson(res, 500, {
+        ok: false,
+        message: `Failed to send interactive cards via Local WhatsApp Agent: ${err?.message || err}`,
       });
     }
     return;

@@ -86,6 +86,19 @@ export const SETTINGS_FIELD_GROUPS = {
   security: [
     "require_operator_pin", "operator_pin_auto_submit", "operator_pin_modules",
   ],
+  // WhatsApp AI reply assistant: edited only on the WhatsApp page
+  // Settings tab (its own save posts exactly these fields).
+  whatsapp: [
+    "wa_bot_enabled", "wa_bot_kill_switch", "wa_bot_mode",
+    "wa_bot_model_enabled", "wa_bot_auto_shop_info", "wa_bot_auto_app_offer",
+    "wa_bot_auto_product", "wa_bot_auto_order_status", "wa_bot_auto_delivery",
+    "wa_bot_prescription_enabled", "wa_bot_auto_prescription",
+    "wa_bot_disclosure_enabled", "wa_bot_disclosure_text",
+    "wa_bot_handoff_behavior", "wa_bot_rate_per_contact_hour",
+    "wa_bot_rate_global_hour", "wa_bot_shop_hours",
+    "wa_bot_app_download_url", "wa_bot_app_offer_text",
+    "wa_bot_delivery_info",
+  ],
 };
 
 export function defaultSettingsForm() {
@@ -232,6 +245,16 @@ export function defaultSettingsForm() {
     refill_default_cycle_days: 30,
     refill_reminder_lead_days: 3,
     refill_whatsapp_template: DEFAULT_REFILL_TEMPLATE,
+    wa_bot_enabled: false, wa_bot_kill_switch: false, wa_bot_mode: "draft",
+    wa_bot_model_enabled: false, wa_bot_auto_shop_info: false,
+    wa_bot_auto_app_offer: false, wa_bot_auto_product: false,
+    wa_bot_auto_order_status: false, wa_bot_auto_delivery: false,
+    wa_bot_prescription_enabled: false, wa_bot_auto_prescription: false,
+    wa_bot_disclosure_enabled: true, wa_bot_disclosure_text: "",
+    wa_bot_handoff_behavior: "draft_notice",
+    wa_bot_rate_per_contact_hour: 10, wa_bot_rate_global_hour: 60,
+    wa_bot_shop_hours: "", wa_bot_app_download_url: "",
+    wa_bot_app_offer_text: "", wa_bot_delivery_info: "",
   };
 }
 
@@ -456,6 +479,29 @@ const resolvedNoteUr =
         refill_reminder_lead_days: r.reminderLeadDays,
         refill_whatsapp_template: r.whatsappTemplate,
       }; })(),
+      wa_bot_enabled: Boolean(Number(data.wa_bot_enabled ?? 0)),
+      wa_bot_kill_switch: Boolean(Number(data.wa_bot_kill_switch ?? 0)),
+      wa_bot_mode: data.wa_bot_mode === "auto" ? "auto" : "draft",
+      wa_bot_model_enabled: Boolean(Number(data.wa_bot_model_enabled ?? 0)),
+      wa_bot_auto_shop_info: Boolean(Number(data.wa_bot_auto_shop_info ?? 0)),
+      wa_bot_auto_app_offer: Boolean(Number(data.wa_bot_auto_app_offer ?? 0)),
+      wa_bot_auto_product: Boolean(Number(data.wa_bot_auto_product ?? 0)),
+      wa_bot_auto_order_status: Boolean(Number(data.wa_bot_auto_order_status ?? 0)),
+      wa_bot_auto_delivery: Boolean(Number(data.wa_bot_auto_delivery ?? 0)),
+      wa_bot_prescription_enabled: Boolean(Number(data.wa_bot_prescription_enabled ?? 0)),
+      wa_bot_auto_prescription: Boolean(Number(data.wa_bot_auto_prescription ?? 0)),
+      wa_bot_disclosure_enabled: data.wa_bot_disclosure_enabled === undefined
+        ? true : Boolean(Number(data.wa_bot_disclosure_enabled)),
+      wa_bot_disclosure_text: data.wa_bot_disclosure_text || "",
+      wa_bot_handoff_behavior: data.wa_bot_handoff_behavior === "silent"
+        ? "silent" : "draft_notice",
+      wa_bot_rate_per_contact_hour: Number(data.wa_bot_rate_per_contact_hour ?? 10),
+      wa_bot_rate_global_hour: Number(data.wa_bot_rate_global_hour ?? 60),
+      wa_bot_shop_hours: data.wa_bot_shop_hours || "",
+      wa_bot_app_download_url: data.wa_bot_app_download_url || "",
+      wa_bot_app_offer_text: data.wa_bot_app_offer_text || "",
+      wa_bot_delivery_info: data.wa_bot_delivery_info || "",
+
     };
   })(),
 };
@@ -609,5 +655,25 @@ export function buildSettingsFormData(form, fields = null) {
   appendField(fd, fields, "refill_default_cycle_days", String(form.refill_default_cycle_days ?? 30));
   appendField(fd, fields, "refill_reminder_lead_days", String(form.refill_reminder_lead_days ?? 3));
   appendField(fd, fields, "refill_whatsapp_template", form.refill_whatsapp_template ?? "");
+  appendField(fd, fields, "wa_bot_enabled", form.wa_bot_enabled ? "1" : "0");
+  appendField(fd, fields, "wa_bot_kill_switch", form.wa_bot_kill_switch ? "1" : "0");
+  appendField(fd, fields, "wa_bot_mode", form.wa_bot_mode === "auto" ? "auto" : "draft");
+  appendField(fd, fields, "wa_bot_model_enabled", form.wa_bot_model_enabled ? "1" : "0");
+  appendField(fd, fields, "wa_bot_auto_shop_info", form.wa_bot_auto_shop_info ? "1" : "0");
+  appendField(fd, fields, "wa_bot_auto_app_offer", form.wa_bot_auto_app_offer ? "1" : "0");
+  appendField(fd, fields, "wa_bot_auto_product", form.wa_bot_auto_product ? "1" : "0");
+  appendField(fd, fields, "wa_bot_auto_order_status", form.wa_bot_auto_order_status ? "1" : "0");
+  appendField(fd, fields, "wa_bot_auto_delivery", form.wa_bot_auto_delivery ? "1" : "0");
+  appendField(fd, fields, "wa_bot_prescription_enabled", form.wa_bot_prescription_enabled ? "1" : "0");
+  appendField(fd, fields, "wa_bot_auto_prescription", form.wa_bot_auto_prescription ? "1" : "0");
+  appendField(fd, fields, "wa_bot_disclosure_enabled", form.wa_bot_disclosure_enabled ? "1" : "0");
+  appendField(fd, fields, "wa_bot_disclosure_text", form.wa_bot_disclosure_text ?? "");
+  appendField(fd, fields, "wa_bot_handoff_behavior", form.wa_bot_handoff_behavior === "silent" ? "silent" : "draft_notice");
+  appendField(fd, fields, "wa_bot_rate_per_contact_hour", String(form.wa_bot_rate_per_contact_hour ?? 10));
+  appendField(fd, fields, "wa_bot_rate_global_hour", String(form.wa_bot_rate_global_hour ?? 60));
+  appendField(fd, fields, "wa_bot_shop_hours", form.wa_bot_shop_hours ?? "");
+  appendField(fd, fields, "wa_bot_app_download_url", form.wa_bot_app_download_url ?? "");
+  appendField(fd, fields, "wa_bot_app_offer_text", form.wa_bot_app_offer_text ?? "");
+  appendField(fd, fields, "wa_bot_delivery_info", form.wa_bot_delivery_info ?? "");
   return fd;
 }
