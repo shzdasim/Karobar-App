@@ -22,6 +22,7 @@ const botProduct = require('./whatsappBotProduct');
 const botCards = require('./whatsappBotCards');
 const botCardImage = require('./whatsappBotCardImage');
 const botRx = require('./whatsappBotPrescription');
+const botVoice = require('./whatsappBotVoice');
 const { signedStorageUrl } = require('./signedUrls');
 const { getSellableStock } = require('./whatsappStock');
 const { getRetailPrice } = require('./whatsappRetailPricing');
@@ -44,6 +45,8 @@ const BOT_SETTING_COLUMNS = [
   ['wa_bot_auto_delivery', 'TINYINT(1) NOT NULL DEFAULT 0'],
   ['wa_bot_prescription_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],
   ['wa_bot_auto_prescription', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  ['wa_bot_voice_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  ['wa_bot_auto_voice', 'TINYINT(1) NOT NULL DEFAULT 0'],
   ['wa_bot_disclosure_enabled', 'TINYINT(1) NOT NULL DEFAULT 1'],
   ['wa_bot_disclosure_text', 'TEXT NULL'],
   ['wa_bot_handoff_behavior', "VARCHAR(24) NOT NULL DEFAULT 'draft_notice'"],
@@ -61,6 +64,7 @@ const BOT_DEFAULTS = {
   wa_bot_auto_shop_info: 0, wa_bot_auto_app_offer: 0, wa_bot_auto_product: 0,
   wa_bot_auto_order_status: 0, wa_bot_auto_delivery: 0,
   wa_bot_prescription_enabled: 0, wa_bot_auto_prescription: 0,
+  wa_bot_voice_enabled: 0, wa_bot_auto_voice: 0,
   wa_bot_disclosure_enabled: 1, wa_bot_disclosure_text: null,
   wa_bot_handoff_behavior: 'draft_notice',
   wa_bot_rate_per_contact_hour: 10, wa_bot_rate_global_hour: 60,
@@ -684,18 +688,19 @@ function presentDraft(row) {
   return { ...row, facts, facts_json: undefined };
 }
 
-// Send one bot reply. Delivery truth (Malik live test 2026-12-25):
-// Baileys native-flow cards can be server-acked yet silently dropped /
-// not rendered by the customer's phone, so Karobar showed "sent" while
-// the mobile received nothing. Reliable order therefore:
-//   1. numbered/plain TEXT first — the guaranteed reply;
-//   2. elegant full-card IMAGES (green header, white details) as
-//      normal WhatsApp image messages — render on every client;
-//   3. interactive buttons/list last, enhancement only.
-// Any card/image failure can then never leave the customer with
-// nothing, and the draft's sent status/provider id refer to the text
-// message. The exact incoming remote_jid (LID or PN) is threaded
-// through so replies go to the chat that actually messaged.
+// Send one bot reply without duplicate text either side of the
+// card (Malik live test 2026-12-25: full text + card caption +
+// interactive body repeated the same reply three times).
+// Reliable order now:
+//   1. elegant card IMAGES first (normal WhatsApp image messages,
+//      proven Read on Malik's phone) with a short name caption —
+//      the card itself carries availability/price/details;
+//   2. interactive buttons/list with a SHORT tap prompt;
+//   3. full numbered TEXT only when card images fail/are absent
+//      (or choices exceed the image cap), so delivery is still
+//      guaranteed and never duplicated.
+// Native-flow alone can be silently dropped, so it is never the
+// only vehicle; image or text always carries the facts.
 async function sendBotReply({ sender, phone, text, cards, remoteJid = null, auditCtx = {} }) {
   const send = sender || (async ({ phone: p, message, cards: c, image, remoteJid: jid }) => {
     const whatsappAgent = require('./whatsappAgent');
@@ -711,15 +716,18 @@ async function sendBotReply({ sender, phone, text, cards, remoteJid = null, audi
     }
     return whatsappAgent.sendWhatsAppMessage({ phone: p, message, jid });
   });
-  const textResult = await send({ phone, message: text, cards: null, remoteJid });
-  if (!textResult || textResult.ok === false) {
-    throw Object.assign(
-      new Error(textResult?.message || textResult?.error || 'send_failed'),
-      { code: textResult?.code || null });
+  const sendText = async (message = text) => {
+    const r = await send({ phone, message, cards: null, remoteJid });
+    if (!r || r.ok === false) {
+      throw Object.assign(
+        new Error(r?.message || r?.error || 'send_failed'),
+        { code: r?.code || null });
+    }
+    return r;
+  };
+  if (!cards?.cards?.length) {
+    return { result: await sendText(), channel: 'text' };
   }
-  if (!cards?.cards?.length) return { result: textResult, channel: 'text' };
-
-  // Drafts created before full-card images existed get them now.
   if (cards.cards.slice(0, botCardImage.MAX_IMAGE_CARDS)
     .some((c) => !c.card_image_path)) {
     await botCardImage.attachFullCardImages(cards, {
@@ -727,14 +735,14 @@ async function sendBotReply({ sender, phone, text, cards, remoteJid = null, audi
     }).catch(() => {});
   }
   const choosing = cards.mode === 'choose' || cards.cards.length > 1;
+  const expectedImages = Math.min(cards.cards.length,
+    botCardImage.MAX_IMAGE_CARDS);
   const imageResults = [];
-  for (let i = 0; i < Math.min(cards.cards.length,
-    botCardImage.MAX_IMAGE_CARDS); i += 1) {
+  for (let i = 0; i < expectedImages; i += 1) {
     const card = cards.cards[i];
     if (!card.card_image_path) continue;
-    const caption = botCardImage.cardCaption(card, {
-      language: cards.language || 'en', index: choosing ? i + 1 : null,
-    });
+    // Short caption only: the card image already shows the details.
+    const caption = `${choosing ? `${i + 1}. ` : ''}${card.display_name || card.name}`;
     try {
       const r = await send({ phone, message: caption, cards: null,
         image: { image_path: card.card_image_path, caption,
@@ -746,36 +754,54 @@ async function sendBotReply({ sender, phone, text, cards, remoteJid = null, audi
       }
       imageResults.push(r);
     } catch (e) {
-      await audit({ ...auditCtx, event: 'card_image_failed_text_delivered',
+      await audit({ ...auditCtx, event: 'card_image_failed_text_fallback',
         detail: { product_id: card.product_id, error: e.message,
           code: e.code || null } });
     }
   }
+  const imagesComplete = imageResults.length === expectedImages
+    && expectedImages > 0;
+  let textResult = null;
+  if (!imagesComplete || cards.cards.length > expectedImages) {
+    // Facts not fully carried by images: full text guarantees them.
+    textResult = await sendText();
+  }
   if (imageResults.length) {
-    await audit({ ...auditCtx, event: 'card_images_sent_after_text',
+    await audit({ ...auditCtx, event: 'card_images_sent',
       detail: { count: imageResults.length,
         provider_sent_ids: imageResults.map((r) => r.provider_message_id || null),
         delivery: 'server_ack_only' } });
   }
-
+  const lang = cards.language || 'en';
+  const tapPrompt = choosing
+    ? (lang === 'ur' ? 'براہ کرم پروڈکٹ منتخب کریں یا نمبر لکھیں۔'
+      : lang === 'roman_ur' ? 'Barah-e-karam product choose karein ya number likhein.'
+        : 'Please tap a product or reply with the number.')
+    : (lang === 'ur' ? 'براہ کرم ایک آپشن منتخب کریں۔'
+      : lang === 'roman_ur' ? 'Barah-e-karam aik option choose karein.'
+        : 'Please tap an option.');
   try {
-    const cardResult = await send({ phone, message: text, cards, remoteJid });
+    const cardResult = await send({ phone, message: tapPrompt, cards, remoteJid });
     if (!cardResult || cardResult.ok === false) {
       throw Object.assign(
         new Error(cardResult?.message || cardResult?.error || 'send_failed'),
         { code: cardResult?.code || null });
     }
-    await audit({ ...auditCtx, event: 'card_sent_after_text',
+    await audit({ ...auditCtx, event: 'card_sent_after_card_image',
       detail: { provider_sent_id: cardResult.provider_message_id || null,
         delivery: 'server_ack_only' } });
-    return { result: textResult, imageResults, cardResult,
-      channel: imageResults.length
-        ? 'text+card-images+interactive' : 'text+interactive' };
+    return { result: textResult || imageResults[0] || cardResult,
+      imageResults, cardResult,
+      channel: imagesComplete && !textResult
+        ? 'card-images+interactive' : 'text+card-images+interactive' };
   } catch (e) {
-    await audit({ ...auditCtx, event: 'card_failed_text_delivered',
+    await audit({ ...auditCtx,
+      event: textResult ? 'card_failed_text_delivered'
+        : 'card_failed_card_delivered',
       detail: { error: e.message, code: e.code || null } });
-    return { result: textResult, imageResults,
-      channel: imageResults.length ? 'text+card-images' : 'text_fallback' };
+    return { result: textResult || imageResults[0], imageResults,
+      channel: imagesComplete && !textResult
+        ? 'card-images' : 'text+card-images' };
   }
 }
 
@@ -886,7 +912,16 @@ function orderItemsFromFacts(facts, priorItems = []) {
   const items = [...priorItems];
   for (const p of facts.products || []) {
     if (p.status !== 'selected') continue;
-    if (items.some((i) => i.product_id === p.product_id)) continue;
+    const existingItem = items.find((i) => i.product_id === p.product_id);
+    if (existingItem) {
+      // A fresh explicit quantity ("two packs") fills a prior
+      // quantity-less item instead of being dropped.
+      if (!existingItem.quantity && p.requested_quantity) {
+        existingItem.quantity = p.requested_quantity;
+        existingItem.unit = p.requested_unit || existingItem.unit;
+      }
+      continue;
+    }
     items.push({
       product_id: p.product_id, product_name: p.product_name,
       quantity: p.requested_quantity || null,
@@ -1086,7 +1121,7 @@ async function processMessage({
   phone, text, providerMessageId = null, incomingMessageId = null,
   accountType = 'unknown', businessProfile = null, sender = null,
   simulated = false, actorUserId = null, now = new Date(),
-  selectionId = null, remoteJid = null,
+  selectionId = null, remoteJid = null, voiceMeta = null,
 } = {}) {
   const cleanPhone = String(phone || '').replace(/\D/g, '').slice(0, 32);
   // A card tap may arrive with only a selection id (display text is
@@ -1619,6 +1654,8 @@ async function processMessage({
     delete contextToSave.pending_card_click_key;
   }
 
+  if (voiceMeta) facts.voice = voiceMeta;
+
   // Auto-send gate: every condition, no exceptions.
   const autoToggle = {
     shop_info: settings.wa_bot_auto_shop_info,
@@ -1633,13 +1670,18 @@ async function processMessage({
     && confidence >= 0.8
     && settings.wa_bot_mode === 'auto'
     && bool(autoToggle)
-    && Boolean(finalText);
+    && Boolean(finalText)
+    // Voice replies auto-send only with the voice tick AND a clear
+    // transcript; otherwise staff approve the draft first.
+    && (!voiceMeta || (bool(settings.wa_bot_auto_voice)
+      && voiceMeta.confidence >= 0.6));
 
   let draftId;
   try {
     draftId = await insertDraft({
       provider_message_id: providerId, phone: cleanPhone,
-      incoming_message_id: incomingMessageId, incoming_text: body,
+      incoming_message_id: incomingMessageId,
+      incoming_text: voiceMeta ? `[Voice note] ${body}` : body,
       intent, language, confidence, reason, facts,
       draft_text: finalText, status: autoEligible ? 'auto_sending' : status,
       source, model_name: modelName, simulated,
@@ -2333,6 +2375,156 @@ async function takeoverDraft(id, { actorUserId = null } = {}) {
   return getDraft(id);
 }
 
+
+// Voice notes (2026-12-25): transcribe locally, then run the exact
+// same intent/product/card/draft/auto path as typed text. Unclear,
+// noisy or unsupported notes become a person-must-help handoff with
+// the transcript (if any) for staff — never an invented product.
+// Gates mirror prescription: bot ON, voice tick ON (default OFF),
+// kill switch, Business account, dedupe, takeover, rate limits are
+// enforced inside processMessage for the transcript path; the
+// handoff path inserts its own draft.
+async function processVoiceMessage({
+  phone, providerMessageId = null, incomingMessageId = null,
+  mediaPath = null, mediaMime = null, audioBuffer = null,
+  transcriptOverride = null,
+  accountType = 'unknown', sender = null, simulated = false,
+  actorUserId = null, now = new Date(), remoteJid = null,
+} = {}) {
+  const cleanPhone = String(phone || '').replace(/\D/g, '').slice(0, 32);
+  if (!cleanPhone) return { ok: false, decision: 'ignored_empty' };
+  const settings = await loadSettings();
+  const providerId = providerMessageId
+    ? String(providerMessageId).slice(0, 160)
+    : `voice-${crypto.createHash('sha256')
+      .update(`${cleanPhone}|${incomingMessageId || ''}|${mediaPath || ''}`)
+      .digest('hex').slice(0, 40)}`;
+  const [[existing]] = await pool.query(
+    'SELECT * FROM whatsapp_bot_drafts WHERE provider_message_id = ? LIMIT 1',
+    [providerId]).catch(() => [[]]);
+  if (existing) {
+    await audit({ draftId: existing.id, phone: cleanPhone,
+      providerMessageId: providerId, event: 'duplicate_ignored',
+      intent: existing.intent, actorUserId });
+    return { ok: true, decision: 'duplicate', draft: presentDraft(existing) };
+  }
+  if (settings.wa_bot_kill_switch) return { ok: true, decision: 'kill_switch' };
+  if (!settings.wa_bot_enabled) return { ok: true, decision: 'bot_disabled' };
+  if (!settings.wa_bot_voice_enabled) {
+    await audit({ phone: cleanPhone, providerMessageId: providerId,
+      event: 'voice_disabled', intent: 'voice_note', actorUserId });
+    return { ok: true, decision: 'voice_disabled' };
+  }
+  if (accountType !== 'business') {
+    await audit({ phone: cleanPhone, providerMessageId: providerId,
+      event: 'business_gate_blocked', intent: 'voice_note',
+      detail: { account_type: accountType }, actorUserId });
+    return { ok: true, decision: 'business_gate', account_type: accountType };
+  }
+
+  let heard = null;
+  let hearError = null;
+  try {
+    if (transcriptOverride) {
+      heard = transcriptOverride;
+    } else {
+      let buffer = audioBuffer;
+      if (!buffer && mediaPath) {
+        const fs = require('fs');
+        const path = require('path');
+        const whatsappAgent = require('./whatsappAgent');
+        const storageDir = whatsappAgent.getAgentStorageDir();
+        const resolved = path.resolve(storageDir, mediaPath);
+        const mediaRoot = path.resolve(storageDir, 'media');
+        if (!resolved.startsWith(mediaRoot + path.sep)) {
+          throw Object.assign(new Error('Invalid media path.'), { code: 'bad_media_path' });
+        }
+        buffer = fs.readFileSync(resolved);
+      }
+      if (!buffer) {
+        throw Object.assign(new Error('Voice note file is not available.'),
+          { code: 'media_missing' });
+      }
+      heard = await botVoice.transcribe({ buffer, mime: mediaMime });
+    }
+  } catch (e) {
+    hearError = e;
+  }
+
+  const transcript = String(heard?.text || '').trim();
+  const confidence = Number(heard?.confidence || 0);
+  const meaningful = botProduct.meaningfulTokens(
+    botProduct.cleanSegment(transcript));
+  const unclear = Boolean(hearError) || !transcript
+    || meaningful.length < 1 || confidence < 0.45;
+
+  await audit({ phone: cleanPhone, providerMessageId: providerId,
+    event: hearError ? 'voice_transcribe_failed' : 'voice_transcribed',
+    intent: 'voice_note',
+    detail: {
+      transcript: transcript.slice(0, 500) || null,
+      confidence: Math.round(confidence * 1000) / 1000,
+      language: heard?.language || null,
+      seconds: heard?.seconds ?? null,
+      transcribe_seconds: heard?.transcribeSeconds ?? null,
+      model: heard?.model || null,
+      error: hearError ? hearError.message : null,
+      error_code: hearError?.code || null,
+    }, actorUserId });
+
+  if (unclear) {
+    const context = await getBotContext(cleanPhone);
+    const language = detectLanguage(transcript)
+      || context.language || 'en';
+    const t = T[language] || T.en;
+    const facts = {
+      protected_names: [], products: [], complete: false,
+      voice: {
+        transcript: transcript || null,
+        confidence: Math.round(confidence * 1000) / 1000,
+        language: heard?.language || null,
+        seconds: heard?.seconds ?? null,
+        unclear: true,
+        error: hearError ? hearError.message : null,
+        error_code: hearError?.code || null,
+      },
+    };
+    const draftText = settings.wa_bot_handoff_behavior === 'silent'
+      ? null : withDisclosure(t.handoff(facts), settings, language);
+    const draftId = await insertDraft({
+      provider_message_id: providerId, phone: cleanPhone,
+      incoming_message_id: incomingMessageId,
+      incoming_text: transcript ? `[Voice note] ${transcript}`
+        : '[Voice note — could not be heard clearly]',
+      intent: 'voice_note', language,
+      confidence: Math.min(confidence, 0.44),
+      reason: hearError ? `voice_${hearError.code || 'failed'}`
+        : 'voice_unclear',
+      facts, draft_text: draftText, status: 'handoff', simulated,
+    });
+    await audit({ draftId, phone: cleanPhone, providerMessageId: providerId,
+      event: 'handoff_created', intent: 'voice_note', language, facts,
+      detail: { reason: 'voice_unclear' }, actorUserId });
+    return { ok: true, decision: 'handoff', draft: await getDraft(draftId),
+      transcript, confidence };
+  }
+
+  const out = await processMessage({
+    phone: cleanPhone, text: transcript,
+    providerMessageId: providerId, incomingMessageId,
+    accountType, sender, simulated, actorUserId, now, remoteJid,
+    voiceMeta: {
+      transcript,
+      confidence: Math.round(confidence * 1000) / 1000,
+      language: heard?.language || null,
+      seconds: heard?.seconds ?? null,
+      transcribe_seconds: heard?.transcribeSeconds ?? null,
+      model: heard?.model || null,
+    },
+  });
+  return { ...out, transcript, confidence };
+}
+
 async function botStatus(accountType = 'unknown') {
   const settings = await loadSettings();
   let pending = 0; let handoffs = 0; let takeovers = 0;
@@ -2356,6 +2548,7 @@ async function botStatus(accountType = 'unknown') {
     handoffs,
     human_takeovers: takeovers,
     model: botModel.status(settings.wa_bot_model_enabled),
+    voice: botVoice.status(settings.wa_bot_voice_enabled),
     settings: {
       wa_bot_enabled: settings.wa_bot_enabled,
       wa_bot_kill_switch: settings.wa_bot_kill_switch,
@@ -2368,6 +2561,8 @@ async function botStatus(accountType = 'unknown') {
       wa_bot_auto_delivery: settings.wa_bot_auto_delivery,
       wa_bot_prescription_enabled: settings.wa_bot_prescription_enabled,
       wa_bot_auto_prescription: settings.wa_bot_auto_prescription,
+      wa_bot_voice_enabled: settings.wa_bot_voice_enabled,
+      wa_bot_auto_voice: settings.wa_bot_auto_voice,
       wa_bot_disclosure_enabled: settings.wa_bot_disclosure_enabled,
       wa_bot_disclosure_text: settings.wa_bot_disclosure_text,
       wa_bot_handoff_behavior: settings.wa_bot_handoff_behavior,
@@ -2387,6 +2582,6 @@ module.exports = {
   classifyIntent, gatherFacts, validateReword, processMessage,
   approveDraft, rejectDraft, takeoverDraft, setTakeover, isTakeover,
   listDrafts, getDraft, botStatus, audit, money, getBotContext, saveBotContext,
-  processPrescriptionMessage, updatePrescriptionDraft,
+  processPrescriptionMessage, updatePrescriptionDraft, processVoiceMessage,
   sendBotReply,
 };

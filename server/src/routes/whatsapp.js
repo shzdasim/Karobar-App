@@ -20,6 +20,7 @@ const { paginate, pageParams, validationError, serialize } = require('../helpers
 const whatsappAgent = require('../services/whatsappAgent');
 const whatsappBot = require('../services/whatsappBot');
 const whatsappBotModel = require('../services/whatsappBotModel');
+const whatsappBotVoice = require('../services/whatsappBotVoice');
 const {
   ensureLastMessageColumns, refreshContactLastMessage,
   refreshContactsLastMessage, refreshContactByProviderId,
@@ -80,9 +81,28 @@ const ALLOWED_MEDIA_EXT = new Set([
   'csv', 'zip',
 ]);
 const MEDIA_PATH_RE = /^media\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9._-]+\.([A-Za-z0-9]+)$/;
+// Legacy bot card rows (before cards were copied into media history):
+// generated elegant cards under wa-bot-cards/ in public storage.
+const BOT_CARD_PATH_RE = /^wa-bot-cards\/full-[A-Za-z0-9._-]+\.png$/;
 function isAllowedMediaPath(p) {
-  const m = MEDIA_PATH_RE.exec(String(p || ''));
+  const str = String(p || '');
+  if (BOT_CARD_PATH_RE.test(str)) return true;
+  const m = MEDIA_PATH_RE.exec(str);
   return Boolean(m && ALLOWED_MEDIA_EXT.has(m[1].toLowerCase()));
+}
+function resolveStoredMediaPath(mediaPath) {
+  const str = String(mediaPath || '');
+  if (BOT_CARD_PATH_RE.test(str)) {
+    const root = process.env.KAROBAR_STORAGE_DIR
+      || path.join(__dirname, '..', '..', '..', 'public', 'storage');
+    const resolved = path.resolve(root, str);
+    return resolved.startsWith(path.resolve(root, 'wa-bot-cards') + path.sep)
+      ? resolved : null;
+  }
+  const storageDir = whatsappAgent.getAgentStorageDir();
+  const resolved = path.resolve(storageDir, str);
+  return resolved.startsWith(path.resolve(storageDir, 'media') + path.sep)
+    ? resolved : null;
 }
 const MESSAGE_TYPES = new Set([
   'text', 'image', 'video', 'gif', 'audio', 'document', 'sticker', 'contact',
@@ -689,6 +709,33 @@ router.post('/agent/events', async (req, res, next) => {
             });
           } catch (e) {
             console.error(`[whatsapp-bot] prescription process failed: ${e?.message || e}`);
+          }
+        });
+      }
+      if (data.direction === 'inbound' && data.source !== 'history'
+        && !isGroupChat && !isStatusChat && data.phone
+        && data.messageType === 'audio'
+        && data.mediaPath
+        && ['audio/ogg', 'audio/mpeg', 'audio/mp4', 'audio/aac', 'audio/amr']
+          .includes(String(data.mediaMime || ''))) {
+        // Voice note: bot listens only when the voice toggle is ON
+        // (default OFF, checked inside); fire-and-forget so
+        // transcription never blocks ingest/the counter.
+        const incomingId = result?.insertId || null;
+        setImmediate(async () => {
+          try {
+            const st = await whatsappAgent.getStatus().catch(() => null);
+            await whatsappBot.processVoiceMessage({
+              phone: data.phone,
+              providerMessageId: data.providerMessageId || null,
+              incomingMessageId: incomingId,
+              mediaPath: data.mediaPath,
+              mediaMime: data.mediaMime || null,
+              accountType: st?.account_type || 'unknown',
+              remoteJid: data.remoteJid || null,
+            });
+          } catch (e) {
+            console.error(`[whatsapp-bot] voice process failed: ${e?.message || e}`);
           }
         });
       }
@@ -1867,9 +1914,8 @@ router.post('/action', requirePerm('whatsapp.manage'), async (req, res, next) =>
         const [mRows] = await pool.query('SELECT media_path, media_mime, media_name, message_type, body FROM whatsapp_messages WHERE id = ? LIMIT 1', [Number(b.media_id)]);
         const m = mRows?.[0];
         if (m?.media_path && isAllowedMediaPath(m.media_path)) {
-          const storageDir = whatsappAgent.getAgentStorageDir();
-          const resolved = path.resolve(storageDir, m.media_path);
-          if (resolved.startsWith(path.resolve(storageDir, 'media') + path.sep) && fs.existsSync(resolved)) {
+          const resolved = resolveStoredMediaPath(m.media_path);
+          if (resolved && fs.existsSync(resolved)) {
             payload.media_base64 = fs.readFileSync(resolved).toString('base64');
             payload.media_kind = ['image','video','audio','document','sticker','gif'].includes(m.message_type) ? m.message_type : 'document';
             payload.mime = m.media_mime || payload.mime;
@@ -2201,10 +2247,8 @@ router.get('/media/:id', requirePerm('whatsapp.view'), async (req, res, next) =>
     if (!ALLOWED_MEDIA_MIME.has(String(row.media_mime || ''))) {
       return res.status(403).json({ message: 'Stored media type is not servable' });
     }
-    const storageDir = whatsappAgent.getAgentStorageDir();
-    const mediaRoot = path.resolve(storageDir, 'media');
-    const resolved = path.resolve(storageDir, row.media_path);
-    if (!resolved.startsWith(mediaRoot + path.sep)) {
+    const resolved = resolveStoredMediaPath(row.media_path);
+    if (!resolved) {
       return res.status(403).json({ message: 'Invalid media path' });
     }
     if (!fs.existsSync(resolved)) {
@@ -2370,7 +2414,10 @@ router.post('/bot/simulate', requirePerm('whatsapp.manage'), async (req, res) =>
         conf: Math.max(0, Math.min(1, Number(l?.conf ?? 0.95))),
       })).filter((l) => l.text)
       : null;
-    if (!phone || (!text && !selectionId && !rxOcrLines?.length)) {
+    const voiceTranscript = typeof b.voice_transcript === 'string'
+      ? b.voice_transcript.slice(0, 2000) : null;
+    if (!phone || (!text && !selectionId && !rxOcrLines?.length
+      && !voiceTranscript)) {
       return res.status(422).json({ ok: false, message: 'phone and text are required.' });
     }
     const { accountType, businessProfile } = await botAccount();
@@ -2392,6 +2439,25 @@ router.post('/bot/simulate', requirePerm('whatsapp.manage'), async (req, res) =>
         provider_message_id: `SIM-${sent.length}`,
         recorded_message_id: null };
     };
+    if (voiceTranscript) {
+      const out = await whatsappBot.processVoiceMessage({
+        phone,
+        transcriptOverride: {
+          text: voiceTranscript,
+          confidence: Math.max(0, Math.min(1,
+            Number(b.voice_confidence ?? 0.9))),
+          language: b.voice_language || null,
+          seconds: Number(b.voice_seconds) || null,
+          model: 'simulated',
+        },
+        providerMessageId: b.provider_message_id
+          || `sim-voice-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        accountType, simulated: true,
+        actorUserId: req.user?.id || null,
+        sender: capturingSender,
+      });
+      return res.json({ ok: true, ...out, simulated_sent: sent });
+    }
     if (rxOcrLines?.length) {
       const out = await whatsappBot.processPrescriptionMessage({
         phone, caption: text, ocrLines: rxOcrLines,
@@ -2519,6 +2585,23 @@ router.post('/bot/model/remove', requirePerm('setting.update'), async (req, res)
     await whatsappBot.audit({ event: 'model_removed', actorUserId: req.user?.id || null });
     const settings = await whatsappBot.loadSettings();
     res.json({ ok: true, ...out, model: whatsappBotModel.status(settings.wa_bot_model_enabled) });
+  } catch (e) { return botError(res, e); }
+});
+
+router.post('/bot/voice-model/download', requirePerm('setting.update'), async (req, res) => {
+  try {
+    whatsappBotVoice.startDownload();
+    const settings = await whatsappBot.loadSettings();
+    res.json({ ok: true, voice: whatsappBotVoice.status(settings.wa_bot_voice_enabled) });
+  } catch (e) { return botError(res, e); }
+});
+
+router.post('/bot/voice-model/remove', requirePerm('setting.update'), async (req, res) => {
+  try {
+    const out = whatsappBotVoice.removeModel();
+    await whatsappBot.audit({ event: 'voice_model_removed', actorUserId: req.user?.id || null });
+    const settings = await whatsappBot.loadSettings();
+    res.json({ ok: true, ...out, voice: whatsappBotVoice.status(settings.wa_bot_voice_enabled) });
   } catch (e) { return botError(res, e); }
 });
 

@@ -205,6 +205,10 @@ before(async () => {
   ins.run('P6', 'Panadol 250mg Tab', 10, 100, 3, 30, 'no', 'otc', cat, brand, '116');
   ins.run('P7', 'Ibuprofen 400mg Tab', 10, 100, 12, 120, 'no', 'otc', cat, brand, '117');
   ins.run('P8', 'Expiredonly 10mg Tab', 10, 50, 20, 200, 'no', 'otc', cat, brand, '118');
+  ins.run('P9', 'FEBROL SUSPENSION 120MG 60ML', 1, 20, 66, 66, 'no', 'otc', cat, brand, '119');
+  ins.run('P10', 'FEBROL SUSPENSION DS 250MG 60ML', 1, 18, 95, 95, 'no', 'otc', cat, brand, '120');
+  ins.run('P11', 'M FER 12OML SYP', 1, 9, 270, 270, 'no', 'otc', cat, brand, '121');
+  ins.run('P12', 'BETNOVATE N CREAM 20G', 1, 5, 180, 180, 'no', 'otc', cat, brand, '122');
   db.exec("UPDATE products SET formulation = 'Ibuprofen 400mg Tab' WHERE name IN ('Brufen 400', 'Ibuprofen 400mg Tab')");
   // Real catalogue image for one product only (1x1 PNG); every other
   // product has no image and must get no guessed picture.
@@ -453,8 +457,8 @@ test('auto-send only ticked safe intent in auto mode; unsafe never', async () =>
   const stubBefore = stub.sendCalls;
   const auto = await simulate('923006666661', 'Panadol Extra available hai? price kya hai?');
   assert.equal(auto.decision, 'auto_sent');
-  assert.equal(auto.simulated_sent.length, 3); // text, card image, buttons
-  assert.equal(auto.simulated_sent[0].channel, 'text');
+  assert.equal(auto.simulated_sent.length, 2); // card image, buttons (no duplicate text)
+  assert.equal(auto.simulated_sent[0].channel, 'image');
   assert.equal(stub.sendCalls, stubBefore, 'simulate must never send real WhatsApp');
   const notTicked = await simulate('923006666662', 'shop timing kya hai?');
   assert.equal(notTicked.decision, 'draft');
@@ -723,8 +727,8 @@ test('product cards: ambiguous Panadol list, approve sends interactive, tap reso
     assert.ok(row.description.length <= 72, row.description);
     assert.match(row.id, /^kb1:[a-f0-9]+:view:\d+$/);
   }
-  // Approve (unedited): text first, elegant card images second,
-  // interactive list last (enhancement only).
+  // Approve (unedited): elegant card images first, short tap prompt
+  // last, no duplicate full text either side.
   const intBefore = stub.interactiveCalls.length;
   const imgBefore = stub.imageCalls.length;
   const eventsBefore = stub.events.length;
@@ -735,14 +739,40 @@ test('product cards: ambiguous Panadol list, approve sends interactive, tap reso
   assert.equal(stub.imageCalls.length,
     imgBefore + Math.min(payload.cards.length, 4));
   assert.deepEqual(stub.events.slice(eventsBefore),
-    ['text', ...Array(Math.min(payload.cards.length, 4)).fill('image'),
+    [...Array(Math.min(payload.cards.length, 4)).fill('image'),
       'interactive']);
   assert.ok(stub.imageCalls.at(-1).image_base64.length > 1000);
-  assert.match(stub.imageCalls.at(-1).caption, /choose karne ke liye \d+ likhein/);
+  assert.match(stub.imageCalls.at(-1).caption, /^\d+\. Panadol/);
   const sentPayload = stub.interactiveCalls.at(-1);
   assert.equal(sentPayload.cards.token, payload.token);
   assert.ok(sentPayload.content.interactiveMessage);
-  assert.match(sentPayload.message, /1\. Panadol/);
+  assert.doesNotMatch(sentPayload.message, /Rs\.|1\. Panadol/);
+  // Outbound card copied into media history so chat renders it,
+  // and legacy wa-bot-cards rows still serve.
+  {
+    const db2 = new DatabaseSync(SQLITE_PATH);
+    const row = db2.prepare(
+      "SELECT media_path FROM whatsapp_messages WHERE message_type='image' ORDER BY id DESC LIMIT 1").get();
+    assert.match(row.media_path, /^media\/\d{4}-\d{2}-\d{2}\/wa-card-full-/);
+    const legacyDir = path.join(scratchDir, 'storage', 'wa-bot-cards');
+    fs.mkdirSync(legacyDir, { recursive: true });
+    fs.writeFileSync(path.join(legacyDir, 'full-legacy-test.png'),
+      Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64'));
+    const ins = db2.prepare(`INSERT INTO whatsapp_messages
+      (shop_id, provider_message_id, remote_jid, phone, direction,
+       message_type, body, media_path, media_mime, media_size, media_name,
+       message_timestamp, status)
+      VALUES (1, 'LEGACY-CARD-1', '923010202020@s.whatsapp.net',
+       '923010202020', 'outbound', 'image', 'card',
+       'wa-bot-cards/full-legacy-test.png', 'image/png', 68,
+       'full-legacy-test.png', 1766000000, 'read')`).run();
+    db2.close();
+    const mediaResp = await fetch(
+      `http://127.0.0.1:${SERVER_PORT}/api/whatsapp/media/${ins.lastInsertRowid}`,
+      { headers: { Authorization: `Bearer ${bearer}` } });
+    assert.equal(mediaResp.status, 200);
+    assert.equal(mediaResp.headers.get('content-type'), 'image/png');
+  }
 
   // Customer taps Panadol Extra card -> full details + single card.
   const viewId = extra.actions.find((a) => a.action === 'view').id;
@@ -823,7 +853,7 @@ test('single exact card, unavailable alternative cards, controlled has no card, 
   assert.match(urdu.draft.facts.cards.cards[0].actions[0].label, /تفصیل/);
 });
 
-test('numbered text always delivered first; cards enhancement only (silent-drop proof)', async () => {
+test('card image delivered without duplicate text; text fallback on image failure', async () => {
   // Approve path: stub refuses interactive -> text fallback sent.
   const amb = await simulate('923010202026', 'Panadol available hai?');
   assert.ok(amb.draft.facts.cards);
@@ -835,27 +865,26 @@ test('numbered text always delivered first; cards enhancement only (silent-drop 
   stub.interactiveFail = false;
   assert.equal(approved.status, 200, JSON.stringify(approved.json));
   assert.equal(approved.json.draft.status, 'approved_sent');
-  assert.equal(stub.sendCalls, textBefore + 1, 'numbered text fallback sent');
+  assert.equal(stub.sendCalls, textBefore, 'card images carry facts, no duplicate text');
   assert.ok(stub.imageCalls.length > imgBefore2,
     'card images still delivered when buttons fail');
   const audit = await api('/api/whatsapp/bot/audit?limit=200', { token: bearer });
-  assert.ok((audit.json.audit || []).some((a) => a.event === 'card_failed_text_delivered'));
+  assert.ok((audit.json.audit || []).some((a) => a.event === 'card_failed_card_delivered'));
 
   // Auto-send: complete single product + tick -> cards auto-sent.
   await saveSettings({ wa_bot_mode: 'auto', wa_bot_auto_product: '1' });
   const auto = await simulate('923010202027',
     'Panadol Extra available hai? price kya hai?');
   assert.equal(auto.decision, 'auto_sent');
-  // Text FIRST (guaranteed), cards second (enhancement): a silent
-  // native-flow drop can never leave the customer with nothing.
-  assert.equal(auto.simulated_sent.length, 3);
+  // Card image first (normal image, proven delivery), short tap
+  // prompt second: no duplicate full text either side of the card.
+  assert.equal(auto.simulated_sent.length, 2);
   assert.deepEqual(auto.simulated_sent.map((x) => x.channel),
-    ['text', 'image', 'interactive']);
-  assert.equal(auto.simulated_sent[0].cards, null);
-  assert.match(auto.simulated_sent[0].message, /Rs\. 25\.00/);
-  assert.match(auto.simulated_sent[1].image.image_path, /^wa-bot-cards\/full-/);
-  assert.match(auto.simulated_sent[1].image.caption, /Panadol Extra/);
-  assert.ok(auto.simulated_sent[2].cards);
+    ['image', 'interactive']);
+  assert.match(auto.simulated_sent[0].image.image_path, /^wa-bot-cards\/full-/);
+  assert.equal(auto.simulated_sent[0].image.caption, 'Panadol Extra (pack of 10)');
+  assert.doesNotMatch(auto.simulated_sent[1].message, /Rs\./);
+  assert.ok(auto.simulated_sent[1].cards);
   // Clarification never auto-sends, cards or not.
   const clar = await simulate('923010202028', 'Panadol available hai?');
   assert.equal(clar.decision, 'clarification');
@@ -866,18 +895,18 @@ test('numbered text always delivered first; cards enhancement only (silent-drop 
     { interactive_fail: true });
   assert.equal(fb.decision, 'auto_sent');
   assert.deepEqual(fb.simulated_sent.map((x) => x.channel),
-    ['text', 'image'], 'buttons fail, text + card image delivered');
-  assert.match(fb.simulated_sent[0].message, /Rs\. 25\.00/);
+    ['image'], 'buttons fail, card image delivered, no duplicate text');
   // Image failure: text + buttons still go, audit records it.
   const imgFb = await simulate('923010202034',
     'Panadol Extra available hai? price kya hai?', null,
     { image_fail: true });
   assert.equal(imgFb.decision, 'auto_sent');
   assert.deepEqual(imgFb.simulated_sent.map((x) => x.channel),
-    ['text', 'interactive']);
+    ['text', 'interactive'], 'image fail -> full text fallback + buttons');
+  assert.match(imgFb.simulated_sent[0].message, /Rs\. 25\.00/);
   const audit2 = await api('/api/whatsapp/bot/audit?limit=200', { token: bearer });
   assert.ok((audit2.json.audit || [])
-    .some((a) => a.event === 'card_image_failed_text_delivered'));
+    .some((a) => a.event === 'card_image_failed_text_fallback'));
   await saveSettings({ wa_bot_mode: 'draft', wa_bot_auto_product: '0' });
 });
 
@@ -893,6 +922,31 @@ test('real-DB benchmark regressions: transposed misspelling, app/delivery preced
   const order = await simulate('923010202033',
     'Panadol Extra ghar bhej dein, order karna hai');
   assert.equal(order.draft.intent, 'product_order');
+});
+
+test('Febrile/Ferbrol syrup never picks M FER; syrup=suspension choices', async () => {
+  for (const [phone, q] of [
+    ['923010202040', 'Ferbrol syp available hai'],
+    ['923010202041', 'Febrile syrup available hai?'],
+    ['923010202042', 'Febrol syp available hai?'],
+    ['923010202043', 'کیا Febrol syrup دستیاب ہے؟'],
+  ]) {
+    const r = await simulate(phone, q);
+    assert.equal(r.decision, 'clarification', q);
+    assert.match(r.draft.draft_text, /FEBROL SUSPENSION 120MG/);
+    assert.match(r.draft.draft_text, /FEBROL SUSPENSION DS 250MG/);
+    assert.doesNotMatch(r.draft.draft_text, /M FER|Rs\. 270/);
+  }
+  const ds = await simulate('923010202044', 'Febrol DS syrup price?');
+  assert.match(ds.draft.draft_text, /FEBROL SUSPENSION DS 250MG/);
+  assert.match(ds.draft.draft_text, /Rs\. 95\.00/);
+  const mfer = await simulate('923010202045', 'M Fer syp available hai?');
+  assert.match(mfer.draft.draft_text, /M FER 12OML SYP/);
+  assert.match(mfer.draft.draft_text, /Rs\. 270\.00/);
+  const bet = await simulate('923010202046', 'Betnovate cream available hai?');
+  assert.equal(bet.decision, 'clarification');
+  assert.match(bet.draft.draft_text, /BETNOVATE N CREAM/);
+  assert.doesNotMatch(bet.draft.draft_text, /Rs\. 180/);
 });
 
 test('prescription photo: clear lines become cards, unclear/controlled/dosage go to pharmacist', async () => {
@@ -1040,7 +1094,7 @@ test('prescription pharmacist edit + approve releases cards; auto gates strict',
   });
   assert.equal(auto.decision, 'auto_sent');
   assert.deepEqual(auto.simulated_sent.map((x) => x.channel),
-    ['text', 'image', 'image', 'interactive']);
+    ['image', 'image', 'interactive']);
   assert.ok(auto.simulated_sent.at(-1).cards);
   const autoDosage = await simulate('923011111123', '', null, {
     prescription_ocr_lines: [
@@ -1055,5 +1109,83 @@ test('prescription pharmacist edit + approve releases cards; auto gates strict',
   await saveSettings({
     wa_bot_mode: 'draft', wa_bot_auto_prescription: '0',
     wa_bot_prescription_enabled: '0',
+  });
+});
+
+test('voice notes: clear transcript answers like text, unclear/medical hand off, auto gates strict', async () => {
+  // Default OFF: voice note is ignored (no draft) until ticked.
+  const off = await simulate('923011111130', '', null, {
+    voice_transcript: 'Panadol Extra available hai? Price kya hai?',
+    voice_confidence: 0.92,
+  });
+  assert.equal(off.decision, 'voice_disabled');
+
+  await saveSettings({ wa_bot_voice_enabled: '1', wa_bot_mode: 'draft' });
+  // Clear Roman Urdu voice note -> same product draft + cards.
+  const clear = await simulate('923011111131', '', null, {
+    voice_transcript: 'Panadol Extra available hai? Price kya hai?',
+    voice_confidence: 0.92,
+  });
+  assert.equal(clear.decision, 'draft', JSON.stringify(clear));
+  assert.match(clear.draft.incoming_text, /^\[Voice note\] Panadol Extra/);
+  assert.equal(clear.draft.facts.voice.confidence, 0.92);
+  assert.match(clear.draft.draft_text, /Panadol Extra/);
+
+  // Febrol voice note (misheard spelling) -> clarification choices,
+  // never a confident wrong quote.
+  const feb = await simulate('923011111132', '', null, {
+    voice_transcript: 'Ferbrol syp available hai?',
+    voice_confidence: 0.88,
+  });
+  assert.ok(['clarification', 'draft', 'handoff'].includes(feb.decision));
+  assert.doesNotMatch(feb.draft.draft_text || '', /M FER|270/);
+
+  // Unclear/noisy transcript -> person must help, no product quote.
+  const unclear = await simulate('923011111133', '', null, {
+    voice_transcript: 'hmm aaah woh wali',
+    voice_confidence: 0.21,
+  });
+  assert.equal(unclear.decision, 'handoff');
+  assert.equal(unclear.draft.intent, 'voice_note');
+  assert.equal(unclear.draft.facts.voice.unclear, true);
+  assert.doesNotMatch(unclear.draft.draft_text || '', /Rs\.|Panadol/);
+
+  // Medical voice note -> handoff even when heard clearly.
+  const medical = await simulate('923011111134', '', null, {
+    voice_transcript: 'Mujhe bukhar hai, kaunsi dawai lun aur kitni khurak?',
+    voice_confidence: 0.95,
+  });
+  assert.equal(medical.decision, 'handoff');
+
+  // Auto mode + product tick but NO voice tick: draft only.
+  await saveSettings({
+    wa_bot_mode: 'auto', wa_bot_auto_product: '1', wa_bot_auto_voice: '0',
+  });
+  const draftOnly = await simulate('923011111135', '', null, {
+    voice_transcript: 'Panadol Extra available hai? Price kya hai?',
+    voice_confidence: 0.92,
+  });
+  assert.equal(draftOnly.decision, 'draft');
+  assert.equal(draftOnly.simulated_sent.length, 0);
+
+  // Voice tick ON + clear transcript: auto-sends card flow.
+  await saveSettings({ wa_bot_auto_voice: '1' });
+  const auto = await simulate('923011111136', '', null, {
+    voice_transcript: 'Panadol Extra available hai? Price kya hai?',
+    voice_confidence: 0.92,
+  });
+  assert.equal(auto.decision, 'auto_sent', JSON.stringify(auto));
+  assert.ok(auto.simulated_sent.length >= 1);
+
+  // Voice tick ON but low-ish confidence (0.5): never auto.
+  const lowConf = await simulate('923011111137', '', null, {
+    voice_transcript: 'Panadol Extra available hai? Price kya hai?',
+    voice_confidence: 0.5,
+  });
+  assert.notEqual(lowConf.decision, 'auto_sent');
+
+  await saveSettings({
+    wa_bot_mode: 'draft', wa_bot_auto_product: '0',
+    wa_bot_voice_enabled: '0', wa_bot_auto_voice: '0',
   });
 });

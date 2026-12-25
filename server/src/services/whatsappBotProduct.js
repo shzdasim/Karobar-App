@@ -25,18 +25,27 @@ const FILLER = new Set([
   'deliver', 'delivery', 'want', 'need', 'get', 'can', 'i', 'we',
   'shop', 'pharmacy', 'medicine', 'dawai', 'discount', 'offer',
   'app', 'par', 'kitne', 'kitna', 'kitni', 'rate', 'qimat', 'qeemat',
-  'dastyab', 'dastiyab', 'available', 'hai', 'kya',
+  'dastyab', 'dastiyab', 'available', 'hai', 'kya', 'dono', 'both',
+  'bhi', 'aur', 'and',
+  // Greetings / voice-note politeness: never a product segment.
+  'assalamualaikum', 'assalamu', 'asalaamu', 'alaikum', 'salam',
+  'hello', 'hi', 'confirm', 'dine', 'of', 'for', 'to',
+  'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight',
+  'nine', 'ten', 'ek', 'do', 'teen', 'char', 'paanch',
 ]);
 const FORM_WORDS = new Set([
   'tab', 'tabs', 'tablet', 'tablets', 'cap', 'caps', 'capsule',
-  'capsules', 'syrup', 'syp', 'suspension', 'drops', 'drop', 'cream',
+  'capsules', 'syrup', 'syp', 'suspension', 'susp', 'drops', 'drop', 'cream',
   'ointment', 'gel', 'injection', 'inj', 'vial', 'ampoule', 'sachet',
   'powder', 'spray', 'inhaler', 'solution', 'lotion', 'soap', 'shampoo',
 ]);
 const FORM_CLASS = {
   tab: 'tablet', tabs: 'tablet', tablet: 'tablet', tablets: 'tablet',
   cap: 'capsule', caps: 'capsule', capsule: 'capsule', capsules: 'capsule',
-  syrup: 'syrup', syp: 'syrup', suspension: 'suspension',
+  // Customers say "syrup" for a catalogue SUSPENSION (Febrol
+  // Suspension) and vice versa: one liquid-oral class for
+  // compatibility, exact form still scores higher below.
+  syrup: 'liquid', syp: 'liquid', suspension: 'liquid', susp: 'liquid',
   drops: 'drops', drop: 'drops', cream: 'cream', ointment: 'ointment',
   gel: 'gel', injection: 'injection', inj: 'injection',
 };
@@ -55,13 +64,32 @@ function escapeLike(s) {
 // Remove inquiry language around a product name, in English, Roman
 // Urdu and Urdu script. Product names in Karobar are Latin-script,
 // so Urdu-script inquiry words are stripped before matching.
+// Urdu-script medicine names heard/typed by customers. Catalogue
+// names are Latin; map the common brands/forms so a clear Urdu
+// voice note ("فیبرول سیرب") matches like typed "Febrol syrup".
+// Unknown Urdu words stay untouched and hand off — never guessed.
+const URDU_ALIASES = {
+  'پیناڈول': 'Panadol', 'فیبرول': 'Febrol', 'فبرول': 'Febrol',
+  'کیریسیف': 'Caricef', 'بینٹنویٹ': 'Betnovate', 'بروfen': 'Brufen',
+  'بروفن': 'Brufen', 'ارینک': 'Arinac', 'کالپول': 'Calpol',
+  'ڈسپرین': 'Disprin', 'فلیجل': 'Flagyl', 'اوگمینٹن': 'Augmentin',
+  'ایموکسل': 'Amoxil', 'سیپٹران': 'Septran', 'گریویناٹ': 'Gravinate',
+  'موٹیلیم': 'Motilium', 'اومیپرازول': 'Omeprazole',
+  'ایکسٹرا': 'Extra', 'اکسٹرا': 'Extra',
+  'سیرپ': 'syrup', 'سیرب': 'syrup', 'گولی': 'tablet',
+  'کیپسول': 'capsule', 'کریم': 'cream', 'قطرے': 'drops',
+  'انجکشن': 'injection', 'مرہم': 'ointment',
+};
 function cleanSegment(text) {
   let t = ` ${String(text || '').trim()} `;
+  t = t.replace(/[\u0600-\u06FF]+/g,
+    (w) => URDU_ALIASES[w] || w);
   const urduPhrases = [
     /کیا\s+/g, /دستیاب\s+ہے\s*؟?/g, /دستیاب\s+ہیں\s*؟?/g,
     /قیمت\s+کیا\s+ہے\s*؟?/g, /قیمت\s+بتائیں/g, /مل\s+جائے\s+گی\s*؟?/g,
     /مل\s+جائے\s+گا\s*؟?/g, /مجھے\s+/g, /چاہیے/g, /آرڈر\s+کرنا\s+ہے/g,
     /بھیج\s+دیں/g, /بتا\s+دیں/g, /براہ\s+کرم/g,
+    /السلام\s+علیکم/g, /اس\s+کی\s+قیمت/g, /قیمت\s+بتا\s+دیں/g,
   ];
   for (const re of urduPhrases) t = t.replace(re, ' ');
   t = t.replace(/\b(do you have|have you got|is there|can i get|i want to (buy|order|reserve)|i want|i need|please tell me|what is the (price|rate|cost) of|price of|rate of|available hai|mil jayega|mil jayegi|rate kya hai|price kya hai|kitne ka hai|kitne ki hai|bata dein|batain|order karna hai|order kar dein|book kar dein|reserve kar dein|bhej dein|deliver kar dein|mujhe|chahiye)\b/gi, ' ');
@@ -94,8 +122,13 @@ function splitProductSegments(text) {
   return cleaned.length ? cleaned : (cleanSegment(raw) ? [cleanSegment(raw)] : []);
 }
 
+const QUANTITY_WORDS = new Set([
+  'pack', 'packs', 'packet', 'packets', 'box', 'boxes', 'unit',
+  'units', 'piece', 'pieces', 'strip', 'strips', 'dabba',
+]);
 function meaningfulTokens(text) {
-  return tokensOf(text).filter((t) => !FILLER.has(t));
+  return tokensOf(text).filter((t) => !FILLER.has(t)
+    && !QUANTITY_WORDS.has(t));
 }
 function strengthTokens(text) {
   return productMatch.strengthTokensInText
@@ -139,9 +172,58 @@ function editDistance(a, b) {
 function tokenSimilarity(a, b) {
   if (a === b) return 1;
   if (a.length >= 3 && b.length >= 3
-    && (a.startsWith(b) || b.startsWith(a))) return 0.9;
+    && (a.startsWith(b) || b.startsWith(a))) {
+    // Prefix alone is NOT near-identity when the short token is a
+    // fragment of a longer brand: "fer" (in M FER) must not score
+    // 0.9 against the customer's "ferbrol" and beat FEBROL.
+    const ratio = Math.min(a.length, b.length)
+      / Math.max(a.length, b.length);
+    if (Math.min(a.length, b.length) >= 4 && ratio >= 0.65) return 0.9;
+    return Math.min(0.62, ratio);
+  }
   const d = editDistance(a, b);
   return Math.max(0, 1 - d / Math.max(a.length, b.length));
+}
+// Consonant skeleton: febrile/febrol both -> fbrl, panadol -> pndl.
+// Vowel-drift spellings a customer hears/writes still find the brand,
+// but skeleton-only evidence is clarification-grade, never a
+// confident single quote.
+function consonantSkeleton(token) {
+  return String(token || '')
+    .replace(/ph/g, 'f').replace(/ck/g, 'k').replace(/c(?=[aou])/g, 'k')
+    .replace(/z/g, 's').replace(/(.)\1+/g, '$1')
+    .replace(/[aeiou]/g, (v, i) => (i === 0 ? v : ''));
+}
+function brandSimilarity(queryTokens, row) {
+  const nameTokens = tokensOf(row.name);
+  const brandTokens = nameTokens.filter((t) => !FORM_WORDS.has(t)
+    && !/^\d/.test(t)).slice(0, 3);
+  const q = queryTokens[0] || '';
+  const first = brandTokens[0] || '';
+  let sim = tokenSimilarity(q, first);
+  let phoneticOnly = false;
+  if (first.length <= 2 && brandTokens[1]) {
+    // "M FER": the brand is the pair. A long customer token matching
+    // only the second word ("ferbrol" ~ "fer") is weak evidence;
+    // the joined pair ("mfer") or an explicit "m fer" query is not.
+    sim = Math.max(sim, tokenSimilarity(q, first + brandTokens[1]));
+    const second = tokenSimilarity(q, brandTokens[1]);
+    sim = Math.max(sim, q.length <= 4 ? Math.min(0.75, second)
+      : Math.min(0.55, second));
+  }
+  const targets = [first, brandTokens.slice(0, 2).join('')];
+  if (q.length >= 5 && targets.some((t) => t.length >= 4
+    && consonantSkeleton(q) === consonantSkeleton(t))) {
+    if (sim < 0.82) phoneticOnly = true;
+    sim = Math.max(sim, 0.82);
+  }
+  // Generic/formulation name ("paracetamol syrup"): real evidence,
+  // but many brands share a generic, so clarification-grade only.
+  const genericTokens = tokensOf(row.formulation || '');
+  if (genericTokens.includes(q) && sim < 0.78) {
+    sim = 0.78; phoneticOnly = true;
+  }
+  return { sim, phoneticOnly };
 }
 
 function candidateDisplay(row) {
@@ -206,6 +288,30 @@ function narrowCandidates(rows, segment) {
       return forms.every((fc) => nameForms.includes(fc));
     });
     if (f.length) out = f;
+    // Exact form word beats liquid-class cousin when both exist
+    // ("syrup" with a real SYRUP and a SUSPENSION in catalogue).
+    const exactForms = tokensOf(segment).filter((t) => FORM_WORDS.has(t));
+    if (exactForms.length && forms.includes('liquid')) {
+      const exact = out.filter((r) => exactForms.some((t) => {
+        const cls = t === 'syp' ? 'syrup' : t === 'susp' ? 'suspension' : t;
+        return tokensOf(r.name).includes(cls)
+          || (cls === 'syrup' && tokensOf(r.name).includes('syp'))
+          || (cls === 'suspension' && tokensOf(r.name).includes('susp'));
+      }));
+      if (exact.length) out = exact;
+    }
+  }
+  // Distinctive extra tokens must be present: "M Fer syp" narrows to
+  // M FER, not every M* syrup; "Panadol Extra" likewise.
+  const distinctive = meaningfulTokens(segment)
+    .filter((t) => !FORM_WORDS.has(t) && !/^\d/.test(t));
+  if (distinctive.length > 1) {
+    const f = out.filter((r) => {
+      const nameTokens = tokensOf(r.name);
+      return distinctive.every((t) => nameTokens.some(
+        (nt) => nt === t || tokenSimilarity(t, nt) >= 0.9));
+    });
+    if (f.length) out = f;
   }
   return out;
 }
@@ -238,6 +344,11 @@ async function fuzzyCandidates(pool, segment) {
       const params = [`%${escapeLike(st)}%`];
       if (brand) { conds.push('LOWER(p.name) LIKE ?'); params.push(`${brand[0]}%`); }
       groups.push([conds, params]);
+    }
+    if (brand) {
+      // Generic/formulation retrieval ("paracetamol syrup").
+      groups.push([['LOWER(p.formulation) LIKE ?'],
+        [`%${escapeLike(brand)}%`]]);
     }
     for (const t of queryTokens.slice(1, 4)) {
       if (/^[a-z]{3,}/.test(t)) {
@@ -297,21 +408,84 @@ async function fuzzyCandidates(pool, segment) {
     }
     const pack = requestedPackSize(segment);
     if (pack && Number(row.pack_size) !== pack) continue;
-    let weighted = 0; let weights = 0; let brandSim = 0;
+    const brand = brandSimilarity(queryTokens, row);
+    let weighted = 0; let weights = 0;
     queryTokens.forEach((qt, i) => {
-      const best = Math.max(...nameTokens.map((nt) => tokenSimilarity(qt, nt)), 0);
+      const best = i === 0 ? brand.sim
+        : Math.max(...nameTokens.map((nt) => tokenSimilarity(qt, nt)), 0);
       const w = i === 0 ? 3 : 1;
       weighted += best * w; weights += w;
-      if (i === 0) brandSim = best;
     });
     let score = weights ? weighted / weights : 0;
+    // Exact liquid form word (syrup vs suspension) breaks ties.
+    if (forms.includes('liquid')) {
+      const exactWord = tokensOf(segment).find((t) => t === 'syrup'
+        || t === 'syp' || t === 'suspension' || t === 'susp');
+      const want = exactWord === 'syp' ? 'syrup'
+        : exactWord === 'susp' ? 'suspension' : exactWord;
+      const hasExact = nameTokens.includes(want)
+        || (want === 'syrup' && nameTokens.includes('syp'))
+        || (want === 'suspension' && nameTokens.includes('susp'));
+      score += hasExact ? 0.02 : -0.01;
+    }
     if (aliasExact.has(Number(row.id))) score = Math.max(score, 0.98);
-    if (brandSim < 0.62 && !aliasExact.has(Number(row.id))) continue;
-    scored.push({ row, score, brandSim });
+    if (brand.sim < 0.62 && !aliasExact.has(Number(row.id))) continue;
+    scored.push({ row, score, brandSim: brand.sim,
+      phoneticOnly: brand.phoneticOnly && !aliasExact.has(Number(row.id)) });
   }
   scored.sort((a, b) => b.score - a.score
     || String(a.row.name).localeCompare(String(b.row.name)));
   return scored;
+}
+
+const VARIANT_MODIFIERS = new Set([
+  'n', 'd', 'ds', 'forte', 'fort', 'extra', 'plus', 'cf', 'extended',
+  'fast', 'pead', 'paed', 'paediatric', 'pediatric', 'children',
+  'junior', 'bd', 'od', 'sr', 'er', 'xl', 'retard', 'dispersible',
+]);
+// Candidate carries a variant modifier the customer never said
+// ("Betnovate cream" -> BETNOVATE N CREAM, "Panadol syrup" ->
+// PANADOL SUSPENSION FORT): clarify, never quote it as the plain
+// product.
+function extraVariantModifiers(row, segment) {
+  const q = new Set(tokensOf(segment));
+  return tokensOf(row.name).filter((t) => VARIANT_MODIFIERS.has(t)
+    && !q.has(t));
+}
+
+// Primary matcher unique-prefix can overreach on short/initial
+// brands: "b active" -> BANACID-S (b prefix), "max drops" ->
+// MAXIL. A confident pick requires every distinctive query token
+// to really be in the candidate name.
+function primaryPickSafe(row, segment) {
+  const nameTokens = tokensOf(row.name);
+  const distinctive = meaningfulTokens(segment)
+    .filter((t) => !FORM_WORDS.has(t) && !/^\d/.test(t));
+  return distinctive.every((t) => nameTokens.some((nt) => nt === t
+    || (t.length >= 4 && nt.startsWith(t)
+      && t.length / nt.length >= 0.65)));
+}
+
+// Identical duplicate catalogue rows (same normalised name + pack)
+// are one customer choice, not two. Prefer the priced/stocked row;
+// different prices stay separate choices.
+function dedupeIdentical(rows) {
+  const byKey = new Map();
+  for (const r of rows || []) {
+    const key = `${normalize(r.name)}|${Number(r.pack_size) || 1}`;
+    const prev = byKey.get(key);
+    if (!prev) { byKey.set(key, r); continue; }
+    const price = (x) => Number(x.unit_sale_price) || Number(x.pack_sale_price) || 0;
+    if (price(prev) !== price(r)) {
+      if (!price(prev) && price(r)) byKey.set(key, r);
+      else if (price(prev) && !price(r)) { /* keep priced row */ }
+      // Different real prices: keep both as separate choices.
+      else byKey.set(`${key}|${r.id}`, r);
+    } else if ((Number(r.quantity) || 0) > (Number(prev.quantity) || 0)) {
+      byKey.set(key, r);
+    }
+  }
+  return [...byKey.values()];
 }
 
 async function matchSegment(pool, segment) {
@@ -325,8 +499,14 @@ async function matchSegment(pool, segment) {
       // A selected row that contradicts a requested pack size is
       // not a safe selection.
       const pack = requestedPackSize(segment);
-      if (!pack || Number(row.pack_size) === pack) {
+      if ((!pack || Number(row.pack_size) === pack)
+        && primaryPickSafe(row, segment)
+        && !extraVariantModifiers(row, segment).length) {
         return { status: 'selected', row, parsed, method: match.decision };
+      }
+      if (extraVariantModifiers(row, segment).length) {
+        return { status: 'ambiguous', candidates: [row], parsed,
+          method: 'variant_clarify' };
       }
     }
   }
@@ -336,21 +516,42 @@ async function matchSegment(pool, segment) {
       const row = await fetchProduct(pool, c.id);
       if (row) full.push(row);
     }
-    const narrowed = narrowCandidates(full, segment);
-    if (narrowed.length === 1
-      && match.decision !== 'unsafe_match') {
-      return { status: 'selected', row: narrowed[0], parsed, method: 'narrowed' };
+    const narrowed = dedupeIdentical(narrowCandidates(full, segment));
+    if (narrowed.length === 1) {
+      const qToks = meaningfulTokens(segment)
+        .filter((t) => !FORM_WORDS.has(t));
+      const strengthsOk = strengthTokens(segment).every((st) =>
+        strengthTokens(narrowed[0].name).map((x) =>
+          productMatch.canonicalStrengthToken(x))
+          .includes(productMatch.canonicalStrengthToken(st)));
+      const formOk = !formClasses(segment).length
+        || formClasses(segment).every((fc) =>
+          formClasses(`${narrowed[0].name} ${narrowed[0].formulation || ''}`)
+            .includes(fc));
+      if (strengthsOk && formOk && primaryPickSafe(narrowed[0], segment)
+        && !extraVariantModifiers(narrowed[0], segment).length
+        && (match.decision !== 'unsafe_match'
+          || brandSimilarity(qToks, narrowed[0]).sim >= 0.9)) {
+        return { status: 'selected', row: narrowed[0], parsed,
+          method: 'narrowed' };
+      }
     }
     if (narrowed.length) {
-      const brandToken = meaningfulTokens(segment)
-        .find((t) => /^[a-z]{3,}/.test(t));
-      const bestBrandSim = brandToken
-        ? Math.max(...narrowed.map((r) => Math.max(
-          ...tokensOf(r.name).map((nt) => tokenSimilarity(brandToken, nt)), 0)))
+      const qTokens = meaningfulTokens(segment)
+        .filter((t) => !FORM_WORDS.has(t));
+      const bestBrandSim = qTokens.length
+        ? Math.max(...narrowed.map((r) => brandSimilarity(qTokens, r).sim))
         : 1;
       if (bestBrandSim >= 0.75) {
+        // "Febrol syp": primary matcher calls syrup-vs-suspension
+        // unsafe, but narrowed liquid candidates ARE the right
+        // choices — clarify, do not warn exact form missing.
+        const formOk = !formClasses(segment).length || narrowed.every((r) =>
+          formClasses(segment).every((fc) =>
+            formClasses(`${r.name} ${r.formulation || ''}`).includes(fc)));
         return {
-          status: match.decision === 'unsafe_match' ? 'unsafe' : 'ambiguous',
+          status: match.decision === 'unsafe_match' && !formOk
+            ? 'unsafe' : 'ambiguous',
           candidates: narrowed.slice(0, 4), parsed, method: match.decision,
         };
       }
@@ -377,10 +578,14 @@ async function matchSegment(pool, segment) {
   if (fuzzy.length) {
     const top = fuzzy[0];
     const second = fuzzy[1];
-    if (top.score >= 0.84 && (!second || top.score - second.score >= 0.1)) {
+    if (top.score >= 0.84 && !top.phoneticOnly
+      && !extraVariantModifiers(top.row, segment).length
+      && (!second || top.score - second.score >= 0.1)) {
       return { status: 'selected', row: top.row, parsed, method: 'fuzzy', score: top.score };
     }
-    const close = fuzzy.filter((f) => f.score >= 0.62).slice(0, 4);
+    const close = dedupeIdentical(fuzzy.filter((f) => f.score >= 0.62)
+      .map((f) => f.row)).slice(0, 4)
+      .map((row) => fuzzy.find((f) => f.row.id === row.id));
     if (close.length) {
       return {
         status: 'ambiguous', candidates: close.map((f) => f.row),
@@ -530,8 +735,14 @@ async function gatherProductInquiry(pool, {
     const segment = item.segment;
     facts.queries.push(segment);
     const parsedQty = productMatch.parseInquiry(segment);
+    // Voice/order phrasing puts quantity before the product
+    // ("order two packs of Panadol Extra") — segment cleaning
+    // strips it, so recover an explicit qty+unit from full text.
+    const spokenQty = !requested && segments.length === 1
+      ? parseRequestedQuantity(text) : null;
     const req = requested || {
-      quantity: parsedQty.quantity, unit: parsedQty.unit,
+      quantity: parsedQty.quantity || spokenQty?.quantity,
+      unit: parsedQty.unit || spokenQty?.unit,
     };
     const m = await matchSegment(pool, segment);
     if (m.status === 'selected') {
@@ -746,6 +957,23 @@ function followUpKind(text) {
     && /\d/.test(low)) return 'quantity';
   return null;
 }
+// Explicit quantity+unit only ("two packs", "2 strips", "10
+// tablets") — a bare strength number is never a quantity.
+function parseRequestedQuantity(text) {
+  const words = {
+    one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7,
+    eight: 8, nine: 9, ten: 10, ek: 1, do: 2, teen: 3, char: 4,
+    paanch: 5, panch: 5, chhe: 6, saat: 7, aath: 8, nau: 9, das: 10,
+  };
+  const m = String(text || '').toLowerCase().match(
+    /\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|ek|do|teen|char|paanch|panch|chhe|saat|aath|nau|das)\s+(packs?|packets?|boxes|dabba|strips?|tablets?|tabs?|capsules?|caps?|units?|pieces?)\b/);
+  if (!m) return null;
+  const quantity = /^\d+$/.test(m[1]) ? Number(m[1]) : words[m[1]];
+  if (!quantity || quantity > 1000) return null;
+  const unit = /^(pack|packet|box|dabba)/.test(m[2]) ? 'pack' : 'unit';
+  return { quantity, unit };
+}
+
 function parseQuantityReply(text) {
   const parsed = productMatch.parseInquiry(text);
   if (parsed.quantity) return { quantity: parsed.quantity, unit: parsed.unit || 'unit' };
@@ -775,5 +1003,5 @@ module.exports = {
   gatherProductInquiry, productFact, productReply, fetchProduct,
   resolveCandidateChoice, isOrderRequest, isDemandRequest,
   isAlternativeRequest, followUpKind, parseQuantityReply,
-  candidateDisplay, isControlled, tokenSimilarity,
+  candidateDisplay, isControlled, tokenSimilarity, brandSimilarity,
 };

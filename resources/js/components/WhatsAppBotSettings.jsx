@@ -80,10 +80,10 @@ export default function WhatsAppBotSettings({ canUpdate }) {
   }, []);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
-    if (!status?.model?.downloading) return undefined;
+    if (!status?.model?.downloading && !status?.voice?.downloading) return undefined;
     const id = setInterval(load, 2000);
     return () => clearInterval(id);
-  }, [status?.model?.downloading, load]);
+  }, [status?.model?.downloading, status?.voice?.downloading, load]);
 
   if (!form) {
     return <p className="p-4 text-[15px] text-[#8E8E93]">Loading AI reply assistant…</p>;
@@ -94,6 +94,12 @@ export default function WhatsAppBotSettings({ canUpdate }) {
     ? (model.download_bytes / 1e9).toFixed(2) : "1.28";
   const downloadPct = model.downloading && model.download_bytes
     ? Math.min(100, Math.round((model.download_received / model.download_bytes) * 100))
+    : 0;
+  const voice = status?.voice || {};
+  const voiceMb = voice.download_bytes
+    ? Math.round(voice.download_bytes / 1e6) : 190;
+  const voicePct = voice.downloading && voice.download_bytes
+    ? Math.min(100, Math.round((voice.download_received / voice.download_bytes) * 100))
     : 0;
   const businessOk = status?.business_ok === true;
 
@@ -245,6 +251,66 @@ export default function WhatsAppBotSettings({ canUpdate }) {
           checked={form.wa_bot_auto_prescription} disabled={!canUpdate}
           testId="wa-bot-auto-prescription"
           onChange={(v) => set("wa_bot_auto_prescription", v)} />
+      </Section>
+
+      <Section title="Voice notes" testId="wa-bot-voice">
+        <p className="text-[13px] leading-5 text-[#8E8E93]">
+          When a customer sends a voice note, the bot listens on this
+          computer (English and Urdu, no internet, no paid service) and
+          answers like a typed message, with the same medicine cards.
+          If the voice is unclear or noisy, it never guesses — the note
+          goes to your team with what was heard.
+        </p>
+        <SwitchRow label="Listen to voice notes"
+          help="Off by default. Needs the one-time voice model download below."
+          checked={form.wa_bot_voice_enabled} disabled={!canUpdate}
+          testId="wa-bot-voice-enabled"
+          onChange={(v) => set("wa_bot_voice_enabled", v)} />
+        <SwitchRow label="Auto-send voice-note replies"
+          help="Only in Auto-send mode, only for the ticked safe replies above, and only when the voice was heard clearly. Otherwise staff approve first."
+          checked={form.wa_bot_auto_voice} disabled={!canUpdate}
+          testId="wa-bot-auto-voice"
+          onChange={(v) => set("wa_bot_auto_voice", v)} />
+        {voice.ram_ok === false && (
+          <p className="text-[13px] text-amber-700 dark:text-amber-300">{voice.ram_reason}</p>
+        )}
+        {!voice.sidecar_present && (
+          <p className="text-[13px] text-amber-700 dark:text-amber-300">
+            The voice listener comes with the full app update. Downloading
+            the model now is still fine; voice notes go to your team until then.
+          </p>
+        )}
+        {voice.download_error && (
+          <p className="text-[13px] text-red-600">{voice.download_error}</p>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {voice.model_present ? (
+            <>
+              <span className="text-[14px] font-semibold text-[#008069]">
+                Voice model downloaded — ready
+              </span>
+              <button type="button" disabled={!canUpdate || busy === "voice-remove"}
+                className="rounded-[10px] border border-[rgba(60,60,67,.25)] px-3 py-2 text-[14px] font-semibold cursor-pointer disabled:opacity-50"
+                onClick={() => modelAction("voice-remove",
+                  () => axios.post("/api/whatsapp/bot/voice-model/remove"),
+                  "Voice model removed.")}>
+                Remove voice model
+              </button>
+            </>
+          ) : voice.downloading ? (
+            <span className="text-[14px] font-semibold">
+              Downloading… {voicePct}% of {voiceMb} MB
+            </span>
+          ) : (
+            <button type="button" disabled={!canUpdate || busy === "voice-download"}
+              className="rounded-[10px] bg-[#008069] px-3 py-2 text-[14px] font-semibold text-white cursor-pointer disabled:opacity-50"
+              onClick={() => modelAction("voice-download",
+                () => axios.post("/api/whatsapp/bot/voice-model/download"),
+                "Voice model download started.")}>
+              Download voice model ({voiceMb} MB, one time)
+            </button>
+          )}
+        </div>
       </Section>
 
       <Section title="Shop facts the bot may use" testId="wa-bot-facts">

@@ -281,6 +281,7 @@ async function startBackend(config) {
   // pre-OCR shells keep ocrEngine's server/ocr-models fallback.
   const ocrModelsDir = path.join(process.resourcesPath || '', 'ocr-models');
   const smartSidecarDir = path.join(process.resourcesPath || '', 'smart-ocr-sidecar', `${process.platform}-${process.arch}`);
+  const whisperSidecarDir = path.join(process.resourcesPath || '', 'whisper-sidecar', `${process.platform}-${process.arch}`);
   const unpackedSidecar = path.join(
     path.dirname(APP_ROOT),
     'app.asar.unpacked',
@@ -315,6 +316,9 @@ async function startBackend(config) {
       : {}),
     ...(fs.existsSync(smartSidecarDir)
       ? { KAROBAR_SMART_OCR_SIDECAR_DIR: smartSidecarDir }
+      : {}),
+    ...(fs.existsSync(whisperSidecarDir)
+      ? { KAROBAR_WA_VOICE_SIDECAR_DIR: whisperSidecarDir }
       : {}),
   };
 

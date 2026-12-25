@@ -154,3 +154,38 @@ acceptance on the shop number, and the ban-risk decision.
   scribble cases all went to the pharmacist with no quote. Real
   doctor handwriting is unproven — unclear handwriting hands off
   by design. Report: ~/workspace/karobar-wabot-prescription/
+
+## Voice notes (2026-12-25)
+- Customer sends a WhatsApp voice note (Ogg Opus) or audio file.
+  Two toggles, both default OFF: "Listen to voice notes"
+  (wa_bot_voice_enabled) and "Auto-send voice-note replies"
+  (wa_bot_auto_voice; Auto-send mode + the intent tick + a clear
+  transcript are also required, otherwise staff approve the draft).
+- Listening is local and free: whisper.cpp sidecar (pinned b5907,
+  fetched+verified in beforePack; macOS builds from pinned source
+  because upstream publishes no macOS CLI) + Whisper small
+  multilingual q5_1 model (~190 MB one-time download from Settings,
+  SHA-256 verified, removable). No paid API; audio never leaves
+  the computer. One local AI job at a time (shared lock with Smart
+  OCR / reply model); bounded size/duration/timeout; child process
+  only. Full installer required (sidecar + ogg-opus-decoder dep);
+  patch updates cannot carry it. On a dev Mac pull: run
+  `npm install` then `node scripts/fetch-whisper-sidecar.mjs`
+  (needs cmake) and download the voice model in Settings.
+- Transcript (English / Urdu script / Roman Urdu) runs through the
+  exact same intent, product matching, clarification, cards,
+  order-collection, draft/auto and audit path as typed text.
+  Greetings, spoken quantities ("two packs of Panadol Extra") and
+  common Urdu-script brand names (فیبرول، پیناڈول…) are understood.
+- Never invents: low token-probability confidence, empty/garbled
+  transcript, unsupported audio type, missing model/sidecar, or a
+  medical/dosage request -> person-must-help handoff with the
+  transcript shown to staff; no product/price is quoted.
+- Generated voice-note test 2026-12-25 (real DB copy, TTS notes
+  converted to WhatsApp Ogg Opus): English Febrol (incl. pink-noise
+  version) -> FEBROL clarification choices, never M FER; Urdu
+  Panadol/Febrol -> clarification choices; English order "two
+  packs of Panadol Extra" -> order noted, asks name/pickup-address;
+  misheard Betnovate -> clarification; garbled Caricef note and
+  Urdu medical note -> handoff, no quote. VM transcription took
+  ~32-38 s per short note (shared VM; shop PC/Mac speed unproven).

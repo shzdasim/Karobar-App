@@ -31,5 +31,6 @@ module.exports = async function ocrBeforePack(context) {
   const arch = context.arch === 1 ? 'x64' : context.arch === 3 ? 'arm64' : process.arch;
   const plat = { win: 'win32', mac: 'darwin', linux: 'linux' }[platform];
   run('fetch-smart-ocr-sidecar.mjs', [`--platform=${plat}-${arch}`]);
+  run('fetch-whisper-sidecar.mjs', [`--platform=${plat}-${arch}`]);
   run('prune-onnxruntime.mjs', ['--platform', platform]);
 };
