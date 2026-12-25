@@ -566,7 +566,14 @@ async function scanFiles(files, supplierId, onProgress = null) {
           smartOcr.needsSmartHelp(out) && smartOcr.modelPresent() &&
           smartOcr.sidecarExe() && smartOcr.ramGate().ok) {
         progress('Smart OCR help is checking this difficult invoice', 1, 1);
-        const text = await smartOcr.runSmartRead(imageBuffers[0]);
+        // Table crop, not full page: benchmark 2026-12-25 full-page
+        // MiniCPM missed Hafiz specials (552s VM); crop read them exact.
+        let smartImage = imageBuffers[0];
+        try {
+          const crop = await ocrEngine.cropTableRegion(imageBuffers[0], pages[0]);
+          if (crop) smartImage = crop;
+        } catch (_) { /* full page fallback */ }
+        const text = await smartOcr.runSmartRead(smartImage);
         const attached = smartOcr.attachCandidates(
           parsed.rows, smartOcr.parseSmartCandidates(text));
         if (attached > 0) {

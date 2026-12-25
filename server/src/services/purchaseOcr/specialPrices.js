@@ -63,17 +63,24 @@ function applySpecialPrices(entries, rawTargets) {
     // total match exactly; variants carry a heavy penalty and are
     // never used by the saved-price fallback.
     const raw = (row.special_prices || []).filter((v) => v > 0);
+    // Smart OCR candidates (separate provenance, already filtered in
+    // smartOcr.attachCandidates): stricter solver rules below —
+    // exact total proof or very close saved price only, never a
+    // partial match, never clipped-digit variants, never lone guess.
+    const smartRaw = (row.smart_prices || []).filter((v) => v > 0 && !raw.includes(v));
     const variants = [];
     for (const v of raw) {
       if (Number.isInteger(v) && v >= 10 && v < 1000) {
         for (let d = 0; d <= 9; d++) variants.push({ v: v * 10 + d, from: v });
       }
     }
-    return [...raw.map((v) => ({ v, from: null })), ...variants]
-      .filter(({ v }) => v > 0 && tp > 0 && qty > 0 && v < tp * 0.98)
+    return [...raw.map((v) => ({ v, from: null, smart: false })),
+      ...smartRaw.map((v) => ({ v, from: null, smart: true })), ...variants]
+      .filter(({ v, smart }) => v > 0 && tp > 0 && qty > 0 && v < tp * 0.98 &&
+        (!smart || (v > 10 && v >= tp * 0.05)))
       // A stray unit price (tp/pack) is not a special pack price.
       .filter(({ v }) => !(pack > 1 && Math.abs(v - tp / pack) <= Math.max(0.5, (tp / pack) * 0.05)))
-      .map(({ v, from }) => {
+      .map(({ v, from, smart }) => {
         const saving = r2(qty * (tp - v) * (1 - (Number(row.disc_pct) || 0) / 100));
         // Distance to the closest saved price (tie-break only).
         let dCand = null; let savedHit = null;
@@ -82,7 +89,7 @@ function applySpecialPrices(entries, rawTargets) {
           if (dCand == null || d < dCand) { dCand = d; savedHit = s; }
         }
         return { value: v, saving, netSaving: r2(saving * (1 + taxRatio)),
-          dCand, saved: savedHit, repairedFrom: from };
+          dCand, saved: savedHit, repairedFrom: from, smart: Boolean(smart) };
       });
   });
 
@@ -194,6 +201,11 @@ function applySpecialPrices(entries, rawTargets) {
       if (k === idx.length) {
         if (!chosen.length) return;
         const { err, worst, predicted: p } = errorOf(saving, netSaving);
+        // Smart candidates may only be picked by an exact match;
+        // a partial ("closest") combination containing one is how
+        // forced Smart destroyed Hafiz specials in the 14-invoice
+        // test, so it is never eligible.
+        if (worst > 0 && chosen.some(([, o]) => o.smart)) return;
         // Saved-price closeness breaks ties between combinations
         // that both make the invoice add up; it never outweighs a
         // real total difference (penalty is a few rupees at most).
@@ -201,6 +213,7 @@ function applySpecialPrices(entries, rawTargets) {
         for (const [, o] of chosen) {
           penalty += o.dCand == null ? 2 : Math.min(o.dCand, 2) * 2;
           if (o.repairedFrom != null) penalty += 5;
+          if (o.smart) penalty += 1; // old-OCR exact pick beats Smart exact pick
         }
         combos.push({ chosen: [...chosen], saving, netSaving,
           err, worst, score: err + penalty, predicted: p });
@@ -235,7 +248,7 @@ function applySpecialPrices(entries, rawTargets) {
           picked.set(i, { ...o, reason: `makes the invoice match ${labels}` });
         }
         evidence = { labels, predictedTotal: best.predicted.total,
-          saving: best.saving };
+          saving: best.saving, partial: Boolean(partial) };
       }
     }
   }
@@ -253,7 +266,9 @@ function applySpecialPrices(entries, rawTargets) {
         for (const s of saved) {
           const dCand = Math.abs(o.value - s) / s;
           const dTp = Math.abs(tp - s) / s;
-          if (dCand <= 0.3 && dTp >= 0.2 && dCand < dTp * 0.5 &&
+          // Smart fallback needs a very close saved price; old-OCR
+          // candidates keep the established 30% rule.
+          if (dCand <= (o.smart ? 0.15 : 0.3) && dTp >= 0.2 && dCand < dTp * 0.5 &&
               (!choice || dCand < choice.dCand)) {
             choice = { ...o, dCand, saved: s };
           }
@@ -269,9 +284,10 @@ function applySpecialPrices(entries, rawTargets) {
           netSaving: choice.netSaving,
           reason: `closest to saved price ${r2(choice.saved)}` });
       } else if (!saved.length &&
-                 options[i].filter((x) => x.repairedFrom == null).length === 1 &&
-                 options[i][0].value <= tp * 0.85 && !discountEvidence) {
-        picked.set(i, { ...options[i][0],
+                 options[i].filter((x) => x.repairedFrom == null && !x.smart).length === 1 &&
+                 options[i].filter((x) => x.repairedFrom == null && !x.smart)[0].value <= tp * 0.85 &&
+                 !discountEvidence) {
+        picked.set(i, { ...options[i].find((x) => x.repairedFrom == null && !x.smart),
           reason: 'special price printed on invoice' });
       }
     });
@@ -294,18 +310,19 @@ function applySpecialPrices(entries, rawTargets) {
         row.flags.push(`special price digit clipped (${pick.repairedFrom} -> ${pick.value}) — repaired from invoice total, check invoice`);
       }
       row.flags.push(
-        `special price ${pick.value.toFixed(2)} picked instead of printed rate ` +
+        `${pick.smart ? 'Smart OCR special price' : 'special price'} ${pick.value.toFixed(2)} picked instead of printed rate ` +
         `${printedTp.toFixed(2)} (${pick.reason}) — check invoice`);
-    } else if ((row.special_prices || []).length && options[i].length) {
+    } else if (((row.special_prices || []).length || (row.smart_prices || []).length) && options[i].length) {
+      const extra = [...(row.special_prices || []), ...(row.smart_prices || [])];
       row.flags.push(ambiguous
-        ? `extra amount ${row.special_prices.map((v) => v.toFixed(2)).join(', ')} ` +
+        ? `extra amount ${extra.map((v) => v.toFixed(2)).join(', ')} ` +
           'printed on this row — more than one combination matches the ' +
           'invoice total, not picked, check invoice'
         : totalAlreadyMatches
-          ? `extra amount ${row.special_prices.map((v) => v.toFixed(2)).join(', ')} ` +
+          ? `extra amount ${extra.map((v) => v.toFixed(2)).join(', ')} ` +
             'printed on this row — not picked, printed total already ' +
             'matches the printed rates, check invoice'
-          : `extra amount ${row.special_prices.map((v) => v.toFixed(2)).join(', ')} ` +
+          : `extra amount ${extra.map((v) => v.toFixed(2)).join(', ')} ` +
             'printed on this row — not picked, check invoice');
     }
     // Free-bonus deal: "2+1" anywhere, or the lone bonus count in the
@@ -324,7 +341,8 @@ function applySpecialPrices(entries, rawTargets) {
     }
   });
   return { appliedSaving, pickedCount: picked.size,
-    totalMatched: Boolean(evidence), ambiguous,
+    totalMatched: Boolean(evidence), partial: Boolean(evidence && evidence.partial),
+    ambiguous,
     totalAlreadyMatches,
     predictedTotal: evidence ? evidence.predictedTotal : null,
     evidence: evidence ? evidence.labels : null };
