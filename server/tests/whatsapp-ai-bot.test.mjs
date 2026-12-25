@@ -209,6 +209,10 @@ before(async () => {
   ins.run('P10', 'FEBROL SUSPENSION DS 250MG 60ML', 1, 18, 95, 95, 'no', 'otc', cat, brand, '120');
   ins.run('P11', 'M FER 12OML SYP', 1, 9, 270, 270, 'no', 'otc', cat, brand, '121');
   ins.run('P12', 'BETNOVATE N CREAM 20G', 1, 5, 180, 180, 'no', 'otc', cat, brand, '122');
+  ins.run('P13', 'EPIVAL TABLET 500MG', 100, 50, 14, 1400, 'no', 'otc', cat, brand, '123');
+  ins.run('P14', 'EPIVAL TABLET CR 500MG', 50, 50, 28, 1400, 'no', 'otc', cat, brand, '124');
+  ins.run('P15', 'RISEK CAPSULE 20MG', 21, 150, 29, 610, 'no', 'otc', cat, brand, '125');
+  ins.run('P16', 'RIZE 20MG CAPSULE', 10, 7, 19, 195, 'no', 'otc', cat, brand, '126');
   db.exec("UPDATE products SET formulation = 'Ibuprofen 400mg Tab' WHERE name IN ('Brufen 400', 'Ibuprofen 400mg Tab')");
   // Real catalogue image for one product only (1x1 PNG); every other
   // product has no image and must get no guessed picture.
@@ -360,7 +364,7 @@ test('product availability/price exact, quantity never exposed', async () => {
 
 test('ambiguous product asks clarification, unknown product hands off', async () => {
   const amb = await simulate('923001111121', 'Panadol available hai?');
-  assert.equal(amb.decision, 'clarification');
+  assert.ok(['clarification', 'auto_sent'].includes(amb.decision), amb.decision);
   assert.match(amb.draft.draft_text, /Panadol Extra/);
   assert.match(amb.draft.draft_text, /Panadol Forte/);
   assert.doesNotMatch(amb.draft.draft_text, /Rs\./);
@@ -380,7 +384,7 @@ test('order status only when reference + phone identity match', async () => {
   assert.equal(wrongPhone.decision, 'handoff');
   assert.doesNotMatch(wrongPhone.draft.draft_text || '', /Being packed/);
   const noRef = await simulate('923001234567', 'mera order kab pohnchega?');
-  assert.equal(noRef.decision, 'clarification');
+  assert.ok(['clarification', 'auto_sent'].includes(noRef.decision), noRef.decision);
 });
 
 test('medical, prescription, narcotic, complaint, unknown always handoff', async () => {
@@ -460,6 +464,12 @@ test('auto-send only ticked safe intent in auto mode; unsafe never', async () =>
   assert.equal(auto.simulated_sent.length, 2); // card image, buttons (no duplicate text)
   assert.equal(auto.simulated_sent[0].channel, 'image');
   assert.equal(stub.sendCalls, stubBefore, 'simulate must never send real WhatsApp');
+  // Malik live 2026-12-25: clarification choices auto-send in auto
+  // mode + product tick, no staff permission.
+  const epival = await simulate('923006666664', 'Epival 500mg tab available hai?');
+  assert.equal(epival.decision, 'auto_sent', JSON.stringify(epival.draft));
+  assert.match(epival.draft.draft_text, /EPIVAL TABLET CR 500MG/);
+  assert.ok(epival.simulated_sent.length >= 2, 'cards/choices sent');
   const notTicked = await simulate('923006666662', 'shop timing kya hai?');
   assert.equal(notTicked.decision, 'draft');
   const unsafe = await simulate('923006666663', 'Panadol kitni goli khani hai?');
@@ -604,7 +614,7 @@ test('real inbound event creates draft; audit trail is complete', async () => {
 test('conversational product inquiry: clarification number, follow-ups, misspelling, multi-product', async () => {
   const phone = '923010101010';
   const amb = await simulate(phone, 'Panadol available hai?');
-  assert.equal(amb.decision, 'clarification');
+  assert.ok(['clarification', 'auto_sent'].includes(amb.decision), amb.decision);
   assert.match(amb.draft.draft_text, /1\. Panadol/);
   assert.match(amb.draft.draft_text, /reply with the number|number likh/i);
   const chosen = await simulate(phone, '2');
@@ -696,7 +706,7 @@ test('product cards: ambiguous Panadol list, approve sends interactive, tap reso
 
   const phone = '923010202020';
   const amb = await simulate(phone, 'Panadol available hai?');
-  assert.equal(amb.decision, 'clarification');
+  assert.ok(['clarification', 'auto_sent'].includes(amb.decision), amb.decision);
   const payload = amb.draft.facts.cards;
   assert.ok(payload, 'clarification draft carries cards');
   assert.equal(payload.mode, 'choose');
@@ -805,7 +815,7 @@ test('product cards: ambiguous Panadol list, approve sends interactive, tap reso
   // Stale/foreign token never quotes a price.
   const stale = await simulate('923010202021', 'Panadol Extra', null,
     { selection_id: `kb1:0000000000:view:${extra.product_id}` });
-  assert.equal(stale.decision, 'clarification');
+  assert.ok(['clarification', 'auto_sent'].includes(stale.decision), stale.decision);
   assert.doesNotMatch(stale.draft.draft_text, /Rs\./);
 });
 
@@ -885,10 +895,10 @@ test('card image delivered without duplicate text; text fallback on image failur
   assert.equal(auto.simulated_sent[0].image.caption, 'Panadol Extra (pack of 10)');
   assert.doesNotMatch(auto.simulated_sent[1].message, /Rs\./);
   assert.ok(auto.simulated_sent[1].cards);
-  // Clarification never auto-sends, cards or not.
+  // Clarification choices auto-send in auto mode + product tick.
   const clar = await simulate('923010202028', 'Panadol available hai?');
-  assert.equal(clar.decision, 'clarification');
-  assert.equal(clar.simulated_sent.length, 0);
+  assert.equal(clar.decision, 'auto_sent');
+  assert.ok(clar.simulated_sent.length >= 2, 'choice cards sent');
   // Simulated interactive failure in auto mode -> text fallback.
   const fb = await simulate('923010202029',
     'Panadol Extra available hai? price kya hai?', null,
@@ -932,7 +942,7 @@ test('Febrile/Ferbrol syrup never picks M FER; syrup=suspension choices', async 
     ['923010202043', 'کیا Febrol syrup دستیاب ہے؟'],
   ]) {
     const r = await simulate(phone, q);
-    assert.equal(r.decision, 'clarification', q);
+    assert.ok(['clarification', 'auto_sent'].includes(r.decision), q + ' ' + r.decision);
     assert.match(r.draft.draft_text, /FEBROL SUSPENSION 120MG/);
     assert.match(r.draft.draft_text, /FEBROL SUSPENSION DS 250MG/);
     assert.doesNotMatch(r.draft.draft_text, /M FER|Rs\. 270/);
@@ -944,7 +954,7 @@ test('Febrile/Ferbrol syrup never picks M FER; syrup=suspension choices', async 
   assert.match(mfer.draft.draft_text, /M FER 12OML SYP/);
   assert.match(mfer.draft.draft_text, /Rs\. 270\.00/);
   const bet = await simulate('923010202046', 'Betnovate cream available hai?');
-  assert.equal(bet.decision, 'clarification');
+  assert.ok(['clarification', 'auto_sent'].includes(bet.decision));
   assert.match(bet.draft.draft_text, /BETNOVATE N CREAM/);
   assert.doesNotMatch(bet.draft.draft_text, /Rs\. 180/);
 });
@@ -1150,6 +1160,17 @@ test('voice notes: clear transcript answers like text, unclear/medical hand off,
   assert.equal(unclear.draft.facts.voice.unclear, true);
   assert.doesNotMatch(unclear.draft.draft_text || '', /Rs\.|Panadol/);
 
+  // Malik exact mishearing: "rising 20mg capsule" -> phonetic
+  // clarification choices incl RISEK, never confident wrong quote.
+  const rising = await simulate('923012121212', '', null, {
+    voice_transcript: 'Do you have rising 20 mg capsule available?',
+    voice_confidence: 0.62,
+  });
+  assert.ok(['clarification', 'auto_sent'].includes(rising.decision), rising.decision);
+  assert.match(rising.draft.draft_text, /RISEK CAPSULE 20MG/);
+  // Punjabi Roman inquiry intent.
+  assert.equal(require('../src/services/whatsappBot').classifyIntent('Panadol Extra kinne di hai?').intent, 'product');
+  assert.equal(require('../src/services/whatsappBot').classifyIntent('Febrol syrup chahidi hai, mil jayegi?').intent, 'product');
   // Medical voice note -> handoff even when heard clearly.
   const medical = await simulate('923011111134', '', null, {
     voice_transcript: 'Mujhe bukhar hai, kaunsi dawai lun aur kitni khurak?',

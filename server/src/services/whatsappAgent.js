@@ -146,6 +146,13 @@ async function callAgent(endpoint, { method = 'GET', body = null, timeoutMs = 60
   }
 }
 
+const REQUIRED_AGENT_API_VERSION = 2;
+function agentOutdated(data) {
+  return !(Number(data?.agent_api_version) >= REQUIRED_AGENT_API_VERSION
+    && Array.isArray(data?.agent_features)
+    && data.agent_features.includes('send_image')
+    && data.agent_features.includes('send_interactive'));
+}
 async function getStatus() {
   const res = await callAgent('/status', { timeoutMs: 2500 });
   if (res.status === 0) {
@@ -184,6 +191,9 @@ async function getStatus() {
     // Live needs running AND connected; linked-but-down is "Agent
     // stopped", running-but-unlinked is "Not linked".
     linked: data.status === 'connected' || hasLinkedSession(),
+    agent_api_version: Number(data.agent_api_version) || 1,
+    agent_features: Array.isArray(data.agent_features) ? data.agent_features : [],
+    agent_outdated: sidecarRunning && agentOutdated(data),
   };
 }
 
@@ -276,7 +286,26 @@ async function waitForSidecar(child, timeoutMs) {
 
 async function doStartAgent() {
   const cur = await getStatus();
-  if (cur.running) return { ok: true, already_running: true, ...cur };
+  if (cur.running && !cur.agent_outdated) return { ok: true, already_running: true, ...cur };
+  if (cur.running && cur.agent_outdated) {
+    // Old sidecar from before card images: /send-image and
+    // /send-interactive 404 "Not found" while text works (Malik live
+    // 2026-12-25). Restart it so the packaged new script takes over;
+    // session creds on disk survive, no relink.
+    logLine('outdated WhatsApp sidecar detected; restarting for card support');
+    await callAgent('/shutdown', { method: 'POST', timeoutMs: 2500 }).catch(() => null);
+    if (agentChild && !agentChild.killed) { try { agentChild.kill(); } catch {} }
+    agentChild = null;
+    const t0 = Date.now();
+    while (Date.now() - t0 < 5000 && (await probePortHolder()) !== 'free') {
+      await new Promise((res) => setTimeout(res, 250));
+    }
+    if ((await probePortHolder()) !== 'free') {
+      const rec = await recoverStaleSidecar();
+      logLine(`outdated sidecar recovery: ${JSON.stringify(rec)}`);
+      if (!rec.recovered) return { ok: true, already_running: true, agent_outdated: true, ...cur };
+    }
+  }
   if (!fs.existsSync(AGENT_SCRIPT)) {
     return { ok: false, message: `WhatsApp agent script not found: ${AGENT_SCRIPT}` };
   }
@@ -1048,6 +1077,7 @@ async function sendWhatsAppImage({ phone, jid = null, imagePath, caption = '' })
     getStatus(),
   ]);
   if (!sendJid) sendJid = lidJid;
+  if (status.agent_outdated) await startAgent().catch(() => null);
   if (!(status.running && (status.connected || status.status === 'connected'))) {
     return { ok: false, status: 'failed', code: 'agent_not_connected',
       message: 'WhatsApp agent is not connected for card images.' };
@@ -1055,8 +1085,18 @@ async function sendWhatsAppImage({ phone, jid = null, imagePath, caption = '' })
   const payload = { phone: normalized, caption,
     image_base64: image.image_base64, image_mime: image.image_mime };
   if (sendJid) payload.jid = sendJid;
-  const res = await callAgent('/send-image',
+  if (!Buffer.from(image.image_base64, 'base64').length) {
+    return { ok: false, status: 'failed', code: 'card_image_missing',
+      message: 'Product card image is empty.' };
+  }
+  let res = await callAgent('/send-image',
     { method: 'POST', body: payload, timeoutMs: 30000 });
+  if (res.status === 404) {
+    // Old sidecar without /send-image: restart once, retry once.
+    await startAgent().catch(() => null);
+    res = await callAgent('/send-image',
+      { method: 'POST', body: payload, timeoutMs: 30000 });
+  }
   // History rendering serves only media/<date>/<file> from the agent
   // storage dir. Generated cards live in wa-bot-cards/ under public
   // storage, so copy the sent card into media history — otherwise
@@ -1094,6 +1134,14 @@ async function sendWhatsAppImage({ phone, jid = null, imagePath, caption = '' })
   }
   const reason = res.data?.message || res.error
     || `Local WhatsApp agent error (${res.status || 'unreachable'})`;
+  if (res.status === 404) {
+    // Endpoint missing on an old sidecar that could not restart
+    // (patch-only install): caller falls back to numbered text.
+    // No failed row pollutes the chat; status stays truthful.
+    return { ok: false, status: 'failed', code: 'agent_outdated',
+      message: 'WhatsApp helper is old; install the full update for card images. Text reply sent instead.',
+      normalized_phone: normalized };
+  }
   await recordOutboundMessage({
     phone: normalized, remoteJid: sendJid || null, body: caption,
     messageType: 'image', providerMessageId: null,
@@ -1114,6 +1162,7 @@ async function sendWhatsAppInteractive({ phone, message, cards, jid = null }) {
     getStatus(),
   ]);
   if (!sendJid) sendJid = lidJid;
+  if (status.agent_outdated) await startAgent().catch(() => null);
   if (!(status.running && (status.connected || status.status === 'connected'))) {
     return { ok: false, status: 'failed', code: 'interactive_unsupported',
       message: 'WhatsApp agent is not connected for interactive cards.' };
@@ -1127,8 +1176,13 @@ async function sendWhatsAppInteractive({ phone, message, cards, jid = null }) {
     header_image: cardHeaderImage(cards),
   };
   if (sendJid) payload.jid = sendJid;
-  const res = await callAgent('/send-interactive',
+  let res = await callAgent('/send-interactive',
     { method: 'POST', body: payload, timeoutMs: 20000 });
+  if (res.status === 404) {
+    await startAgent().catch(() => null);
+    res = await callAgent('/send-interactive',
+      { method: 'POST', body: payload, timeoutMs: 20000 });
+  }
   if (res.ok && res.data?.ok) {
     const providerMessageId = res.data?.message_id || null;
     const recordedId = await recordOutboundMessage({
@@ -1145,7 +1199,7 @@ async function sendWhatsAppInteractive({ phone, message, cards, jid = null }) {
       provider_message_id: providerMessageId,
       recorded_message_id: recordedId };
   }
-  const code = res.data?.code || null;
+  const code = res.status === 404 ? 'interactive_unsupported' : (res.data?.code || null);
   const reason = res.data?.message || res.error
     || `Local WhatsApp agent error (${res.status || 'unreachable'})`;
   if (code !== 'interactive_unsupported') {

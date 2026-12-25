@@ -1989,6 +1989,8 @@ const server = http.createServer(async (req, res) => {
     }
     sendJson(res, 200, {
       ok: true,
+      agent_api_version: 2,
+      agent_features: ["send_text","send_document","send_image","send_interactive"],
       status: connectionStatus,
       account_type: accountType,
       business_profile: businessProfile,

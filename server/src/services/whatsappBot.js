@@ -258,6 +258,10 @@ const PRODUCT_PATTERNS = [
   /\b(price|rate|available|availability|in\s+stock|do\s+you\s+have|have\s+you\s+got)\b/i,
   /mil\s+(jayega|jayegi|jayenge|sakta)/i, /hai\s+kya/i, /kitne\s+ka/i,
   /قیمت/, /دستیاب/, /مل\s*جائے/, /ہے\s*کیا/,
+  // Punjabi (Roman + Shahmukhi): kinne di hai, mil jayegi, chahidi
+  // hai, hai ga, rate ki hai, dawai labh jayegi.
+  /\b(kinne|kine)\s+(di|da|de)\b/i, /\b(chahidi|chahida|labh|mil\s+jayegi|hai\s+ga|rate\s+ki|dawai\s+chahidi)\b/i,
+  /کنے/, /چاہیدی/, /لبھ/, /مل جائے گی/,
 ];
 const GREETING_ONLY = /^\s*(assalam[-\s]?o[-\s]?alaikum|salam|hello|hi|hey|السلام\s*علیکم|سلام)[\s!.]*$/i;
 
@@ -1501,7 +1505,15 @@ async function processMessage({
   if (!handled) {
     // Unknown text may still be a bare product name ("Panadol Extra").
     if (intent === 'unknown') {
-      const probe = await gatherFacts('product', body, cleanPhone, settings, businessProfile);
+      let probe = await gatherFacts('product', body, cleanPhone, settings, businessProfile);
+      if (voiceMeta && !probe.complete && !probe.clarification && !probe.controlled) {
+        // Misheard medicine name (Malik: "rising 20mg capsule" =
+        // likely RISEK): phonetic DB candidates as clarification
+        // choices, never a confident wrong quote.
+        const phon = await botProduct.phoneticClarificationFacts(
+          pool, body, settings, money).catch(() => null);
+        if (phon) probe = phon;
+      }
       if (probe.complete || probe.clarification
         || probe.controlled
         || (probe.products || []).some((p) => p.status === 'selected')) {
@@ -1513,6 +1525,12 @@ async function processMessage({
   }
   if (!handled && intent === 'product') {
     facts = await gatherFacts('product', body, cleanPhone, settings, businessProfile);
+    if (voiceMeta && !facts.complete && !facts.clarification && !facts.controlled
+      && !(facts.products || []).some((x) => x.status === 'selected')) {
+      const phon = await botProduct.phoneticClarificationFacts(
+        pool, body, settings, money).catch(() => null);
+      if (phon) facts = phon;
+    }
     applyProductFacts(facts);
     handled = true;
   }
@@ -1603,9 +1621,8 @@ async function processMessage({
 
   // Clickable product cards ride on the draft. Draft-approve staff
   // preview the exact cards; Approve sends the interactive payload.
-  // Clarification cards are never auto-sent (decision is not
-  // 'draft'); a complete unambiguous product reply may auto-send
-  // cards only under the existing mode + product tick gate below.
+  // Clarification cards auto-send only under Auto-send mode +
+  // product tick (gate below); otherwise staff approve the draft.
   let cardPayload = null;
   const orderCollecting = Boolean(contextToSave?.pending_order
     && contextToSave.pending_order.stage !== 'select_product');
@@ -1656,6 +1673,15 @@ async function processMessage({
 
   if (voiceMeta) facts.voice = voiceMeta;
 
+  // Clarification choices are safe facts (candidate names only, no
+  // quote until customer picks): in Auto-send mode + product tick
+  // they send without staff permission (Malik 2026-12-25). Draft
+  // remains for unsure/medical/prescription/complaint/unknown/order.
+  const clarificationAuto = decision === 'clarification'
+    && intent === 'product'
+    && !facts.controlled && !facts.narcotic
+    && Boolean(cardPayload?.cards?.length || facts.pending_candidates?.candidates?.length
+      || facts.candidates?.length);
   // Auto-send gate: every condition, no exceptions.
   const autoToggle = {
     shop_info: settings.wa_bot_auto_shop_info,
@@ -1664,10 +1690,10 @@ async function processMessage({
     order_status: settings.wa_bot_auto_order_status,
     delivery: settings.wa_bot_auto_delivery,
   }[intent];
-  const autoEligible = decision === 'draft'
+  const autoEligible = (decision === 'draft' || clarificationAuto)
     && SAFE_AUTO_INTENTS.includes(intent)
-    && facts.complete === true
-    && confidence >= 0.8
+    && (facts.complete === true || clarificationAuto)
+    && (confidence >= 0.8 || clarificationAuto)
     && settings.wa_bot_mode === 'auto'
     && bool(autoToggle)
     && Boolean(finalText)

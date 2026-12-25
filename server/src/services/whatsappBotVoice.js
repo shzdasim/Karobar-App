@@ -56,8 +56,17 @@ function sidecarDir() {
   if (process.env.KAROBAR_WA_VOICE_SIDECAR_DIR) return process.env.KAROBAR_WA_VOICE_SIDECAR_DIR;
   // Packaged: electron passes the extraResources dir. Dev checkout:
   // scripts/fetch-whisper-sidecar.mjs drops it under server/.
-  return path.join(__dirname, '..', '..', 'whisper-sidecar',
-    `${process.platform}-${process.arch}`);
+  // Patch-updated server may run outside the asar on an older shell
+  // that never set the env var — search the usual resources spots.
+  const plat = `${process.platform}-${process.arch}`;
+  const candidates = [
+    path.join(__dirname, '..', '..', 'whisper-sidecar', plat),
+    path.join(__dirname, '..', '..', '..', 'whisper-sidecar', plat),
+    path.join(__dirname, '..', '..', '..', '..', 'whisper-sidecar', plat),
+    path.join(process.resourcesPath || '', 'whisper-sidecar', plat),
+  ];
+  const exe = process.platform === 'win32' ? 'whisper-cli.exe' : 'whisper-cli';
+  return candidates.find((d) => fs.existsSync(path.join(d, exe))) || candidates[0];
 }
 
 function sidecarExe() {
@@ -335,6 +344,25 @@ async function transcribeOnce({ buffer, mime }) {
       seconds = decoded.seconds;
       audioPath = path.join(tmpDir, 'note.wav');
       fs.writeFileSync(audioPath, decoded.wav);
+    } else if (['audio/mp4', 'audio/x-m4a', 'audio/aac', 'audio/amr',
+      'audio/3gpp'].includes(type)
+      || /\.(m4a|aac|amr)$/i.test(String(mime || ''))) {
+      // Shared iPhone audio (m4a/aac/amr): decode with ffmpeg when
+      // present (KAROBAR_FFMPEG_PATH or PATH). Native WhatsApp
+      // voice notes are Ogg Opus and never need this.
+      const { execFileSync } = require('child_process');
+      const ffmpeg = process.env.KAROBAR_FFMPEG_PATH || 'ffmpeg';
+      const inPath = path.join(tmpDir, 'note-in.audio');
+      fs.writeFileSync(inPath, buffer);
+      audioPath = path.join(tmpDir, 'note.wav');
+      try {
+        execFileSync(ffmpeg, ['-y', '-v', 'error', '-i', inPath,
+          '-ar', '16000', '-ac', '1', audioPath], { timeout: 60000 });
+      } catch (_) {
+        throw Object.assign(
+          new Error('This audio type cannot be listened to automatically.'),
+          { code: 'voice_unsupported_type' });
+      }
     } else if (['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav',
       'audio/flac'].includes(type)) {
       const ext = type.includes('mpeg') || type.includes('mp3') ? 'mp3'
