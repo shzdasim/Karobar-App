@@ -991,20 +991,14 @@ async function agentAction(payload) {
 }
 
 
-// Interactive product cards (AI reply assistant). Sends the native-
-// flow payload through the sidecar; the numbered-text fallback is
-// the caller's job and happens ONLY on an explicit
-// interactive_unsupported result (never on an ambiguous failure,
-// which could double-send). Header image: a single card's real
-// catalogue image (products.image) is read from storage here and
-// uploaded by the sidecar; list rows cannot carry images on
-// WhatsApp, so multi-product cards show images in the Karobar draft
-// preview only. No image is ever guessed.
-function cardHeaderImage(cards) {
+// Product-card images + interactive enhancement (AI reply
+// assistant). The elegant full card goes as a normal image message
+// (reliable on every client); native-flow buttons/list follow only
+// as an enhancement because they can be silently dropped. Numbered
+// text is always guaranteed by the caller.
+function storageImage(relPath) {
   try {
-    const list = cards?.cards || [];
-    if (list.length !== 1) return null;
-    const rel = String(list[0].image_path || '').trim();
+    const rel = String(relPath || '').trim();
     if (!rel) return null;
     if (/^https:\/\//i.test(rel)) return { image_url: rel };
     const root = process.env.KAROBAR_STORAGE_DIR
@@ -1023,6 +1017,74 @@ function cardHeaderImage(cards) {
       image_mime: mime,
     };
   } catch { return null; }
+}
+
+function cardHeaderImage(cards) {
+  const list = cards?.cards || [];
+  if (list.length !== 1) return null;
+  // The elegant full card already went as a normal image message;
+  // repeating it as the interactive header would duplicate it.
+  if (list[0].card_image_path) return null;
+  return storageImage(list[0].image_path);
+}
+
+// Reliable product-card delivery: a NORMAL WhatsApp image message
+// (green header + white details card) with caption. Unlike native-
+// flow interactive cards, ordinary image messages render on every
+// WhatsApp client; delivery is still only proven by receipts.
+async function sendWhatsAppImage({ phone, jid = null, imagePath, caption = '' }) {
+  const normalized = normalizePhone(phone);
+  if (!normalized) {
+    throw Object.assign(new Error('Valid phone number is required.'), { status: 422 });
+  }
+  const image = storageImage(imagePath);
+  if (!image?.image_base64) {
+    return { ok: false, status: 'failed', code: 'card_image_missing',
+      message: 'Product card image is not available.' };
+  }
+  let sendJid = typeof jid === 'string' && /^\d+@(lid|s\.whatsapp\.net)$/.test(jid) ? jid : null;
+  const [lidJid, status] = await Promise.all([
+    sendJid ? Promise.resolve(null) : getLatestLidJidForPhone(normalized).catch(() => null),
+    getStatus(),
+  ]);
+  if (!sendJid) sendJid = lidJid;
+  if (!(status.running && (status.connected || status.status === 'connected'))) {
+    return { ok: false, status: 'failed', code: 'agent_not_connected',
+      message: 'WhatsApp agent is not connected for card images.' };
+  }
+  const payload = { phone: normalized, caption,
+    image_base64: image.image_base64, image_mime: image.image_mime };
+  if (sendJid) payload.jid = sendJid;
+  const res = await callAgent('/send-image',
+    { method: 'POST', body: payload, timeoutMs: 30000 });
+  const media = {
+    mediaPath: String(imagePath).replace(/^\/+/, '').replace(/^storage\//, ''),
+    mediaMime: image.image_mime,
+    mediaSize: Buffer.byteLength(image.image_base64, 'base64'),
+    mediaName: path.basename(String(imagePath)),
+  };
+  if (res.ok && res.data?.ok) {
+    const providerMessageId = res.data?.message_id || null;
+    const recordedId = await recordOutboundMessage({
+      phone: normalized,
+      remoteJid: res.data?.recipient || sendJid || null,
+      body: caption, messageType: 'image',
+      providerMessageId, status: 'sent', error: null, media,
+    });
+    return { ok: true, status: 'sent', channel: 'image',
+      normalized_phone: normalized,
+      provider_message_id: providerMessageId,
+      recorded_message_id: recordedId };
+  }
+  const reason = res.data?.message || res.error
+    || `Local WhatsApp agent error (${res.status || 'unreachable'})`;
+  await recordOutboundMessage({
+    phone: normalized, remoteJid: sendJid || null, body: caption,
+    messageType: 'image', providerMessageId: null,
+    status: 'failed', error: reason, media,
+  });
+  return { ok: false, status: 'failed', code: res.data?.code || null,
+    message: reason, normalized_phone: normalized };
 }
 
 async function sendWhatsAppInteractive({ phone, message, cards, jid = null }) {
@@ -1099,6 +1161,7 @@ module.exports = {
   normalizePhone,
   sendWhatsAppMessage,
   sendWhatsAppInteractive,
+  sendWhatsAppImage,
   refreshProfilePhoto,
   fetchOlderMessages,
   markChatRead,

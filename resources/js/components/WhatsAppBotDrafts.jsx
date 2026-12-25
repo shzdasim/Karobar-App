@@ -61,11 +61,11 @@ function factsSummary(facts) {
   return parts.join(" · ");
 }
 
-// Exact clickable product cards the customer will see in WhatsApp
-// (preview only here — the customer taps in WhatsApp). Image is the
-// real catalogue image when one exists; otherwise the generated
-// deep-green name card (white writing), never a fake product photo. If cards cannot show on the customer's phone, the
-// numbered text below is sent instead.
+// Exact elegant product cards the customer will see in WhatsApp:
+// green header (real picture, or product name in white writing) over
+// a white details area, sent as normal image messages so they show
+// on every phone. Buttons/list follow as an enhancement and the
+// numbered text is always sent first.
 function ProductCardsPreview({ cards, edited }) {
   if (!cards?.cards?.length) return null;
   return (
@@ -75,20 +75,20 @@ function ProductCardsPreview({ cards, edited }) {
         <span className="ml-2 font-normal text-[#8E8E93]">
           {edited
             ? "Edited reply sends as text only — cards will not be sent."
-            : "Customer taps a card in WhatsApp. If cards do not show, the numbered text is sent."}
+            : "Sent as card images in WhatsApp, then tap buttons. Numbered text is always sent first."}
         </span>
       </p>
       <div className="mt-2 flex gap-2 overflow-x-auto pb-1">
         {cards.cards.map((c) => (
           <div key={c.product_id} data-testid={`wa-bot-card-${c.product_id}`}
-            className="w-[168px] shrink-0 overflow-hidden rounded-[12px] border border-[rgba(60,60,67,.18)] bg-white dark:border-[rgba(84,84,88,.4)] dark:bg-[#2C2C2E]">
-            {c.image_preview_url ? (
-              <img src={c.image_preview_url} alt={c.name}
-                className="h-[92px] w-full object-cover bg-[#064E3B]" />
+            className="w-[220px] shrink-0 overflow-hidden rounded-[12px] border border-[rgba(60,60,67,.18)] bg-white dark:border-[rgba(84,84,88,.4)] dark:bg-[#2C2C2E]">
+            {c.card_image_preview_url || c.image_preview_url ? (
+              <img src={c.card_image_preview_url || c.image_preview_url} alt={c.name}
+                className="aspect-[4/5] w-full object-cover bg-[#064E3B]" />
             ) : (
               <div aria-hidden="true"
-                className="flex h-[92px] w-full items-center justify-center bg-[#E7F6F0] text-[22px] font-bold text-[#008069] dark:bg-[#123B33]">
-                {String(c.name || "?").slice(0, 2).toUpperCase()}
+                className="flex aspect-[4/5] w-full items-center justify-center bg-[#064E3B] px-3 text-center text-[20px] font-bold text-white">
+                {c.name}
               </div>
             )}
             <div className="p-2.5">

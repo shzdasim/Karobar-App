@@ -677,46 +677,106 @@ function presentDraft(row) {
     for (const c of facts.cards.cards) {
       c.image_preview_url = c.image_path
         ? signedStorageUrl(c.image_path) : null;
+      c.card_image_preview_url = c.card_image_path
+        ? signedStorageUrl(c.card_image_path) : null;
     }
   }
   return { ...row, facts, facts_json: undefined };
 }
 
-// Send one bot reply: interactive product cards when present, with
-// automatic numbered-text fallback ONLY on an explicit
-// interactive_unsupported failure (an ambiguous failure could mean
-// the cards already went out — never double-send then).
-async function sendBotReply({ sender, phone, text, cards, auditCtx = {} }) {
-  const send = sender || (async ({ phone: p, message, cards: c }) => {
+// Send one bot reply. Delivery truth (Malik live test 2026-12-25):
+// Baileys native-flow cards can be server-acked yet silently dropped /
+// not rendered by the customer's phone, so Karobar showed "sent" while
+// the mobile received nothing. Reliable order therefore:
+//   1. numbered/plain TEXT first — the guaranteed reply;
+//   2. elegant full-card IMAGES (green header, white details) as
+//      normal WhatsApp image messages — render on every client;
+//   3. interactive buttons/list last, enhancement only.
+// Any card/image failure can then never leave the customer with
+// nothing, and the draft's sent status/provider id refer to the text
+// message. The exact incoming remote_jid (LID or PN) is threaded
+// through so replies go to the chat that actually messaged.
+async function sendBotReply({ sender, phone, text, cards, remoteJid = null, auditCtx = {} }) {
+  const send = sender || (async ({ phone: p, message, cards: c, image, remoteJid: jid }) => {
     const whatsappAgent = require('./whatsappAgent');
-    if (c) {
-      return whatsappAgent.sendWhatsAppInteractive({
-        phone: p, message, cards: c,
+    if (image) {
+      return whatsappAgent.sendWhatsAppImage({
+        phone: p, jid, imagePath: image.image_path, caption: image.caption,
       });
     }
-    return whatsappAgent.sendWhatsAppMessage({ phone: p, message });
-  });
-  if (!cards) {
-    const result = await send({ phone, message: text, cards: null });
-    return { result, channel: 'text' };
-  }
-  let result = null;
-  let failure = null;
-  try {
-    result = await send({ phone, message: text, cards });
-    if (!result || result.ok === false) {
-      failure = Object.assign(
-        new Error(result?.message || result?.error || 'send_failed'),
-        { code: result?.code || null });
-      result = null;
+    if (c) {
+      return whatsappAgent.sendWhatsAppInteractive({
+        phone: p, message, cards: c, jid,
+      });
     }
-  } catch (e) { failure = e; }
-  if (result) return { result, channel: result.channel || 'interactive' };
-  if (failure?.code !== 'interactive_unsupported') throw failure;
-  await audit({ ...auditCtx, event: 'card_fallback_text',
-    detail: { error: failure.message } });
-  const fallback = await send({ phone, message: text, cards: null });
-  return { result: fallback, channel: 'text_fallback' };
+    return whatsappAgent.sendWhatsAppMessage({ phone: p, message, jid });
+  });
+  const textResult = await send({ phone, message: text, cards: null, remoteJid });
+  if (!textResult || textResult.ok === false) {
+    throw Object.assign(
+      new Error(textResult?.message || textResult?.error || 'send_failed'),
+      { code: textResult?.code || null });
+  }
+  if (!cards?.cards?.length) return { result: textResult, channel: 'text' };
+
+  // Drafts created before full-card images existed get them now.
+  if (cards.cards.slice(0, botCardImage.MAX_IMAGE_CARDS)
+    .some((c) => !c.card_image_path)) {
+    await botCardImage.attachFullCardImages(cards, {
+      storeLabel: cards.store_label || 'City Pharmacy',
+    }).catch(() => {});
+  }
+  const choosing = cards.mode === 'choose' || cards.cards.length > 1;
+  const imageResults = [];
+  for (let i = 0; i < Math.min(cards.cards.length,
+    botCardImage.MAX_IMAGE_CARDS); i += 1) {
+    const card = cards.cards[i];
+    if (!card.card_image_path) continue;
+    const caption = botCardImage.cardCaption(card, {
+      language: cards.language || 'en', index: choosing ? i + 1 : null,
+    });
+    try {
+      const r = await send({ phone, message: caption, cards: null,
+        image: { image_path: card.card_image_path, caption,
+          product_id: card.product_id, index: choosing ? i + 1 : null },
+        remoteJid });
+      if (!r || r.ok === false) {
+        throw Object.assign(new Error(r?.message || r?.error || 'send_failed'),
+          { code: r?.code || null });
+      }
+      imageResults.push(r);
+    } catch (e) {
+      await audit({ ...auditCtx, event: 'card_image_failed_text_delivered',
+        detail: { product_id: card.product_id, error: e.message,
+          code: e.code || null } });
+    }
+  }
+  if (imageResults.length) {
+    await audit({ ...auditCtx, event: 'card_images_sent_after_text',
+      detail: { count: imageResults.length,
+        provider_sent_ids: imageResults.map((r) => r.provider_message_id || null),
+        delivery: 'server_ack_only' } });
+  }
+
+  try {
+    const cardResult = await send({ phone, message: text, cards, remoteJid });
+    if (!cardResult || cardResult.ok === false) {
+      throw Object.assign(
+        new Error(cardResult?.message || cardResult?.error || 'send_failed'),
+        { code: cardResult?.code || null });
+    }
+    await audit({ ...auditCtx, event: 'card_sent_after_text',
+      detail: { provider_sent_id: cardResult.provider_message_id || null,
+        delivery: 'server_ack_only' } });
+    return { result: textResult, imageResults, cardResult,
+      channel: imageResults.length
+        ? 'text+card-images+interactive' : 'text+interactive' };
+  } catch (e) {
+    await audit({ ...auditCtx, event: 'card_failed_text_delivered',
+      detail: { error: e.message, code: e.code || null } });
+    return { result: textResult, imageResults,
+      channel: imageResults.length ? 'text+card-images' : 'text_fallback' };
+  }
 }
 
 async function listDrafts({ status = null, phone = null, limit = 100 } = {}) {
@@ -1026,7 +1086,7 @@ async function processMessage({
   phone, text, providerMessageId = null, incomingMessageId = null,
   accountType = 'unknown', businessProfile = null, sender = null,
   simulated = false, actorUserId = null, now = new Date(),
-  selectionId = null,
+  selectionId = null, remoteJid = null,
 } = {}) {
   const cleanPhone = String(phone || '').replace(/\D/g, '').slice(0, 32);
   // A card tap may arrive with only a selection id (display text is
@@ -1526,7 +1586,7 @@ async function processMessage({
     // No catalogue picture -> elegant generated name card (deep
     // green, white writing). Real image always wins; failure = no
     // image, never a blocked reply.
-    await botCardImage.attachGeneratedCardImages(cardPayload, {
+    await botCardImage.attachFullCardImages(cardPayload, {
       storeLabel: settings.store_name || 'City Pharmacy',
     });
     facts.cards = cardPayload;
@@ -1611,7 +1671,7 @@ async function processMessage({
   // interactive; explicit unsupported falls back to numbered text.
   try {
     const { result, channel } = await sendBotReply({
-      sender, phone: cleanPhone, text: finalText, cards: cardPayload,
+      sender, phone: cleanPhone, text: finalText, cards: cardPayload, remoteJid,
       auditCtx: { draftId, phone: cleanPhone,
         providerMessageId: providerId, intent, language, facts, actorUserId },
     });
@@ -1724,7 +1784,7 @@ async function buildPrescriptionCards(facts, language, providerId, settings, fin
     fallbackText: finalText,
   });
   if (payload) {
-    await botCardImage.attachGeneratedCardImages(payload, {
+    await botCardImage.attachFullCardImages(payload, {
       storeLabel: settings.store_name || 'City Pharmacy',
     });
   }
@@ -1735,7 +1795,7 @@ async function processPrescriptionMessage({
   phone, caption = '', providerMessageId = null, incomingMessageId = null,
   mediaPath = null, mediaMime = null, imageBuffer = null, ocrLines = null,
   accountType = 'unknown', sender = null, simulated = false,
-  actorUserId = null, now = new Date(),
+  actorUserId = null, now = new Date(), remoteJid = null,
 } = {}) {
   const cleanPhone = String(phone || '').replace(/\D/g, '').slice(0, 32);
   if (!cleanPhone) return { ok: false, decision: 'ignored_empty' };
@@ -1914,7 +1974,7 @@ async function processPrescriptionMessage({
   if (autoEligible) {
     try {
       const { result, channel } = await sendBotReply({
-        sender, phone: cleanPhone, text: draftText, cards: cardPayload,
+        sender, phone: cleanPhone, text: draftText, cards: cardPayload, remoteJid,
         auditCtx: { draftId, phone: cleanPhone, providerMessageId: providerId,
           intent: 'prescription_photo', language, facts, actorUserId },
       });
@@ -1949,7 +2009,7 @@ async function processPrescriptionMessage({
     try {
       const ack = withDisclosure(botRx.acknowledgement(language), settings, language);
       const { result } = await sendBotReply({
-        sender, phone: cleanPhone, text: ack, cards: null,
+        sender, phone: cleanPhone, text: ack, cards: null, remoteJid,
         auditCtx: { draftId, phone: cleanPhone, providerMessageId: providerId,
           intent: 'prescription_photo', language, facts, actorUserId },
       });
@@ -2183,9 +2243,23 @@ async function approveDraft(id, { text = null, accountType = 'unknown',
       settings, draft.language);
   }
   let result; let channel = 'text';
+  let remoteJid = null;
+  try {
+    const [[msg]] = await pool.query(
+      'SELECT remote_jid FROM whatsapp_messages WHERE id = ? LIMIT 1',
+      [draft.incoming_message_id || 0]).catch(() => [[]]);
+    remoteJid = msg?.remote_jid || null;
+    if (!remoteJid) {
+      const [[contact]] = await pool.query(
+        'SELECT remote_jid FROM whatsapp_contacts WHERE phone = ? LIMIT 1',
+        [draft.phone]).catch(() => [[]]);
+      remoteJid = contact?.remote_jid || null;
+    }
+  } catch (_) { remoteJid = null; }
+  if (!/^\d+@(lid|s\.whatsapp\.net)$/.test(String(remoteJid || ''))) remoteJid = null;
   try {
     ({ result, channel } = await sendBotReply({
-      sender, phone: draft.phone, text: sendText, cards,
+      sender, phone: draft.phone, text: sendText, cards, remoteJid,
       auditCtx: { draftId: draft.id, phone: draft.phone,
         providerMessageId: draft.provider_message_id,
         intent: draft.intent, language: draft.language,

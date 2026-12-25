@@ -29,6 +29,7 @@
  *                            outbox pending/dead counts + last error, skip counters
  *   POST /pair-code      -> Request 8-digit phone number pairing code { phone: "923001234567" }
  *   POST /send-text      -> Send a text message { phone, text }
+ *   POST /send-image     -> Send normal image message { phone, image_base64, image_mime, caption }
  *   POST /send-interactive -> Send native-flow product cards { phone, message, cards, content, header_image? }
  *   POST /send-document  -> Send actual PDF Buffer + caption { phone, filename, document_base64, caption }
  *   POST /refresh-profile-photo -> Re-fetch a contact's profile picture { phone } (force, 200 + ok:false when hidden/missing)
@@ -2343,6 +2344,69 @@ const server = http.createServer(async (req, res) => {
   }
 
 
+  // Send a normal image message (elegant product card). Ordinary
+  // image messages render on every WhatsApp client, unlike native-
+  // flow interactive cards which can be silently dropped.
+  if (req.method === "POST" && pathname === "/send-image") {
+    try {
+      const body = await parseJsonBody(req);
+      const rawPhone = String(body.phone || body.to || "").replace(/\D+/g, "");
+      const caption = String(body.caption || body.message || "").slice(0, 1024);
+      let base64Data = String(body.image_base64 || "").trim();
+      const mime = ["image/png", "image/jpeg", "image/webp"]
+        .includes(body.image_mime) ? body.image_mime : "image/png";
+      if (!rawPhone && !String(body.jid || "").trim()) {
+        sendJson(res, 422, { ok: false, message: "Recipient phone number is required." });
+        return;
+      }
+      if (!base64Data) {
+        sendJson(res, 422, { ok: false, code: "card_image_missing",
+          message: "Card image content is required." });
+        return;
+      }
+      if (accountType === "personal") {
+        sendJson(res, 422, { ok: false, status: connectionStatus, account_type: accountType, message: PERSONAL_ACCOUNT_MESSAGE });
+        return;
+      }
+      if (connectionStatus !== "connected" || !sock) {
+        sendJson(res, 422, { ok: false, status: connectionStatus,
+          message: "Built-in Free WhatsApp Agent is not linked yet. Open Settings -> WhatsApp API and scan the QR code with your phone." });
+        return;
+      }
+      if (accountDetectionPending) {
+        sendJson(res, 422, { ok: false, status: connectionStatus, message: "Verifying the WhatsApp Business account — try again in a few seconds." });
+        return;
+      }
+      if (base64Data.includes(",")) base64Data = base64Data.split(",").pop();
+      const imageBuffer = Buffer.from(base64Data, "base64");
+      if (!imageBuffer.length || imageBuffer.length > 5 * 1024 * 1024) {
+        sendJson(res, 422, { ok: false, code: "card_image_invalid",
+          message: "Card image is empty or too large." });
+        return;
+      }
+      const resolved = await resolveSendTarget({ phone: rawPhone, jid: body.jid });
+      if (resolved.error) {
+        sendJson(res, 422, { ok: false, message: resolved.error });
+        return;
+      }
+      const sentMsg = await sock.sendMessage(resolved.jid, {
+        image: imageBuffer, mimetype: mime, caption,
+      });
+      rememberMessage(sentMsg);
+      sendJson(res, 200, {
+        ok: true, sent: true, channel: "image",
+        delivery: "server_ack_only",
+        message_id: sentMsg?.key?.id || null, recipient: resolved.jid,
+      });
+    } catch (err) {
+      sendJson(res, 500, {
+        ok: false,
+        message: `Failed to send card image via Local WhatsApp Agent: ${err?.message || err}`,
+      });
+    }
+    return;
+  }
+
   // Send interactive product cards (AI reply assistant). Native-flow
   // interactiveMessage via relayMessage with the biz/interactive
   // additional node WhatsApp clients require to render buttons/list.
@@ -2442,8 +2506,13 @@ const server = http.createServer(async (req, res) => {
         }],
       });
       rememberMessage(msg);
+      // relayMessage resolving = server ack only. Native-flow cards
+      // can still be silently dropped/not rendered by the customer's
+      // phone, so this is NEVER reported as delivered; delivery is
+      // proven only by a later delivered/read receipt.
       sendJson(res, 200, {
         ok: true, sent: true, channel: "interactive",
+        delivery: "server_ack_only",
         message_id: msg.key?.id || null, recipient: targetJid,
       });
     } catch (err) {

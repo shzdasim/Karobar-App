@@ -84,7 +84,8 @@ process.env.NO_PROXY = '127.0.0.1,localhost';
 delete process.env.BOOKER_FIREBASE_KEY_PATH;
 
 const stub = { server: null, sendCalls: 0, accountType: 'business',
-  interactiveCalls: [], interactiveFail: false };
+  interactiveCalls: [], interactiveFail: false,
+  imageCalls: [], imageFail: false, events: [] };
 function stubHandler(req, res) {
   const sendJson = (code, obj) => {
     res.writeHead(code, { 'Content-Type': 'application/json' });
@@ -111,6 +112,7 @@ function stubHandler(req, res) {
     req.on('end', () => {
       const parsed = JSON.parse(body || '{}');
       stub.interactiveCalls.push(parsed);
+      stub.events.push('interactive');
       if (stub.interactiveFail) {
         return sendJson(501, { ok: false, code: 'interactive_unsupported',
           message: 'Stub: interactive unsupported.' });
@@ -121,8 +123,27 @@ function stubHandler(req, res) {
     });
     return;
   }
+  if (req.method === 'POST' && req.url === '/send-image') {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      const parsed = JSON.parse(body || '{}');
+      stub.imageCalls.push(parsed);
+      stub.events.push('image');
+      if (stub.imageFail) {
+        return sendJson(500, { ok: false, code: 'card_image_failed',
+          message: 'Stub: card image failed.' });
+      }
+      return sendJson(200, { ok: true, sent: true, channel: 'image',
+        delivery: 'server_ack_only',
+        message_id: `STUB-IMG-${stub.imageCalls.length}`,
+        recipient: `${parsed.phone}@s.whatsapp.net` });
+    });
+    return;
+  }
   if (req.method === 'POST' && (req.url === '/send-text' || req.url === '/send-document')) {
     stub.sendCalls += 1;
+    stub.events.push('text');
     let body = '';
     req.on('data', (c) => { body += c; });
     req.on('end', () => sendJson(200, {
@@ -432,7 +453,8 @@ test('auto-send only ticked safe intent in auto mode; unsafe never', async () =>
   const stubBefore = stub.sendCalls;
   const auto = await simulate('923006666661', 'Panadol Extra available hai? price kya hai?');
   assert.equal(auto.decision, 'auto_sent');
-  assert.equal(auto.simulated_sent.length, 1);
+  assert.equal(auto.simulated_sent.length, 3); // text, card image, buttons
+  assert.equal(auto.simulated_sent[0].channel, 'text');
   assert.equal(stub.sendCalls, stubBefore, 'simulate must never send real WhatsApp');
   const notTicked = await simulate('923006666662', 'shop timing kya hai?');
   assert.equal(notTicked.decision, 'draft');
@@ -684,11 +706,12 @@ test('product cards: ambiguous Panadol list, approve sends interactive, tap reso
   const extra = payload.cards.find((c) => c.name === 'Panadol Extra');
   assert.equal(extra.has_image, true);
   assert.match(extra.image_preview_url, /\/storage\/uploads\/panadol-extra\.png/);
+  assert.match(extra.card_image_preview_url, /wa-bot-cards\/full-/);
   const noImage = payload.cards.find((c) => c.name !== 'Panadol Extra');
   // No catalogue picture -> generated green name card, previewable.
-  assert.equal(noImage.has_image, true);
-  assert.equal(noImage.generated_image, true);
-  assert.match(noImage.image_preview_url, /wa-bot-cards/);
+  assert.equal(noImage.has_image, false);
+  assert.equal(noImage.has_card_image, true);
+  assert.match(noImage.card_image_preview_url, /wa-bot-cards\/full-/);
   // Native-flow shape + WhatsApp limits.
   const content = cards.toNativeFlowContent(payload);
   const btn = content.interactiveMessage.nativeFlowMessage.buttons[0];
@@ -700,12 +723,22 @@ test('product cards: ambiguous Panadol list, approve sends interactive, tap reso
     assert.ok(row.description.length <= 72, row.description);
     assert.match(row.id, /^kb1:[a-f0-9]+:view:\d+$/);
   }
-  // Approve (unedited) sends the interactive payload to the stub.
+  // Approve (unedited): text first, elegant card images second,
+  // interactive list last (enhancement only).
   const intBefore = stub.interactiveCalls.length;
+  const imgBefore = stub.imageCalls.length;
+  const eventsBefore = stub.events.length;
   const approved = await api(`/api/whatsapp/bot/drafts/${amb.draft.id}/approve`,
     { method: 'POST', token: bearer, body: {} });
   assert.equal(approved.status, 200, JSON.stringify(approved.json));
   assert.equal(stub.interactiveCalls.length, intBefore + 1);
+  assert.equal(stub.imageCalls.length,
+    imgBefore + Math.min(payload.cards.length, 4));
+  assert.deepEqual(stub.events.slice(eventsBefore),
+    ['text', ...Array(Math.min(payload.cards.length, 4)).fill('image'),
+      'interactive']);
+  assert.ok(stub.imageCalls.at(-1).image_base64.length > 1000);
+  assert.match(stub.imageCalls.at(-1).caption, /choose karne ke liye \d+ likhein/);
   const sentPayload = stub.interactiveCalls.at(-1);
   assert.equal(sentPayload.cards.token, payload.token);
   assert.ok(sentPayload.content.interactiveMessage);
@@ -764,9 +797,9 @@ test('single exact card, unavailable alternative cards, controlled has no card, 
   const bcards = brufen.draft.facts.cards.cards;
   assert.equal(bcards[0].availability, 'Not Available');
   // No catalogue picture -> generated deep-green name card image.
-  assert.equal(bcards[0].has_image, true);
-  assert.equal(bcards[0].generated_image, true);
-  assert.match(bcards[0].image_path, /^wa-bot-cards\//);
+  assert.equal(bcards[0].has_image, false);
+  assert.equal(bcards[0].has_card_image, true);
+  assert.match(bcards[0].card_image_path, /^wa-bot-cards\/full-/);
   assert.ok(bcards[0].actions.some((a) => a.action === 'alternative'));
   const altCard = bcards.find((c) => c.is_alternative);
   assert.ok(altCard, 'alternative rides as its own card');
@@ -790,11 +823,12 @@ test('single exact card, unavailable alternative cards, controlled has no card, 
   assert.match(urdu.draft.facts.cards.cards[0].actions[0].label, /تفصیل/);
 });
 
-test('interactive unsupported falls back to numbered text; auto-send cards only when ticked+complete', async () => {
+test('numbered text always delivered first; cards enhancement only (silent-drop proof)', async () => {
   // Approve path: stub refuses interactive -> text fallback sent.
   const amb = await simulate('923010202026', 'Panadol available hai?');
   assert.ok(amb.draft.facts.cards);
   const textBefore = stub.sendCalls;
+  const imgBefore2 = stub.imageCalls.length;
   stub.interactiveFail = true;
   const approved = await api(`/api/whatsapp/bot/drafts/${amb.draft.id}/approve`,
     { method: 'POST', token: bearer, body: {} });
@@ -802,17 +836,26 @@ test('interactive unsupported falls back to numbered text; auto-send cards only 
   assert.equal(approved.status, 200, JSON.stringify(approved.json));
   assert.equal(approved.json.draft.status, 'approved_sent');
   assert.equal(stub.sendCalls, textBefore + 1, 'numbered text fallback sent');
+  assert.ok(stub.imageCalls.length > imgBefore2,
+    'card images still delivered when buttons fail');
   const audit = await api('/api/whatsapp/bot/audit?limit=200', { token: bearer });
-  assert.ok((audit.json.audit || []).some((a) => a.event === 'card_fallback_text'));
+  assert.ok((audit.json.audit || []).some((a) => a.event === 'card_failed_text_delivered'));
 
   // Auto-send: complete single product + tick -> cards auto-sent.
   await saveSettings({ wa_bot_mode: 'auto', wa_bot_auto_product: '1' });
   const auto = await simulate('923010202027',
     'Panadol Extra available hai? price kya hai?');
   assert.equal(auto.decision, 'auto_sent');
-  assert.equal(auto.simulated_sent.length, 1);
-  assert.equal(auto.simulated_sent[0].channel, 'interactive');
-  assert.ok(auto.simulated_sent[0].cards);
+  // Text FIRST (guaranteed), cards second (enhancement): a silent
+  // native-flow drop can never leave the customer with nothing.
+  assert.equal(auto.simulated_sent.length, 3);
+  assert.deepEqual(auto.simulated_sent.map((x) => x.channel),
+    ['text', 'image', 'interactive']);
+  assert.equal(auto.simulated_sent[0].cards, null);
+  assert.match(auto.simulated_sent[0].message, /Rs\. 25\.00/);
+  assert.match(auto.simulated_sent[1].image.image_path, /^wa-bot-cards\/full-/);
+  assert.match(auto.simulated_sent[1].image.caption, /Panadol Extra/);
+  assert.ok(auto.simulated_sent[2].cards);
   // Clarification never auto-sends, cards or not.
   const clar = await simulate('923010202028', 'Panadol available hai?');
   assert.equal(clar.decision, 'clarification');
@@ -822,10 +865,19 @@ test('interactive unsupported falls back to numbered text; auto-send cards only 
     'Panadol Extra available hai? price kya hai?', null,
     { interactive_fail: true });
   assert.equal(fb.decision, 'auto_sent');
-  assert.equal(fb.simulated_sent.length, 1);
-  assert.equal(fb.simulated_sent[0].channel, 'text');
-  assert.equal(fb.simulated_sent[0].cards, null);
+  assert.deepEqual(fb.simulated_sent.map((x) => x.channel),
+    ['text', 'image'], 'buttons fail, text + card image delivered');
   assert.match(fb.simulated_sent[0].message, /Rs\. 25\.00/);
+  // Image failure: text + buttons still go, audit records it.
+  const imgFb = await simulate('923010202034',
+    'Panadol Extra available hai? price kya hai?', null,
+    { image_fail: true });
+  assert.equal(imgFb.decision, 'auto_sent');
+  assert.deepEqual(imgFb.simulated_sent.map((x) => x.channel),
+    ['text', 'interactive']);
+  const audit2 = await api('/api/whatsapp/bot/audit?limit=200', { token: bearer });
+  assert.ok((audit2.json.audit || [])
+    .some((a) => a.event === 'card_image_failed_text_delivered'));
   await saveSettings({ wa_bot_mode: 'draft', wa_bot_auto_product: '0' });
 });
 
@@ -987,8 +1039,9 @@ test('prescription pharmacist edit + approve releases cards; auto gates strict',
     ],
   });
   assert.equal(auto.decision, 'auto_sent');
-  assert.equal(auto.simulated_sent.length, 1);
-  assert.ok(auto.simulated_sent[0].cards);
+  assert.deepEqual(auto.simulated_sent.map((x) => x.channel),
+    ['text', 'image', 'image', 'interactive']);
+  assert.ok(auto.simulated_sent.at(-1).cards);
   const autoDosage = await simulate('923011111123', '', null, {
     prescription_ocr_lines: [
       { text: 'Panadol 500mg Tab BD for 3 days', conf: 0.98 },

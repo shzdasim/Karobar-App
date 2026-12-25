@@ -77,46 +77,42 @@ Malik approval, push + build, full installer (sidecar), model
 download + speed/RAM test on Mac and shop PC, real WhatsApp
 acceptance on the shop number, and the ban-risk decision.
 
-## Clickable product cards (2026-12-25)
-- Product inquiries also carry tappable WhatsApp cards: several
-  matches = a single-select list (name, Available/Not Available,
-  unit/pack price per row); one exact product = a card with View
-  details / Order request / See alternative buttons. Tapping a card
-  replies with full details (availability, unit/pack price,
-  requested-quantity total, configured app offer) and next actions.
-  Stock quantity is never shown; controlled/prescription products
-  never get a card (human handoff).
-- Image: only the real catalogue image (`products.image`, approved
-  in Product Images) — never guessed. A single card carries it as
-  the WhatsApp header image; WhatsApp list rows cannot carry images,
-  so multi-product images show in the Karobar draft preview only.
-- Transport is Baileys native-flow interactive (unofficial link):
-  rendering is client-dependent (Android/iOS/Business versions
-  differ, some show only the body text). Every card message carries
-  the exact numbered-text fallback with the same choices; an
-  explicit interactive-unsupported failure sends that text
-  automatically (ambiguous failures never double-send). Real-phone
-  acceptance on the shop number is still owed before relying on
-  cards; numbered replies ("1", "doosra wala") always keep working.
-- Draft-approve: staff preview the exact cards above the inbox;
-  Approve sends the interactive payload, an edited reply sends as
-  text only. Clarification cards never auto-send; a complete
-  unambiguous product reply auto-sends cards only with Auto-send
+## Elegant product cards — reliable delivery (2026-12-25)
+- Malik live test proved Baileys native-flow cards can be
+  server-acked yet silently dropped by the customer's phone
+  (Karobar showed sent, mobile received nothing). Reliable order:
+  1. numbered/plain text first (guaranteed reply);
+  2. elegant full-card images as NORMAL WhatsApp image messages
+     (render on every client) — green header area (real catalogue
+     picture when one exists, otherwise product name typed in white
+     writing) over a white details area (name, Available/Not
+     Available, pack, exact unit/pack price, reply instruction;
+     stock quantity never shown; controlled products never get a
+     card);
+  3. interactive buttons/list last, enhancement only (View details /
+     Order request / See alternative; several matches = single-
+     select list). Tapping replies with full details and next
+     actions; numbered replies ("1", "doosra wala") always work.
+- Multiple products: individual numbered card images for the top 4
+  choices (anti-spam limit); any further choices ride in the
+  numbered text/list. Single product: one card image + buttons +
+  text. Captions repeat name/availability/price/instruction.
+- Card images are generated locally (sharp), cached in
+  storage/wa-bot-cards/ with a hash covering name/facts/language, so
+  changed prices get a fresh card. A bad catalogue picture falls
+  back to the white-name green header — never a fake photo, shop
+  logo not redrawn. Image/interactive failures are audited and can
+  never leave the customer with nothing (text already delivered).
+- Draft-approve: staff preview the exact card images above the
+  inbox; Approve sends text + card images + buttons, an edited
+  reply sends as text only. Clarification cards never auto-send; a
+  complete unambiguous product reply auto-sends only with Auto-send
   mode + the product tick. Taps are token-bound to the issuing
-  conversation, audited (selected product/message ids), and
-  duplicate taps are ignored; stale cards ask the customer to type
-  the name again instead of quoting.
-
-## Generated product card image (2026-12-25)
-- No catalogue picture -> elegant generated name card: deep City
-  green (#064E3B) background, white writing, product name typed on
-  it (strength/form/pack from the Karobar name, pack line when pack
-  size is not in the name), small City Pharmacy label, gold rule.
-  Never a fake product photo; shop logo not redrawn. Real catalogue
-  image always wins. Cached per product in storage/wa-bot-cards/
-  (hash of id+name+pack+label); no price/availability printed on
-  the image. Single card = WhatsApp header image; multi-product
-  list rows cannot carry images, draft preview shows thumbnails.
+  conversation, audited, duplicate taps ignored; stale cards ask
+  the customer to type the name again instead of quoting.
+- Real-phone acceptance on the shop number still owed after push/
+  build; delivery is proven only by delivered/read receipts, never
+  by the server ack.
 - Real-DB benchmark 2026-12-25 (scratch copy, 14,122 products):
   808 generated cases + 33 conversation/card cases, all pass after
   fixes (transposed-letter misspellings, fuzzy retrieval limits,

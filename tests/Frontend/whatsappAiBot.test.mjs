@@ -95,9 +95,9 @@ test('settings form partition: whatsapp group only, defaults OFF/draft', () => {
 
 test('draft approval previews exact product cards with fallback note', () => {
   for (const text of ['ProductCardsPreview', 'wa-bot-cards-preview',
-    'Product cards for WhatsApp', 'Customer taps a card in WhatsApp',
-    'numbered text is sent', 'Edited reply sends as text only',
-    'image_preview_url', 'Alternative option']) {
+    'Product cards for WhatsApp', 'Sent as card images in WhatsApp',
+    'Numbered text is always sent first', 'Edited reply sends as text only',
+    'card_image_preview_url', 'Alternative option']) {
     assert.ok(drafts.includes(text), text);
   }
 });
