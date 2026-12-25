@@ -38,6 +38,7 @@ import { usePermissions } from "@/api/usePermissions";
 import WhatsAppInbox from "@/components/WhatsAppInbox.jsx";
 import { startVisibilityPoll } from "@/utils/visibilityPoll.js";
 import WhatsAppSettingsTab from "@/components/WhatsAppSettingsTab.jsx";
+import WhatsAppBotDrafts from "@/components/WhatsAppBotDrafts.jsx";
 // Email (SMTP) settings live in global Settings (Malik, 2026-12-25).
 // Outer module tabs: WhatsApp | Settings. The WhatsApp tab keeps the
 // iPhone Updates/Calls/Tools/Chats bar; Settings is WhatsApp-only.
@@ -223,8 +224,9 @@ export default function WhatsApp() {
           <div className="wa-page-column"><WhatsAppToolsTab onNavigateTab={selectTab} /></div>
         </WaTabPanel>
       )}
-      <WaTabPanel active={activeTab === "chats"} direction={tabDirection} testId="whatsapp-page-chats" className="wa-page-panel overflow-hidden bg-white dark:bg-black">
-        <WhatsAppInbox className="h-full min-h-0"
+      <WaTabPanel active={activeTab === "chats"} direction={tabDirection} testId="whatsapp-page-chats" className="wa-page-panel overflow-hidden flex flex-col bg-white dark:bg-black">
+        <WhatsAppBotDrafts />
+        <WhatsAppInbox className="min-h-0 flex-1"
           initialPhone={requestedPhone}
           historySync={agentStatus?.history_sync ?? null}
         />

@@ -64,4 +64,15 @@ if (!fs.existsSync(exe)) {
 }
 if (!fs.existsSync(exe)) { console.error(`Sidecar exe missing after extract: ${exe}`); process.exit(1); }
 if (!key.startsWith('win32')) fs.chmodSync(exe, 0o755);
+// WhatsApp AI reply assistant (2026-12-25) runs llama-server from the
+// same pinned bundle (text-only Qwen rewording, idle-killed). The
+// archive already contains it; make it executable and say plainly if
+// a future archive ever drops it (bot then uses template wording).
+const serverExe = path.join(dest, key.startsWith('win32') ? 'llama-server.exe' : 'llama-server');
+if (fs.existsSync(serverExe)) {
+  if (!key.startsWith('win32')) fs.chmodSync(serverExe, 0o755);
+  console.log(`WhatsApp bot sidecar ready: ${serverExe}`);
+} else {
+  console.warn(`llama-server missing in sidecar bundle: ${serverExe} (WhatsApp bot will use standard wording)`);
+}
 console.log(`Smart OCR sidecar ready: ${exe}`);

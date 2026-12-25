@@ -11,6 +11,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
+const localAiLock = require('../localAiLock');
 
 const MODEL_FILES = [
   {
@@ -374,6 +375,12 @@ async function runSmartRead(imageBuffer, { timeoutMs = 10 * 60 * 1000, ramGateFn
   if (!modelPresent()) throw new Error('Smart OCR model is not downloaded yet.');
   const gate = ramGateFn();
   if (!gate.ok) throw new Error(gate.reason);
+  // One local AI model at a time (shared with the WhatsApp reply
+  // assistant): preempt the chat sidecar — it falls back to
+  // templates — so MiniCPM and Qwen are never resident together.
+  if (!(await localAiLock.acquireWithPreempt('smart-ocr'))) {
+    throw new Error('Another AI job is running right now.');
+  }
   running = true;
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'karobar-smart-ocr-'));
   const imagePath = path.join(tmp, 'page.jpg');
@@ -417,6 +424,7 @@ async function runSmartRead(imageBuffer, { timeoutMs = 10 * 60 * 1000, ramGateFn
     });
   } finally {
     running = false;
+    localAiLock.release('smart-ocr');
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {}
   }
 }

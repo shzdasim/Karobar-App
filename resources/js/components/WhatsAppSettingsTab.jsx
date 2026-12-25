@@ -25,6 +25,7 @@ import { IconDownload as ArrowDownOnSquareIcon, IconSettings as Cog6ToothIcon } 
 import { usePermissions } from "@/api/usePermissions";
 import WhatsAppSetting from "@/components/settings/WhatsAppSetting.jsx";
 import WhatsAppBusinessSettings from "./WhatsAppBusinessSettings.jsx";
+import WhatsAppBotSettings from "./WhatsAppBotSettings.jsx";
 import { fileToBase64, waAction, waErrorMessage, waInputCls, waLabelCls } from "./WhatsAppActionMenus.jsx";
 import { WaGroupedRow, WaIcon, WaNavScreen, WaSheet, WaSwitch } from "./WhatsAppIos.jsx";
 import WhatsAppAvatar from "./WhatsAppAvatar.jsx";
@@ -416,6 +417,7 @@ export default function WhatsAppSettingsTab({ onNavigateTab, onOpenTools } = {})
   const scrollToSection = (id) => {
     const map = {
       "wa-settings-business": "business",
+      "wa-settings-bot": "bot",
       "wa-settings-communities": "communities",
       "wa-settings-linked-device": "linked",
       "wa-settings-account": "account",
@@ -479,6 +481,9 @@ export default function WhatsAppSettingsTab({ onNavigateTab, onOpenTools } = {})
   };
 
   const SUBPAGES = {
+    bot: { title: "AI reply assistant", body: (
+      <WhatsAppBotSettings canUpdate={canUpdateSettings} />
+    ) },
     business: { title: "Business profile", body: (<>
       <WhatsAppBusinessSettings canUpdate={canUpdateSettings} />
       <WhatsAppWholeSettings canUpdate={canUpdateSettings} only="profile-photo" />
@@ -535,6 +540,9 @@ export default function WhatsAppSettingsTab({ onNavigateTab, onOpenTools } = {})
           testId="whatsapp-settings-advertise" onClick={() => setSheet("advertise")} />
         <WaToolRow icon="document" label="Manage ads" subtitle="Ads run in Meta Ads Manager"
           testId="whatsapp-settings-manage-ads" onClick={() => setSheet("manage-ads")} />
+        <WaToolRow icon="chats" label="AI reply assistant" subtitle="Draft replies you approve — off by default"
+          testId="whatsapp-settings-bot"
+          onClick={() => scrollToSection("wa-settings-bot")} />
         <WaToolRow icon="settings" label="Business tools" subtitle="Catalog, broadcasts, lists and more"
           testId="whatsapp-settings-business-tools" onClick={openTools} />
         <WaToolRow icon="broadcast" label="Business broadcasts" subtitle="Send a message to many customers"

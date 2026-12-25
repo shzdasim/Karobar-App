@@ -1,6 +1,7 @@
 // WhatsApp CRM Phase 1 routes — minimal store + read path + minimal inbox
-// (conversations list + thread read + reply via /send). No AI, no
-// assignment, no labels — those are Phase 2 and not approved.
+// (conversations list + thread read + reply via /send). The Phase 1 AI
+// reply assistant (Malik, 2026-12-25) lives in services/whatsappBot.js:
+// default OFF, draft-approve, Business-only; see /bot/* routes below.
 //
 // Mounted at /api/whatsapp BEFORE the /api-wide auth routers in index.js
 // (same pattern as /api/booker): the sidecar events endpoint below carries
@@ -17,6 +18,8 @@ const { pool } = require('../db');
 const { authMiddleware, requirePerm } = require('../auth');
 const { paginate, pageParams, validationError, serialize } = require('../helpers');
 const whatsappAgent = require('../services/whatsappAgent');
+const whatsappBot = require('../services/whatsappBot');
+const whatsappBotModel = require('../services/whatsappBotModel');
 const {
   ensureLastMessageColumns, refreshContactLastMessage,
   refreshContactsLastMessage, refreshContactByProviderId,
@@ -459,6 +462,8 @@ function validateEvent(body) {
       reaction: typeof body.reaction === 'string' ? body.reaction.slice(0, 64) : null,
       messageType: str(body.message_type) || 'text',
       body: typeof body.body === 'string' ? body.body.slice(0, 65535) : null,
+      selectionId: typeof body.selection_id === 'string'
+        ? body.selection_id.slice(0, 200) : null,
       pushName: typeof body.push_name === 'string' ? body.push_name.slice(0, 255) : null,
       mediaPath: typeof body.media_path === 'string' ? body.media_path : null,
       mediaMime: typeof body.media_mime === 'string' ? body.media_mime : null,
@@ -655,6 +660,59 @@ router.post('/agent/events', async (req, res, next) => {
         )).catch(() => {});
       }
       await refreshLastMessageBestEffort(data.phone);
+      // AI reply assistant: live 1:1 inbound text only (never groups,
+      // status, history or media). Fire-and-forget so ingest latency
+      // and the counter never wait on classification/model work; the
+      // bot itself is default OFF and fails soft to a draft/handoff.
+      if (data.direction === 'inbound' && data.source !== 'history'
+        && !isGroupChat && !isStatusChat && data.phone
+        && ['image', 'document'].includes(data.messageType)
+        && data.mediaPath
+        && ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
+          .includes(String(data.mediaMime || ''))) {
+        // Prescription photo/document: bot reads it only when the
+        // prescription toggle is ON (default OFF, checked inside);
+        // fire-and-forget so OCR never blocks ingest/the counter.
+        const incomingId = result?.insertId || null;
+        setImmediate(async () => {
+          try {
+            const st = await whatsappAgent.getStatus().catch(() => null);
+            await whatsappBot.processPrescriptionMessage({
+              phone: data.phone,
+              caption: data.body || '',
+              providerMessageId: data.providerMessageId || null,
+              incomingMessageId: incomingId,
+              mediaPath: data.mediaPath,
+              mediaMime: data.mediaMime || null,
+              accountType: st?.account_type || 'unknown',
+            });
+          } catch (e) {
+            console.error(`[whatsapp-bot] prescription process failed: ${e?.message || e}`);
+          }
+        });
+      }
+      if (data.direction === 'inbound' && data.source !== 'history'
+        && !isGroupChat && !isStatusChat && data.phone
+        && (data.messageType === 'text' || data.selectionId)
+        && (String(data.body || '').trim() || data.selectionId)) {
+        const incomingId = result?.insertId || null;
+        setImmediate(async () => {
+          try {
+            const st = await whatsappAgent.getStatus().catch(() => null);
+            await whatsappBot.processMessage({
+              phone: data.phone,
+              text: data.body,
+              selectionId: data.selectionId || null,
+              providerMessageId: data.providerMessageId || null,
+              incomingMessageId: incomingId,
+              accountType: st?.account_type || 'unknown',
+              businessProfile: st?.business_profile || null,
+            });
+          } catch (e) {
+            console.error(`[whatsapp-bot] process failed: ${e?.message || e}`);
+          }
+        });
+      }
       return res.json({ ok: true, stored: true, duplicate: false, id: result?.insertId || null });
     } catch (err) {
       if (err?.errno === 1062) {
@@ -2250,6 +2308,206 @@ router.post('/contacts/:phone/refresh-photo', requirePerm('whatsapp.view'), asyn
   } catch (e) {
     next(e);
   }
+});
+
+// ---------------------------------------------------------------------------
+// AI reply assistant Phase 1 (2026-12-25). Draft-approve by default;
+// auto-send only for ticked safe intents in auto mode. Simulate uses a
+// capturing sender — it can NEVER send a real WhatsApp message.
+// ---------------------------------------------------------------------------
+async function botAccount() {
+  const st = await whatsappAgent.getStatus().catch(() => null);
+  return {
+    accountType: st?.account_type || 'unknown',
+    businessProfile: st?.business_profile || null,
+  };
+}
+function botError(res, e) {
+  return res.status(e.status || 500).json({ ok: false, message: e.message });
+}
+
+router.get('/bot/status', requirePerm('whatsapp.view'), async (req, res, next) => {
+  try {
+    const { accountType } = await botAccount();
+    res.json({ ok: true, ...(await whatsappBot.botStatus(accountType)) });
+  } catch (e) { next(e); }
+});
+
+router.get('/bot/drafts', requirePerm('whatsapp.view'), async (req, res, next) => {
+  try {
+    const drafts = await whatsappBot.listDrafts({
+      status: req.query.status || null,
+      phone: req.query.phone || null,
+      limit: req.query.limit || 100,
+    });
+    res.json({ ok: true, drafts });
+  } catch (e) { next(e); }
+});
+
+router.get('/bot/audit', requirePerm('whatsapp.view'), async (req, res, next) => {
+  try {
+    await whatsappBot.ensureBotSchema();
+    const limit = Math.max(1, Math.min(500, Number(req.query.limit) || 100));
+    const [rows] = await pool.query(
+      `SELECT * FROM whatsapp_bot_audit ORDER BY id DESC LIMIT ${limit}`);
+    res.json({ ok: true, audit: rows || [] });
+  } catch (e) { next(e); }
+});
+
+// Test a message safely: same engine, capturing sender, no real send.
+router.post('/bot/simulate', requirePerm('whatsapp.manage'), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const phone = String(b.phone || '').replace(/\D/g, '');
+    const text = String(b.text || '').trim();
+    const selectionId = typeof b.selection_id === 'string'
+      ? b.selection_id.slice(0, 200) : null;
+    const rxOcrLines = Array.isArray(b.prescription_ocr_lines)
+      ? b.prescription_ocr_lines.slice(0, 200).map((l) => ({
+        text: String(l?.text || '').slice(0, 300),
+        conf: Math.max(0, Math.min(1, Number(l?.conf ?? 0.95))),
+      })).filter((l) => l.text)
+      : null;
+    if (!phone || (!text && !selectionId && !rxOcrLines?.length)) {
+      return res.status(422).json({ ok: false, message: 'phone and text are required.' });
+    }
+    const { accountType, businessProfile } = await botAccount();
+    const sent = [];
+    const capturingSender = async ({ phone: p, message, cards }) => {
+      if (cards && b.interactive_fail) {
+        return { ok: false, code: 'interactive_unsupported',
+          message: 'Simulated: interactive cards unsupported.' };
+      }
+      sent.push({ phone: p, message, cards: cards || null,
+        channel: cards ? 'interactive' : 'text' });
+      return { ok: true, status: 'simulated',
+        channel: cards ? 'interactive' : 'text',
+        provider_message_id: `SIM-${sent.length}`,
+        recorded_message_id: null };
+    };
+    if (rxOcrLines?.length) {
+      const out = await whatsappBot.processPrescriptionMessage({
+        phone, caption: text, ocrLines: rxOcrLines,
+        providerMessageId: b.provider_message_id
+          || `sim-rx-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        accountType, simulated: true,
+        actorUserId: req.user?.id || null,
+        sender: capturingSender,
+      });
+      return res.json({ ok: true, ...out, simulated_sent: sent });
+    }
+    const out = await whatsappBot.processMessage({
+      phone, text, selectionId,
+      providerMessageId: b.provider_message_id
+        || `sim-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+      accountType, businessProfile, simulated: true,
+      actorUserId: req.user?.id || null,
+      sender: async ({ phone: p, message, cards }) => {
+        if (cards && b.interactive_fail) {
+          return { ok: false, code: 'interactive_unsupported',
+            message: 'Simulated: interactive cards unsupported.' };
+        }
+        sent.push({ phone: p, message, cards: cards || null,
+          channel: cards ? 'interactive' : 'text' });
+        return { ok: true, status: 'simulated',
+          channel: cards ? 'interactive' : 'text',
+          provider_message_id: `SIM-${sent.length}`,
+          recorded_message_id: null };
+      },
+    });
+    res.json({ ok: true, ...out, simulated_sent: sent });
+  } catch (e) { return botError(res, e); }
+});
+
+router.post('/bot/drafts/:id/approve', requirePerm('whatsapp.manage'), async (req, res) => {
+  try {
+    const { accountType } = await botAccount();
+    const draft = await whatsappBot.approveDraft(Number(req.params.id), {
+      text: req.body?.text || null, accountType,
+      actorUserId: req.user?.id || null,
+    });
+    res.json({ ok: true, draft });
+  } catch (e) { return botError(res, e); }
+});
+
+router.post('/bot/drafts/:id/prescription-lines', requirePerm('whatsapp.manage'), async (req, res) => {
+  try {
+    const draft = await whatsappBot.updatePrescriptionDraft(Number(req.params.id), {
+      lines: Array.isArray(req.body?.lines) ? req.body.lines.slice(0, 50) : [],
+      addProductIds: Array.isArray(req.body?.add_product_ids)
+        ? req.body.add_product_ids.slice(0, 20) : [],
+      actorUserId: req.user?.id || null,
+    });
+    res.json({ ok: true, draft });
+  } catch (e) { return botError(res, e); }
+});
+
+router.post('/bot/drafts/:id/reject', requirePerm('whatsapp.manage'), async (req, res) => {
+  try {
+    const draft = await whatsappBot.rejectDraft(Number(req.params.id), {
+      actorUserId: req.user?.id || null,
+    });
+    res.json({ ok: true, draft });
+  } catch (e) { return botError(res, e); }
+});
+
+router.post('/bot/drafts/:id/takeover', requirePerm('whatsapp.manage'), async (req, res) => {
+  try {
+    const draft = await whatsappBot.takeoverDraft(Number(req.params.id), {
+      actorUserId: req.user?.id || null,
+    });
+    res.json({ ok: true, draft });
+  } catch (e) { return botError(res, e); }
+});
+
+router.post('/bot/conversations/:phone/takeover', requirePerm('whatsapp.manage'), async (req, res) => {
+  try {
+    const phone = String(req.params.phone || '').replace(/\D/g, '');
+    await whatsappBot.setTakeover(phone, true, req.user?.id || null);
+    res.json({ ok: true, phone, human_takeover: true });
+  } catch (e) { return botError(res, e); }
+});
+
+router.post('/bot/conversations/:phone/resume', requirePerm('whatsapp.manage'), async (req, res) => {
+  try {
+    const phone = String(req.params.phone || '').replace(/\D/g, '');
+    await whatsappBot.setTakeover(phone, false, req.user?.id || null);
+    res.json({ ok: true, phone, human_takeover: false });
+  } catch (e) { return botError(res, e); }
+});
+
+// Kill switch: immediate. Stops the model sidecar in the same request.
+router.post('/bot/kill-switch', requirePerm('setting.update'), async (req, res) => {
+  try {
+    const on = req.body?.on === true || req.body?.on === 1 || req.body?.on === '1';
+    await whatsappBot.ensureBotSchema();
+    await pool.query('UPDATE settings SET wa_bot_kill_switch = ? WHERE id = 1',
+      [on ? 1 : 0]);
+    if (on) whatsappBotModel.stopServer();
+    await whatsappBot.audit({
+      event: on ? 'kill_switch_on' : 'kill_switch_off',
+      actorUserId: req.user?.id || null,
+    });
+    const { accountType } = await botAccount();
+    res.json({ ok: true, ...(await whatsappBot.botStatus(accountType)) });
+  } catch (e) { return botError(res, e); }
+});
+
+router.post('/bot/model/download', requirePerm('setting.update'), async (req, res) => {
+  try {
+    whatsappBotModel.startDownload();
+    const settings = await whatsappBot.loadSettings();
+    res.json({ ok: true, model: whatsappBotModel.status(settings.wa_bot_model_enabled) });
+  } catch (e) { return botError(res, e); }
+});
+
+router.post('/bot/model/remove', requirePerm('setting.update'), async (req, res) => {
+  try {
+    const out = whatsappBotModel.removeModel();
+    await whatsappBot.audit({ event: 'model_removed', actorUserId: req.user?.id || null });
+    const settings = await whatsappBot.loadSettings();
+    res.json({ ok: true, ...out, model: whatsappBotModel.status(settings.wa_bot_model_enabled) });
+  } catch (e) { return botError(res, e); }
 });
 
 router.WHATSAPP_ACTION_ALLOWLIST = WHATSAPP_ACTION_ALLOWLIST;

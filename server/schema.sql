@@ -442,7 +442,27 @@ CREATE TABLE IF NOT EXISTS settings (
   image_finder_endpoint VARCHAR(1024) NULL,
   image_finder_max_results INT NOT NULL DEFAULT 12,
   image_finder_max_bytes INT NOT NULL DEFAULT 5242880,
-  image_finder_trusted_domains TEXT NULL
+  image_finder_trusted_domains TEXT NULL,
+  wa_bot_enabled TINYINT(1) NOT NULL DEFAULT 0,
+  wa_bot_kill_switch TINYINT(1) NOT NULL DEFAULT 0,
+  wa_bot_mode VARCHAR(16) NOT NULL DEFAULT 'draft',
+  wa_bot_model_enabled TINYINT(1) NOT NULL DEFAULT 0,
+  wa_bot_auto_shop_info TINYINT(1) NOT NULL DEFAULT 0,
+  wa_bot_auto_app_offer TINYINT(1) NOT NULL DEFAULT 0,
+  wa_bot_auto_product TINYINT(1) NOT NULL DEFAULT 0,
+  wa_bot_auto_order_status TINYINT(1) NOT NULL DEFAULT 0,
+  wa_bot_auto_delivery TINYINT(1) NOT NULL DEFAULT 0,
+  wa_bot_prescription_enabled TINYINT(1) NOT NULL DEFAULT 0,
+  wa_bot_auto_prescription TINYINT(1) NOT NULL DEFAULT 0,
+  wa_bot_disclosure_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  wa_bot_disclosure_text TEXT NULL,
+  wa_bot_handoff_behavior VARCHAR(24) NOT NULL DEFAULT 'draft_notice',
+  wa_bot_rate_per_contact_hour INT NOT NULL DEFAULT 10,
+  wa_bot_rate_global_hour INT NOT NULL DEFAULT 60,
+  wa_bot_shop_hours TEXT NULL,
+  wa_bot_app_download_url VARCHAR(1024) NULL,
+  wa_bot_app_offer_text TEXT NULL,
+  wa_bot_delivery_info TEXT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS licenses (

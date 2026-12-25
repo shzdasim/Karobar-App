@@ -990,6 +990,97 @@ async function agentAction(payload) {
   };
 }
 
+
+// Interactive product cards (AI reply assistant). Sends the native-
+// flow payload through the sidecar; the numbered-text fallback is
+// the caller's job and happens ONLY on an explicit
+// interactive_unsupported result (never on an ambiguous failure,
+// which could double-send). Header image: a single card's real
+// catalogue image (products.image) is read from storage here and
+// uploaded by the sidecar; list rows cannot carry images on
+// WhatsApp, so multi-product cards show images in the Karobar draft
+// preview only. No image is ever guessed.
+function cardHeaderImage(cards) {
+  try {
+    const list = cards?.cards || [];
+    if (list.length !== 1) return null;
+    const rel = String(list[0].image_path || '').trim();
+    if (!rel) return null;
+    if (/^https:\/\//i.test(rel)) return { image_url: rel };
+    const root = process.env.KAROBAR_STORAGE_DIR
+      || path.join(ROOT_DIR, 'public', 'storage');
+    const clean = rel.replace(/^\/+/, '').replace(/^storage\//, '');
+    const resolved = path.resolve(root, clean);
+    if (!resolved.startsWith(path.resolve(root) + path.sep)) return null;
+    const st = fs.statSync(resolved);
+    if (!st.isFile() || st.size > 2 * 1024 * 1024) return null;
+    const ext = path.extname(resolved).toLowerCase();
+    const mime = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+      '.png': 'image/png', '.webp': 'image/webp' }[ext];
+    if (!mime) return null;
+    return {
+      image_base64: fs.readFileSync(resolved).toString('base64'),
+      image_mime: mime,
+    };
+  } catch { return null; }
+}
+
+async function sendWhatsAppInteractive({ phone, message, cards, jid = null }) {
+  const normalized = normalizePhone(phone);
+  if (!normalized) {
+    throw Object.assign(new Error('Valid phone number is required.'), { status: 422 });
+  }
+  let sendJid = typeof jid === 'string' && /^\d+@(lid|s\.whatsapp\.net)$/.test(jid) ? jid : null;
+  const [lidJid, status] = await Promise.all([
+    sendJid ? Promise.resolve(null) : getLatestLidJidForPhone(normalized).catch(() => null),
+    getStatus(),
+  ]);
+  if (!sendJid) sendJid = lidJid;
+  if (!(status.running && (status.connected || status.status === 'connected'))) {
+    return { ok: false, status: 'failed', code: 'interactive_unsupported',
+      message: 'WhatsApp agent is not connected for interactive cards.' };
+  }
+  const botCards = require('./whatsappBotCards');
+  const payload = {
+    phone: normalized,
+    message,
+    cards,
+    content: botCards.toNativeFlowContent(cards),
+    header_image: cardHeaderImage(cards),
+  };
+  if (sendJid) payload.jid = sendJid;
+  const res = await callAgent('/send-interactive',
+    { method: 'POST', body: payload, timeoutMs: 20000 });
+  if (res.ok && res.data?.ok) {
+    const providerMessageId = res.data?.message_id || null;
+    const recordedId = await recordOutboundMessage({
+      phone: normalized,
+      remoteJid: res.data?.recipient || sendJid || null,
+      body: message,
+      messageType: 'text',
+      providerMessageId,
+      status: 'sent',
+      error: null,
+    });
+    return { ok: true, status: 'sent', channel: 'interactive',
+      normalized_phone: normalized,
+      provider_message_id: providerMessageId,
+      recorded_message_id: recordedId };
+  }
+  const code = res.data?.code || null;
+  const reason = res.data?.message || res.error
+    || `Local WhatsApp agent error (${res.status || 'unreachable'})`;
+  if (code !== 'interactive_unsupported') {
+    await recordOutboundMessage({
+      phone: normalized, remoteJid: sendJid || null, body: message,
+      messageType: 'text', providerMessageId: null,
+      status: 'failed', error: reason,
+    });
+  }
+  return { ok: false, status: 'failed', code, message: reason,
+    normalized_phone: normalized };
+}
+
 async function resyncChatStates() {
   const res = await callAgent('/resync-app-state', { method: 'POST', body: {}, timeoutMs: 30000 });
   if (res.ok && res.data?.ok) return { ok: true, message: res.data.message };
@@ -1007,6 +1098,7 @@ module.exports = {
   logoutAgent,
   normalizePhone,
   sendWhatsAppMessage,
+  sendWhatsAppInteractive,
   refreshProfilePhoto,
   fetchOlderMessages,
   markChatRead,

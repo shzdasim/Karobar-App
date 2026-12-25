@@ -8,6 +8,8 @@ const { checkStringLengths } = require('../crud');
 const { testSmtp } = require('../services/mailer');
 const { testCubeAi } = require('../services/cubeAi');
 const whatsappAgent = require('../services/whatsappAgent');
+const whatsappBot = require('../services/whatsappBot');
+const whatsappBotModel = require('../services/whatsappBotModel');
 const { signedStorageUrl } = require('../services/signedUrls');
 const { invalidateSettingsCache } = require('../services/settingsCache');
 const {
@@ -138,6 +140,9 @@ const SETTING_DEFAULTS = {
   zakat_anniversary_date: null,
   // Home use HU-: manager PIN above this cost (owner exempt).
   home_issue_pin_threshold: 2000,
+  // WhatsApp AI reply assistant Phase 1 (2026-12-25): default OFF,
+  // draft-approve mode, every per-intent auto-send OFF.
+  ...whatsappBot.BOT_DEFAULTS,
 };
 
 
@@ -249,6 +254,8 @@ const EXTRA_SETTINGS_COLUMNS = [
   ['zakat_anniversary_date', 'TEXT NULL'],
   // Home use HU- (migration 2026-12-14-home-use).
   ['home_issue_pin_threshold', 'DECIMAL(15,2) NOT NULL DEFAULT 2000'],
+  // WhatsApp AI reply assistant (migration 2026-12-25-whatsapp-ai-bot).
+  ...whatsappBot.BOT_SETTING_COLUMNS,
 ];
 
 let cachedSettingsCols = null;
@@ -332,7 +339,9 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'zakat_metal_price_date', 'zakat_metal_price_source',
       'zakat_doubtful_percent', 'zakat_liabilities_mode',
       'zakat_include_advance_tax', 'zakat_anniversary_type',
-      'zakat_anniversary_date', 'home_issue_pin_threshold'];
+      'zakat_anniversary_date', 'home_issue_pin_threshold',
+      // WhatsApp AI reply assistant (WhatsApp page Settings tab only).
+      ...Object.keys(whatsappBot.BOT_DEFAULTS)];
     const updates = {};
     for (const k of allowed) {
       if (b[k] !== undefined) updates[k] = b[k];
@@ -687,6 +696,11 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'refill_enabled', 'refill_exclude_controlled', 'refill_exclude_antibiotics',
       'advance_tax_enabled', 'advance_tax_shop_atl', 'advance_tax_purchase_record','purchase_ocr_enabled','smart_ocr_enabled','purchase_tax_fields_enabled','purchase_tax_gst_default','purchase_tax_further_default','purchase_tax_adv_default','purchase_tax_fed_default','purchase_tax_wht_default',
       'zakat_enabled', 'zakat_include_advance_tax',
+      'wa_bot_enabled', 'wa_bot_kill_switch', 'wa_bot_model_enabled',
+      'wa_bot_auto_shop_info', 'wa_bot_auto_app_offer', 'wa_bot_auto_product',
+      'wa_bot_auto_order_status', 'wa_bot_auto_delivery',
+      'wa_bot_prescription_enabled', 'wa_bot_auto_prescription',
+      'wa_bot_disclosure_enabled',
     ]);
     for (const bf of boolFields) {
       if (updates[bf] !== undefined) {
@@ -807,6 +821,78 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       }
       updates.home_issue_pin_threshold = Math.round(v * 100) / 100;
     }
+    // WhatsApp AI reply assistant validation: loud 422, plain words.
+    if (updates.wa_bot_mode !== undefined) {
+      const mode = String(updates.wa_bot_mode || '').toLowerCase();
+      if (!['draft', 'auto'].includes(mode)) {
+        return res.status(422).json({ message: 'The bot mode must be draft (staff approve every reply) or auto (only the ticked safe replies send themselves).', errors: { wa_bot_mode: ['Must be draft or auto.'] } });
+      }
+      updates.wa_bot_mode = mode;
+    }
+    if (updates.wa_bot_handoff_behavior !== undefined) {
+      const v = String(updates.wa_bot_handoff_behavior || '').toLowerCase();
+      if (!['draft_notice', 'silent'].includes(v)) {
+        return res.status(422).json({ message: 'The handoff behaviour must be draft_notice or silent.', errors: { wa_bot_handoff_behavior: ['Invalid choice.'] } });
+      }
+      updates.wa_bot_handoff_behavior = v;
+    }
+    for (const [f, min, max] of [['wa_bot_rate_per_contact_hour', 1, 100],
+      ['wa_bot_rate_global_hour', 1, 1000]]) {
+      if (updates[f] !== undefined && updates[f] !== null && updates[f] !== '') {
+        const v = Number(updates[f]);
+        if (!Number.isInteger(v) || v < min || v > max) {
+          return res.status(422).json({ message: `The ${f} must be a whole number between ${min} and ${max}.`, errors: { [f]: ['Out of range.'] } });
+        }
+        updates[f] = v;
+      }
+    }
+    for (const f of ['wa_bot_disclosure_text', 'wa_bot_shop_hours',
+      'wa_bot_app_offer_text', 'wa_bot_delivery_info']) {
+      if (updates[f] !== undefined && updates[f] !== null) {
+        if (typeof updates[f] !== 'string' || updates[f].length > 1000) {
+          return res.status(422).json({ message: `The ${f} must be text of at most 1000 characters.`, errors: { [f]: ['Too long.'] } });
+        }
+        updates[f] = updates[f].trim() || null;
+      }
+    }
+    if (updates.wa_bot_app_download_url !== undefined
+      && updates.wa_bot_app_download_url !== null) {
+      const v = String(updates.wa_bot_app_download_url).trim();
+      if (v && !/^https:\/\/[^\s]+$/i.test(v)) {
+        return res.status(422).json({ message: 'The app download link must start with https://', errors: { wa_bot_app_download_url: ['Must be an https link.'] } });
+      }
+      updates.wa_bot_app_download_url = v || null;
+    }
+    // Business-only gate: the bot cannot be enabled (or switched to
+    // auto-send) unless the linked WhatsApp account is confirmed
+    // Business. Unknown/personal = plain refusal, nothing saved.
+    {
+      // Only a NEW switch-on is gated: re-saving other settings while
+      // the bot is already on must never be blocked by this check
+      // (the bot itself re-checks Business before every reply).
+      const cur = (await pool.query(
+        'SELECT * FROM settings WHERE id = 1 LIMIT 1').catch(() => [[]]))[0][0] || {};
+      const turningOn = updates.wa_bot_enabled === 1
+        && Number(cur.wa_bot_enabled ?? 0) !== 1;
+      const autoOn = (updates.wa_bot_mode === 'auto' && cur.wa_bot_mode !== 'auto')
+        || ['wa_bot_auto_shop_info', 'wa_bot_auto_app_offer', 'wa_bot_auto_product',
+          'wa_bot_auto_order_status', 'wa_bot_auto_delivery']
+          .some((f) => updates[f] === 1 && Number(cur[f] ?? 0) !== 1);
+      if (turningOn || autoOn) {
+        let accountType = 'unknown';
+        try {
+          const st = await whatsappAgent.getStatus();
+          accountType = st?.account_type || 'unknown';
+        } catch (_) { accountType = 'unknown'; }
+        if (accountType !== 'business') {
+          return res.status(422).json({
+            message: 'The AI reply assistant works only with a WhatsApp Business account. The linked number is not confirmed as Business, so the bot stays off. Link the shop number with the WhatsApp Business app first.',
+            errors: { wa_bot_enabled: ['WhatsApp Business account required.'] },
+            account_type: accountType,
+          });
+        }
+      }
+    }
     // POST must not 500 on a DB whose settings row is missing (GET
     // creates it, seed normally does): create defaults first.
     {
@@ -823,6 +909,12 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       // Share/print read settings through a short-TTL cache: a save
       // must apply to the very next document.
       invalidateSettingsCache();
+    }
+    // Kill switch / bot off / model off: stop the local AI sidecar
+    // immediately so its RAM returns to the shop PC at once.
+    if (updates.wa_bot_kill_switch === 1 || updates.wa_bot_enabled === 0
+      || updates.wa_bot_model_enabled === 0) {
+      try { whatsappBotModel.stopServer(); } catch (_) {}
     }
     const s = (await pool.query('SELECT * FROM settings WHERE id = 1 LIMIT 1'))[0][0];
     res.json(maskSecrets(s));

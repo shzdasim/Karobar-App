@@ -5896,7 +5896,7 @@
       "route": "/payments",
       "category": "finance",
       "title": {
-        "en": "Payment Vouchers (Receipts & Disbursements)",
+        "en": "Payment Vouchers (Receipts & Payments)",
         "ur": "پیمنٹ واؤچرز (وصولی اور ادائیگی کے واؤچرز)"
       },
       "section": {
@@ -5966,7 +5966,7 @@
       ],
       "example": {
         "title": {
-          "en": "Practical Workflow on Payment Vouchers (Receipts & Disbursements)",
+          "en": "Practical Workflow on Payment Vouchers (Receipts & Payments)",
           "ur": "پیمنٹ واؤچرز (وصولی اور ادائیگی کے واؤچرز) کا عملی استعمال"
         },
         "en": "Unified treasury register for all Customer Receipts (Inflow) and Supplier Payments (Outflow). Create, print, filter, and share official Payment & Receipt Vouchers.",
@@ -6541,7 +6541,7 @@
       "route": "/hr-payroll",
       "category": "finance",
       "title": {
-        "en": "HR, Attendance, Monthly Payroll & Sales Commissions",
+        "en": "Employees, Attendance, Salary, Advance Money & Sales Commission",
         "ur": "ایچ آر (HR)، حاضری، ماہانہ تنخواہ اور سیلز کمیشن سینٹر"
       },
       "section": {
@@ -6549,15 +6549,15 @@
         "ur": "فنانس اور اسٹاف مینجمنٹ"
       },
       "summary": {
-        "en": "Complete staff management suite with 4 integrated modules: Employee Directory & Salary Advances, Daily Attendance Sheet, Monthly Payroll Generation & Salary Disbursement, and Automated Salesperson Commission Ledger.",
+        "en": "Simple employee work in one place: employees, attendance, salary, advance money and sales commission.",
         "ur": "عملے (Staff) کے انتظام کا مکمل سسٹم جس میں 4 حصے شامل ہیں: (1) ملازمین کا ریکارڈ اور ایڈوانس تنخواہ، (2) روزانہ حاضری (Attendance)، (3) ماہانہ تنخواہ کی تیاری اور ادائیگی (Payroll)، اور (4) سیلز مین کمیشن کا حساب۔"
       },
       "features": {
         "en": [
-          "Tab 1 — Staff Directory & Advances: register employees, link to system users, set base salary + allowances + commission rules, and issue Salary Advances/Loans.",
-          "Tab 2 — Daily Attendance: mark Present, Late, Half-Day, Absent, Paid Leave, or Holiday for all staff in one click.",
-          "Tab 3 — Monthly Payroll: auto-calculates pro-rated salary, deducts absent days and salary advances, includes earned sales commissions, and disburses net pay from Cash/Bank.",
-          "Tab 4 — Sales Commissions: tracks invoice-level salesperson commissions (% of Net Sales, % of Gross Profit, or Fixed per Invoice) and settles unpaid commissions."
+          "Employees: add employees, fixed salary, extra money and how to give commission.",
+          "Attendance: mark Present, Late, Half Day, Absent, Paid Leave or Holiday.",
+          "Salary: make the month salary list, see money cut and commission, then pay salary from cash drawer or bank.",
+          "Sales Commission: see commission counted from total sale, profit on sale, or fixed money on every bill. Advance Money: give advance, save money returned, change or delete wrong entry."
         ],
         "ur": [
           "ٹیب 1 — اسٹاف ڈائریکٹری اور ایڈوانس: ملازمین کا نام، عہدہ، بنیادی تنخواہ، الاؤنس اور کمیشن کا اصول درج کریں اور اگر ملازم ایڈوانس (پیشگی رقم) لے تو وہ بھی ریکارڈ کریں۔",
@@ -6568,18 +6568,18 @@
       },
       "steps": {
         "en": [
-          "In 'Staff Directory', add your employees with their Basic Salary, Allowances, and Commission structure.",
-          "In 'Attendance', mark daily staff attendance (or use 'Mark All Present').",
-          "At month-end, open 'Monthly Payroll', click Generate Payroll for the month, review net payable salaries, and click Pay/Disburse."
+          "In Employees, add employees with fixed salary, extra money and how to give commission.",
+          "In Attendance, mark attendance every day (or press Mark Everyone Present).",
+          "At month end, open Salary, press Make Salary List, check salary to give, then press Pay Salary."
         ],
         "ur": [
           "سب سے پہلے 'Directory' ٹیب میں ملازمین کا ریکارڈ اور تنخواہ درج کریں۔",
           "'Attendance' ٹیب میں روزانہ کی حاضری لگائیں۔",
-          "مہینے کے آخر میں 'Payroll' ٹیب کھول کر پورے مہینے کی تنخواہ جنریٹ کریں، ایڈوانس کٹوتی چیک کریں اور تنخواہ ادا (Disburse) کر کے سلپ پرنٹ کریں۔"
+          "مہینے کے آخر میں 'Payroll' ٹیب کھول کر پورے مہینے کی تنخواہ جنریٹ کریں، ایڈوانس کٹوتی چیک کریں اور تنخواہ ادا (Pay) کر کے سلپ پرنٹ کریں۔"
         ]
       },
       "impacts": {
-        "en": "Salary advances, payroll disbursements, and commission payouts automatically deduct from your chosen Cash/Bank account and post to Operating Expenses & General Ledger.",
+        "en": "Advance money and salary money are cut from the cash drawer or bank you choose.",
         "ur": "تنخواہ، ایڈوانس اور کمیشن کی ادائیگی خودکار طور پر کیش ڈراور یا بینک سے منہا ہوتی ہے اور دکان کے اخراجات و جنرل لیجر میں شامل ہو جاتی ہے۔"
       },
       "shortcuts": [],
@@ -8603,7 +8603,7 @@
         },
         {
           "path": "/hr-payroll",
-          "en": "HR & Payroll",
+          "en": "Employees, Salary & Advance Money",
           "ur": "ایچ آر اور پے رول"
         }
       ],
@@ -10050,8 +10050,8 @@
         "en": "How to Give Item-Level or Whole-Bill Discounts",
         "ur": "بل میں آئٹم یا پورے بل پر ڈسکاؤنٹ (Discount) دینے کا طریقہ"
       },
-      "en": "You can give discounts in **2 ways** on POS, Retail, and Wholesale invoices:\n\n1. **Item-Level Discount (Per Line):**\n   • In the invoice row, enter either **Discount %** (e.g., `5%`) or **Discount Amount (Rs.)**—both fields sync automatically.\n2. **Whole-Bill / Flat Invoice Discount:**\n   • In the bottom summary footer of the invoice, enter a flat **Bill Discount** amount or percentage.\n\n**Security Note:** If a cashier enters a discount higher than the **Max Allowed Discount %** configured in **Settings (`/settings#sale`)**, the system prompts for a Manager Override PIN.",
-      "ur": "آپ POS، ریٹیل اور ہول سیل بلوں میں **2 طرح سے ڈسکاؤنٹ** دے سکتے ہیں:\n\n1. **ہر آئٹم پر الگ ڈسکاؤنٹ (Line Discount):**\n   • پروڈکٹ کی لائن میں **Disc %** (فیصد) یا **Disc Rs** (روپے) درج کریں—دونوں خودکار حساب کر لیتے ہیں۔\n2. **مکمل بل پر ڈسکاؤنٹ (Total Bill Discount):**\n   • بل کے نیچے ٹوٹل کے حصے میں مجموعی ڈسکاؤنٹ درج کریں۔\n\n**نوٹ:** آپ **Settings (`/settings#sale`)** میں زیادہ سے زیادہ ڈسکاؤنٹ کی حد (Max Discount %) بھی مقرر کر سکتے ہیں۔",
+      "en": "You can give discounts in **2 ways** on POS, Retail, and Wholesale invoices:\n\n1. **Item-Level Discount (Per Line):**\n   • In the invoice row, enter either **Discount %** (e.g., `5%`) or **Discount Amount (Rs.)**—both fields sync automatically.\n2. **Whole-Bill / Flat Invoice Discount:**\n   • In the bottom summary footer of the invoice, enter a flat **Bill Discount** amount or percentage.\n\n**Security Note:** If a cashier enters a discount higher than the **Max Allowed Discount %** configured in **Sale Invoices → Settings (`/sale-invoices?tab=settings`)**, the system prompts for a Manager Override PIN.",
+      "ur": "آپ POS، ریٹیل اور ہول سیل بلوں میں **2 طرح سے ڈسکاؤنٹ** دے سکتے ہیں:\n\n1. **ہر آئٹم پر الگ ڈسکاؤنٹ (Line Discount):**\n   • پروڈکٹ کی لائن میں **Disc %** (فیصد) یا **Disc Rs** (روپے) درج کریں—دونوں خودکار حساب کر لیتے ہیں۔\n2. **مکمل بل پر ڈسکاؤنٹ (Total Bill Discount):**\n   • بل کے نیچے ٹوٹل کے حصے میں مجموعی ڈسکاؤنٹ درج کریں۔\n\n**نوٹ:** آپ **Sale Invoices → Settings (`/sale-invoices?tab=settings`)** میں زیادہ سے زیادہ ڈسکاؤنٹ کی حد (Max Discount %) بھی مقرر کر سکتے ہیں۔",
       "links": [
         {
           "path": "/sale-invoices/pos",
@@ -10064,7 +10064,7 @@
           "ur": "ریٹیل سیل انوائس"
         },
         {
-          "path": "/settings#sale",
+          "path": "/sale-invoices?tab=settings",
           "en": "Discount & Sale Rules",
           "ur": "ڈسکاؤنٹ اور سیل اصول"
         }
@@ -11124,15 +11124,15 @@
       ],
       "negativePhrases": [],
       "title": {
-        "en": "How to Mark Daily Staff Attendance",
+        "en": "How to Mark Attendance",
         "ur": "عملے کی روزانہ حاضری (Daily Attendance) لگانے کا طریقہ"
       },
-      "en": "To mark daily attendance for your staff:\n\n1. Open **HR & Payroll Center** (`/hr-payroll`) and switch to **Tab 2: Daily Attendance** (`/hr-payroll?tab=attendance`).\n2. Select the **Attendance Date**.\n3. Mark each employee as **Present**, **Late**, **Half-Day**, **Absent**, **Paid Leave**, or **Holiday** (or click **Mark All Present** for one-click entry).\n4. Click **Save Attendance**.\n\n**Impact:** Absent and Half-Day records automatically calculate pro-rated deductions when you generate **Monthly Payroll** at month-end!",
-      "ur": "دکان کے ملازمین کی روزانہ حاضری لگانے کا طریقہ:\n\n1. **HR & Payroll Center** (`/hr-payroll?tab=attendance`) کھولیں اور **Attendance** ٹیب پر کلک کریں۔\n2. تاریخ منتخب کریں اور ہر ملازم کے آگے **Present (حاضر)**، **Late**، **Half-Day**، **Absent (غیر حاضر)** یا **Leave (چھٹی)** نشان زد کریں (یا سب کو حاضر کرنے کے لیے **Mark All Present** دبائیں)۔\n3. **Save Attendance** پر کلک کریں۔ مہینے کے آخر میں تنخواہ بناتے وقت چھٹیوں کی کٹوتی خودکار ہو جائے گی۔",
+      "en": "To mark attendance:\n\n1. Open **Employees, Salary & Advance Money** (`/hr-payroll`) and switch to **Attendance tab** (`/hr-payroll?tab=attendance`).\n2. Choose the **date**.\n3. Mark each employee as **Present**, **Late**, **Half-Day**, **Absent**, **Paid Leave**, or **Holiday** (or press **Mark Everyone Present**).\n4. Press **Save Attendance**.\n\nAbsent and half days will cut money from salary at month end.",
+      "ur": "دکان کے ملازمین کی روزانہ حاضری لگانے کا طریقہ:\n\n1. **Employees, Salary & Advance Money** (`/hr-payroll?tab=attendance`) کھولیں اور **Attendance** ٹیب پر کلک کریں۔\n2. تاریخ منتخب کریں اور ہر ملازم کے آگے **Present (حاضر)**، **Late**، **Half-Day**، **Absent (غیر حاضر)** یا **Leave (چھٹی)** نشان زد کریں (یا سب کو حاضر کرنے کے لیے **Mark All Present** دبائیں)۔\n3. **Save Attendance** پر کلک کریں۔ مہینے کے آخر میں تنخواہ بناتے وقت چھٹیوں کی کٹوتی خودکار ہو جائے گی۔",
       "links": [
         {
           "path": "/hr-payroll",
-          "en": "Open HR & Attendance Center",
+          "en": "Open Employees and Attendance",
           "ur": "ایچ آر اور حاضری کھولیں"
         }
       ]
@@ -11180,15 +11180,15 @@
       ],
       "negativePhrases": [],
       "title": {
-        "en": "How to Manage Employees, Salary Advances, Monthly Payroll & Sales Commissions",
+        "en": "Employees, Advance Money, Salary and Sales Commission",
         "ur": "ملازمین کی تنخواہ (Payroll)، ایڈوانس اور سیلز کمیشن دینے کا طریقہ"
       },
-      "en": "All staff compensation is managed in **HR & Payroll Center (`/hr-payroll`)**:\n\n1. **Add Employees & Salary Advances (`Tab 1 — Directory`):**\n   • Register each staff member with their **Basic Salary**, **Allowances**, and **Sales Commission Rule** (`% of Sale`, `% of Profit`, or `Fixed per Invoice`).\n   • If an employee takes a mid-month loan/advance, click **Issue Salary Advance**.\n2. **Generate & Pay Monthly Salary (`Tab 3 — Monthly Payroll`):**\n   • Select the **Month** and click **Generate Payroll**. The system automatically deducts **Absent Days** and **Salary Advances** and adds **Earned Commissions**.\n   • Click **Disburse / Pay Salary** to pay from **Cash Drawer** or **Bank** and print the **Salary Slip**.\n3. **Sales Commissions (`Tab 4 — Commissions`):**\n   • Track and settle salesperson commissions earned on wholesale/retail invoices.",
-      "ur": "اسٹاف کی تنخواہ، ایڈوانس اور کمیشن کا مکمل انتظام **HR & Payroll Center (`/hr-payroll`)** میں ہوتا ہے:\n\n1. **ملازم کا اندراج اور ایڈوانس (`Directory ٹیب`):**\n   • ملازم کا نام، بنیادی تنخواہ، الاؤنس اور کمیشن کا اصول درج کریں۔ اگر ملازم مہینے کے درمیان **ایڈوانس (پیشگی رقم)** لے تو وہ بھی یہیں سے درج کریں۔\n2. **ماہانہ تنخواہ کی تیاری اور ادائیگی (`Payroll ٹیب`):**\n   • مہینہ منتخب کر کے **Generate Payroll** دبائیں۔ سسٹم خودکار طور پر غیر حاضری اور ایڈوانس کاٹ کر اور کمیشن شامل کر کے خالص تنخواہ نکال دے گا۔\n   • **Pay / Disburse** پر کلک کر کے کیش یا بینک سے تنخواہ ادا کریں اور سلپ پرنٹ کریں۔",
+      "en": "All employee money work is in **Employees, Salary & Advance Money (`/hr-payroll`)**:\n\n1. **Employees tab:**\n   • Add each employee with **fixed salary**, **extra money**, and **how to give commission** (% of total sale, % of profit on sale, or fixed money on every bill).\n   • If an employee needs money before salary, press **Give Advance**.\n2. **Salary tab:**\n   • Choose the **month** and press **Make Salary List**. Absent money cut and advance taken back from salary will be counted, and commission will be added.\n   • Press **Pay Salary**, choose **Cash Drawer** or **Bank**, and print the **salary slip**.\n3. **Sales Commission tab:**\n   • See how much commission each employee has earned.",
+      "ur": "اسٹاف کی تنخواہ، ایڈوانس اور کمیشن کا مکمل انتظام **Employees, Salary & Advance Money (`/hr-payroll`)** میں ہوتا ہے:\n\n1. **ملازم کا اندراج اور ایڈوانس (`Employees ٹیب`):**\n   • ملازم کا نام، بنیادی تنخواہ، الاؤنس اور کمیشن کا اصول درج کریں۔ اگر ملازم مہینے کے درمیان **ایڈوانس (پیشگی رقم)** لے تو وہ بھی یہیں سے درج کریں۔\n2. **ماہانہ تنخواہ کی تیاری اور ادائیگی (`Salary ٹیب`):**\n   • مہینہ منتخب کر کے **Make Salary List** دبائیں۔ سسٹم خودکار طور پر غیر حاضری اور ایڈوانس کاٹ کر اور کمیشن شامل کر کے خالص تنخواہ نکال دے گا۔\n   • **Pay Salary** پر کلک کر کے کیش یا بینک سے تنخواہ ادا کریں اور سلپ پرنٹ کریں۔",
       "links": [
         {
           "path": "/hr-payroll",
-          "en": "Open HR & Payroll Center",
+          "en": "Open Employees, Salary & Advance Money",
           "ur": "ایچ آر اور پے رول سینٹر کھولیں"
         },
         {
@@ -11786,7 +11786,7 @@
         "en": "How to Set Customer Credit Limits (Udhar Limit)",
         "ur": "گاہک کے ادھار کی حد (Credit Limit) مقرر کرنے کا طریقہ"
       },
-      "en": "To prevent customers from exceeding their allowed credit (`Udhar`) balance:\n\n1. Open **Customers (`/customers`)** from the sidebar.\n2. When adding or editing a customer, enter their maximum allowed balance in the **Credit Limit** field and click **Save**.\n3. In **System Settings (`/settings#sale`)**, you can configure whether exceeding the Credit Limit shows a **Warning** or **Strictly Blocks** the credit invoice unless overridden by a manager.",
+      "en": "To prevent customers from exceeding their allowed credit (`Udhar`) balance:\n\n1. Open **Customers (`/customers`)** from the sidebar.\n2. When adding or editing a customer, enter their maximum allowed balance in the **Credit Limit** field and click **Save**.\n3. In **Sale Invoices → Settings (`/sale-invoices?tab=settings`)**, you can configure whether exceeding the Credit Limit shows a **Warning** or **Strictly Blocks** the credit invoice unless overridden by a manager.",
       "ur": "گاہک کے لیے ادھار کی حد (Credit Limit) مقرر کرنے کا طریقہ:\n\n1. سائیڈ بار سے **Customers (`/customers`)** کھولیں۔\n2. گاہک کا ریکارڈ بناتے یا ایڈٹ کرتے وقت **Credit Limit** کے خانے میں زیادہ سے زیادہ ادھار کی رقم لکھ کر **Save** کریں۔\n3. جب اس گاہک کا ادھار مقررہ حد سے بڑھے گا تو بل بناتے وقت سسٹم فوری الرٹ دے گا۔",
       "links": [
         {
@@ -12184,7 +12184,7 @@
           "ur": "ریٹیل بل فارم چیک کریں"
         },
         {
-          "path": "/settings#sale",
+          "path": "/sale-invoices?tab=settings",
           "en": "Check Sale & Tax Rules",
           "ur": "سیل اور ٹیکس سیٹنگز"
         }

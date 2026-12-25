@@ -502,7 +502,27 @@ CREATE TABLE IF NOT EXISTS settings (
   image_finder_endpoint VARCHAR(1024) NULL,
   image_finder_max_results INT NOT NULL DEFAULT 12,
   image_finder_max_bytes INT NOT NULL DEFAULT 5242880,
-  image_finder_trusted_domains TEXT NULL
+  image_finder_trusted_domains TEXT NULL,
+  wa_bot_enabled INTEGER NOT NULL DEFAULT 0,
+  wa_bot_kill_switch INTEGER NOT NULL DEFAULT 0,
+  wa_bot_mode VARCHAR(16) NOT NULL DEFAULT 'draft',
+  wa_bot_model_enabled INTEGER NOT NULL DEFAULT 0,
+  wa_bot_auto_shop_info INTEGER NOT NULL DEFAULT 0,
+  wa_bot_auto_app_offer INTEGER NOT NULL DEFAULT 0,
+  wa_bot_auto_product INTEGER NOT NULL DEFAULT 0,
+  wa_bot_auto_order_status INTEGER NOT NULL DEFAULT 0,
+  wa_bot_auto_delivery INTEGER NOT NULL DEFAULT 0,
+  wa_bot_prescription_enabled INTEGER NOT NULL DEFAULT 0,
+  wa_bot_auto_prescription INTEGER NOT NULL DEFAULT 0,
+  wa_bot_disclosure_enabled INTEGER NOT NULL DEFAULT 1,
+  wa_bot_disclosure_text TEXT NULL,
+  wa_bot_handoff_behavior VARCHAR(24) NOT NULL DEFAULT 'draft_notice',
+  wa_bot_rate_per_contact_hour INT NOT NULL DEFAULT 10,
+  wa_bot_rate_global_hour INT NOT NULL DEFAULT 60,
+  wa_bot_shop_hours TEXT NULL,
+  wa_bot_app_download_url VARCHAR(1024) NULL,
+  wa_bot_app_offer_text TEXT NULL,
+  wa_bot_delivery_info TEXT NULL
 );
 CREATE TRIGGER IF NOT EXISTS trg_settings_updated_at AFTER UPDATE ON settings FOR EACH ROW BEGIN
   UPDATE settings SET updated_at = datetime('now') WHERE rowid = NEW.rowid;
