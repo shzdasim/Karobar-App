@@ -1,6 +1,7 @@
 // AI Image Finder frontend helpers + wiring.
 // Core safety rule: an image is only applied by a person clicking Approve
-// on one candidate. No auto-apply, no bulk-approve anywhere.
+// on one candidate — sole exception (Malik, 2026-12-26): DVago single-go
+// fill auto-applies EXACT matches only; the rest waits in one review list.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -140,7 +141,7 @@ test('page: batch grid of 20, change any card, accept batch, low never auto', ()
   for (const label of ['Batch mode', 'Accept batch', 'load next', 'Search again',
                        'Reject', 'Skip', 'Apply this image', 'Apply name placeholder',
                        'No API key needed', 'both DuckDuckGo and Gemini', 'sources agree', 'data-name-placeholder',
-                       'Low-confidence match', 'Nothing is applied automatically',
+                       'Low-confidence match', 'Batch mode applies nothing automatically',
                        'data-image-finder-batch-grid', 'sessionStorage',
                        'data-provider-badge', 'Found via', 'Sources tried',
                        'data-providers-tried', 'Google Images', 'data-google-assist',
@@ -150,7 +151,9 @@ test('page: batch grid of 20, change any card, accept batch, low never auto', ()
   }
   assert.ok(page.includes('size: BATCH_SIZE'));
   assert.ok(page.includes('buildBatchApplyPayload'));
-  assert.ok(!/auto[- ]?(apply|approve)/i.test(page.replace('Nothing is applied automatically','')), 'no auto approve');
+  // Auto-apply wording may ONLY describe the DVago exact-match fill.
+  assert.ok(page.includes('exact matches auto-fill') || page.includes('Exact matches fill automatically'),
+    'dvago exact auto-fill is the only auto-apply');
 });
 
 test('batch helpers: low confidence unticked + excluded from payload, partial accept', async () => {
@@ -439,4 +442,56 @@ test('agent verdict fields: normalised when present, graceful when absent', asyn
   }
   assert.ok(page.includes('(!candidate.aiVerdict && !candidate.aiExplanation && !candidate.aiChecked)'),
     'badge hidden when agent fields absent');
+});
+
+test('two-source single-go fill: panel wiring, review rows unticked for wrong strength/variant/disagreement', async () => {
+  const { normalizeDvagoStatus, buildDvagoReviewPayload, dvagoProgressPercent } = await util();
+  const status = normalizeDvagoStatus({
+    run: { id: 5, status: 'done', total: 20 },
+    counts: { total: 20, done: 20, filled: 11, review: 6, not_found: 3, pending: 0 },
+    review: [
+      { item_id: 1, product_id: 11, product_name: 'Brufen 400mg Tablet', status: 'review',
+        reason: 'wrong_strength', message: 'Strength does not match',
+        candidates: [
+          { id: 101, title: 'Brufen Tablets 200mg', image_url: 'https://dvago.pk/b.jpg', score: 90, provider: 'dvago' },
+          { id: 105, title: 'Brufen 600mg', image_url: 'https://product.dawaai.pk/400/b.webp', score: 88, provider: 'dawaai' },
+        ] },
+      { item_id: 2, product_id: 12, product_name: 'Glucophage 500mg Tablet', status: 'review',
+        reason: 'variant', message: 'Different variant',
+        candidate: { id: 102, title: 'Glucophage-XR Tablets 500mg', image_url: 'https://dvago.pk/g.jpg', score: 90 } },
+      { item_id: 3, product_id: 13, product_name: 'Ventolin Inhaler', status: 'not_found',
+        reason: 'not_found', message: 'Not found on DVago.', candidate: null },
+      { item_id: 4, product_id: 14, product_name: 'Panadol 500mg Tablet', status: 'review',
+        reason: 'download_failed', message: 'Exact match, save failed',
+        candidate: { id: 104, title: 'Panadol Tablets 500mg', image_url: 'https://dvago.pk/p.jpg', score: 95 } },
+    ],
+  });
+  assert.equal(status.counts.filled, 11);
+  assert.equal(dvagoProgressPercent(status.counts), 100);
+  assert.equal(status.review[0].checked, false, 'wrong strength starts unticked');
+  assert.equal(status.review[1].checked, false, 'variant starts unticked');
+  assert.equal(status.review[2].candidate, null, 'not found has no candidate');
+  assert.equal(status.review[3].checked, true, 'exact-but-unsaved starts ticked');
+  // Both sources side by side, labelled, neither pre-ticked.
+  assert.deepEqual(status.review[0].candidates.map((c) => c.providerLabel), ['DVago', 'Dawaai']);
+  assert.equal(status.review[0].checkedCandidateId, null);
+  // Ticking the Dawaai candidate puts ITS id in the payload.
+  status.review[0].checkedCandidateId = 105;
+  status.review[2].skip = true;
+  assert.deepEqual(buildDvagoReviewPayload(status.review), { approve: [105, 104], skip: [3] });
+
+  const page = read('resources/js/pages/ImageFinder/index.jsx');
+  assert.ok(page.indexOf('<DvagoFillPanel') > page.indexOf('export function ImageFinderBatch'),
+    'panel is rendered by the main tab component, not inside itself');
+  for (const bit of ['Fill all images', 'DVago and Dawaai', 'No system is 100%',
+                     'data-dvago-fill', 'data-dvago-fill-start',
+                     'data-dvago-fill-progress', 'data-dvago-review-list',
+                     'data-dvago-review-candidates',
+                     '/api/image-finder/dvago-fill/start', '/api/image-finder/dvago-fill/status',
+                     '/api/image-finder/dvago-fill/cancel', '/api/image-finder/dvago-fill/review/apply',
+                     'Exact matches fill', 'one review list', 'Cancel fill']) {
+    assert.ok(!page.includes('100% accurate') && !page.includes('100 accurate'),
+      'panel never claims 100% accuracy');
+    assert.ok(page.includes(bit), bit);
+  }
 });

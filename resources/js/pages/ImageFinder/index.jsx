@@ -4,7 +4,11 @@
 // show all 20 in a grid with candidate/provider badge/source/score, change
 // any card (next candidate / search again / reject / skip / untick / manual
 // Google pick), then "Accept batch" applies only ticked cards and loads the
-// next batch. Default search is the NO-API chain (no key); Google Custom
+// next batch. Above the grid, "Fill all images" (Malik, 2026-12-26)
+// runs every missing product image through DVago + Dawaai in one
+// background go: only proven-exact matches auto-fill (never claimed
+// 100%), the rest waits in one review list.
+// Default search is the NO-API chain (no key); Google Custom
 // Search is optional. Low-confidence cards are highlighted and NEVER
 // pre-ticked or auto-accepted; nothing applies without Accept batch.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -17,7 +21,8 @@ import {
   scorePercent, isLowConfidence, buildBatchApplyPayload, batchCounts,
   defaultBatchChecked, BATCH_SIZE, providerLabel, providersTriedLabel,
   normalizeProviderErrors, validateManualImageUrl, withManualCandidate,
-  isAiMismatch,
+  isAiMismatch, normalizeDvagoStatus, buildDvagoReviewPayload,
+  dvagoProgressPercent,
 } from "@/utils/imageFinder.js";
 
 const card = "rounded-2xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900";
@@ -99,6 +104,259 @@ function AgentVerdict({ candidate }) {
 const loadExclude = () => {
   try { return JSON.parse(sessionStorage.getItem(EXCLUDE_KEY) || "[]"); } catch { return []; }
 };
+
+// Two-source single-go fill (Malik, 2026-12-26): one button fills
+// every missing product image from DVago + Dawaai in the background.
+// Only exact matches (both sources agree, or one exact) fill
+// automatically; wrong strength / variant / disagreement / not-found
+// wait in ONE review list below (unticked) — no more batches of 20.
+function DvagoFillPanel({ enabled, onApplied }) {
+  const [status, setStatus] = useState(null);
+  const [rows, setRows] = useState([]);
+  const [busy, setBusy] = useState("");
+  const [loadError, setLoadError] = useState("");
+
+  const applyStatus = useCallback((data) => {
+    const normalized = normalizeDvagoStatus(data || {});
+    setStatus(normalized);
+    setRows((prev) => {
+      const prevById = new Map(prev.map((r) => [r.itemId, r]));
+      return normalized.review.map((row) => {
+        const old = prevById.get(row.itemId);
+        return old ? {
+          ...row, checked: old.checked, skip: old.skip,
+          checkedCandidateId: old.checkedCandidateId ?? row.checkedCandidateId,
+        } : row;
+      });
+    });
+    return normalized;
+  }, []);
+
+  const refresh = useCallback(async () => {
+    try {
+      const { data } = await axios.get("/api/image-finder/dvago-fill/status");
+      applyStatus(data);
+      setLoadError("");
+    } catch (err) {
+      setLoadError(err?.response?.data?.message || "Could not load image fill progress.");
+    }
+  }, [applyStatus]);
+
+  useEffect(() => { refresh(); }, [refresh]);
+  const running = status?.run?.status === "running";
+  useEffect(() => {
+    if (!running) return undefined;
+    const timer = setInterval(refresh, 2000);
+    return () => clearInterval(timer);
+  }, [running, refresh]);
+
+  const start = async () => {
+    if (!window.confirm(
+      "Fill all missing product images?\n\n"
+      + "• DVago and Dawaai are both checked for every product with no image, in the background — you can keep working.\n"
+      + "• Only EXACT matches (same name, strength, form and variant) fill automatically. No system is 100% — anything unsure is NOT applied.\n"
+      + "• Wrong strength, different variant, disagreement between the two sites and not-found products wait in one review list here.\n"
+      + "• Products that already have an image are never touched."
+    )) return;
+    setBusy("start");
+    try {
+      const { data } = await axios.post("/api/image-finder/dvago-fill/start", {});
+      applyStatus(data);
+      toast.success(data?.message || "Image fill started.");
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Could not start image fill.");
+    } finally { setBusy(""); }
+  };
+
+  const cancel = async () => {
+    setBusy("cancel");
+    try {
+      const { data } = await axios.post("/api/image-finder/dvago-fill/cancel", {});
+      applyStatus(data);
+      toast(data?.message || "Image fill will stop.");
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Could not stop image fill.");
+    } finally { setBusy(""); }
+  };
+
+  const applyReview = async () => {
+    const payload = buildDvagoReviewPayload(rows);
+    if (!payload.approve.length && !payload.skip.length) {
+      toast("Tick the images you want, or mark rows Skip, then apply.");
+      return;
+    }
+    if (!window.confirm(
+      `Apply review list?\n\n${payload.approve.length} ticked image(s) will be applied. `
+      + `${payload.skip.length} row(s) will be skipped and left blank. Unticked rows stay here for later.`
+    )) return;
+    setBusy("review");
+    try {
+      const { data } = await axios.post("/api/image-finder/dvago-fill/review/apply", payload);
+      applyStatus(data);
+      toast.success(data?.message || "Review applied.");
+      if (onApplied) onApplied();
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Could not apply the review list.");
+    } finally { setBusy(""); }
+  };
+
+  const counts = status?.counts;
+  const run = status?.run;
+  const ticked = rows.filter((r) => r.checkedCandidateId).length;
+
+  return (
+    <section className={`${card} p-4 space-y-3`} data-dvago-fill aria-label="Fill all product images from DVago and Dawaai">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-lg font-extrabold flex items-center gap-2">
+            <PhotoIcon className="w-5 h-5" /> Fill all images
+          </h2>
+          <p className="text-sm text-gray-600 dark:text-slate-400 mt-1 max-w-2xl">
+            One go, no batches of 20: every product with no image is searched on
+            <strong> DVago and Dawaai</strong> in the background. <strong>Exact matches fill
+            automatically</strong> — same name, strength, form and variant, checked on both
+            sites. No system is 100%, so anything unsure (wrong strength, different variant,
+            the two sites disagreeing, not found) waits in <strong>one review list</strong> below
+            instead of being applied. Products that already have an image are never touched.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {running ? (
+            <button type="button" className={`${btn} bg-red-600 hover:bg-red-700 text-white`}
+              onClick={cancel} disabled={Boolean(busy)} data-dvago-fill-cancel>
+              <XCircleIcon className="w-4 h-4" /> {busy === "cancel" ? "Stopping…" : "Cancel fill"}
+            </button>
+          ) : (
+            <button type="button" className={`${btn} bg-emerald-600 hover:bg-emerald-700 text-white`}
+              onClick={start} disabled={Boolean(busy) || enabled === false} data-dvago-fill-start>
+              <PhotoIcon className="w-4 h-4" /> {busy === "start" ? "Starting…" : "Fill all images"}
+            </button>
+          )}
+          <button type="button" className={btnGhost} onClick={refresh} disabled={Boolean(busy)}>
+            <ArrowPathIcon className="w-4 h-4" /> Refresh
+          </button>
+        </div>
+      </div>
+
+      {enabled === false && (
+        <p className="text-sm font-semibold text-amber-700 dark:text-amber-300">
+          Image Finder is switched off — turn it on in Products → Settings to use image fill.
+        </p>
+      )}
+      {loadError && <p className="text-sm font-semibold text-red-700 dark:text-red-300">{loadError}</p>}
+
+      {run && counts && (
+        <div className="space-y-2" data-dvago-fill-progress>
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm font-bold">
+            <span>{running ? "Filling from DVago + Dawaai…" : run.status === "done" ? "Image fill finished" : run.status === "cancelled" ? "Image fill cancelled" : "Image fill stopped"}</span>
+            <span>{counts.done} of {counts.total} done</span>
+            <span className="text-emerald-700 dark:text-emerald-300">{counts.filled + counts.applied} filled</span>
+            <span className="text-amber-700 dark:text-amber-300">{counts.review} to review</span>
+            <span>{counts.notFound} not found</span>
+            {counts.error > 0 && <span className="text-red-700 dark:text-red-300">{counts.error} site errors</span>}
+            {counts.pending > 0 && <span>{counts.pending} still to do</span>}
+          </div>
+          <div className="h-3 rounded-full bg-gray-200 dark:bg-slate-700 overflow-hidden" role="progressbar"
+            aria-valuenow={dvagoProgressPercent(counts)} aria-valuemin={0} aria-valuemax={100}
+            aria-label="Image fill progress">
+            <div className="h-full bg-emerald-600 transition-all" style={{ width: `${dvagoProgressPercent(counts)}%` }} />
+          </div>
+          {run.errorMessage && (
+            <p className="text-sm font-semibold text-red-700 dark:text-red-300" role="alert">{run.errorMessage}</p>
+          )}
+          {running && (
+            <p className="text-xs font-semibold text-gray-500 dark:text-slate-400">
+              You can leave this page and keep working — progress is saved, and pressing the button again will not start a second run.
+            </p>
+          )}
+        </div>
+      )}
+
+      {rows.length > 0 && (
+        <div className="space-y-2" data-dvago-review-list>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-extrabold">Review list — {rows.length} product(s) that could not be filled exactly</h3>
+            <button type="button" className={`${btn} bg-emerald-600 hover:bg-emerald-700 text-white`}
+              onClick={applyReview} disabled={Boolean(busy)} data-dvago-review-apply>
+              <CheckCircleIcon className="w-4 h-4" />
+              {busy === "review" ? "Applying…" : `Apply ticked (${ticked})`}
+            </button>
+          </div>
+          <p className="text-xs font-semibold text-gray-500 dark:text-slate-400">
+            Wrong-strength, different-variant and disagreement rows start unticked. Where both sites found a pack they are shown side by side — tick the right one only after checking it, or mark Skip to leave the image blank.
+          </p>
+          <ul className="divide-y divide-gray-200 dark:divide-slate-700">
+            {rows.map((row) => (
+              <li key={row.itemId} className="py-3 space-y-2" data-dvago-review-row={row.itemId}>
+                <div className="flex flex-wrap items-start gap-3">
+                  <div className="flex-1 min-w-[220px]">
+                    <p className="font-extrabold text-sm">{row.productName}</p>
+                    <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">{row.message}</p>
+                  </div>
+                  <label className="flex items-center gap-2 text-sm font-bold cursor-pointer">
+                    <input type="checkbox" className="w-4 h-4" checked={Boolean(row.skip)}
+                      aria-label={`Skip ${row.productName}, leave image blank`}
+                      onChange={(e) => setRows((prev) => prev.map((r) =>
+                        r.itemId === row.itemId ? {
+                          ...r, skip: e.target.checked,
+                          checked: e.target.checked ? false : r.checked,
+                          checkedCandidateId: e.target.checked ? null : r.checkedCandidateId,
+                        } : r))} />
+                    Skip
+                  </label>
+                </div>
+                {row.candidates.length > 0 ? (
+                  <div className="flex flex-wrap gap-3" data-dvago-review-candidates>
+                    {row.candidates.map((cand) => (
+                      <div key={cand.id}
+                        className="flex items-center gap-3 rounded-lg border border-gray-200 dark:border-slate-700 p-2 min-w-[260px] flex-1 sm:flex-none"
+                        data-dvago-review-candidate={cand.provider}>
+                        <div className="w-16 h-16 shrink-0 grid place-items-center rounded-lg bg-gray-50 dark:bg-slate-800 overflow-hidden">
+                          <img src={cand.imageUrl} alt={cand.title || row.productName}
+                            className="max-h-16 max-w-full object-contain"
+                            onError={(e) => { e.currentTarget.style.display = "none"; }} />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-extrabold">{cand.providerLabel}</p>
+                          {cand.title && (
+                            <p className="text-xs text-gray-600 dark:text-slate-400 break-words">{cand.title}</p>
+                          )}
+                          {cand.sourceUrl && (
+                            <a href={cand.sourceUrl} target="_blank" rel="noopener noreferrer"
+                              className="text-xs font-bold text-indigo-700 dark:text-indigo-300 hover:underline">
+                              View on {cand.providerLabel}
+                            </a>
+                          )}
+                          <label className="flex items-center gap-2 text-sm font-bold cursor-pointer mt-1">
+                            <input type="checkbox" className="w-4 h-4"
+                              checked={row.checkedCandidateId === cand.id}
+                              aria-label={`Apply ${cand.providerLabel} image for ${row.productName}`}
+                              onChange={(e) => setRows((prev) => prev.map((r) =>
+                                r.itemId === row.itemId ? {
+                                  ...r,
+                                  checked: e.target.checked,
+                                  checkedCandidateId: e.target.checked ? cand.id : null,
+                                  skip: false,
+                                } : r))} />
+                            Apply this image
+                          </label>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs font-semibold text-gray-500 dark:text-slate-400">
+                    No pack photo found on DVago or Dawaai for this product.
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
+  );
+}
 
 export function ImageFinderBatch({ embedded = false } = {}) {
   const [loading, setLoading] = useState(true);
@@ -336,11 +594,14 @@ export function ImageFinderBatch({ embedded = false } = {}) {
       <div className="flex items-start gap-2 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-3 py-2 text-sm">
         <ShieldCheckIcon className="w-5 h-5 shrink-0 text-emerald-700 dark:text-emerald-300" />
         <p>
-          <strong>Nothing is applied automatically.</strong> Only ticked cards are applied
-          when you click <strong>Accept batch</strong>. Low-confidence cards are highlighted
-          red and start unticked — tick one only after checking the pack yourself.
+          <strong>Batch mode applies nothing automatically</strong> — only ticked cards, on
+          <strong> Accept batch</strong>. The image fill above auto-applies <strong>exact
+          matches only</strong>; wrong strength / variant / not-found wait in its review list.
+          Low-confidence cards are highlighted red and start unticked.
         </p>
       </div>
+
+      <DvagoFillPanel enabled={enabled} onApplied={() => loadBatch()} />
 
       {enabled === false && (
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-sm">

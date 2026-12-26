@@ -240,7 +240,8 @@ function absolutize(url, base) {
 // URL slug. Enrichment only appends facts the page itself states; it
 // never invents a brand or pack size.
 const FORM_TOKENS = new Set(['tablet', 'tablets', 'tab', 'tabs', 'capsule', 'capsules',
-  'cap', 'caps', 'syrup', 'syp', 'suspension', 'susp', 'injection', 'inj', 'cream',
+  'cap', 'caps', 'caplet', 'caplets', 'syrup', 'syp', 'suspension', 'susp', 'liquid',
+  'injection', 'inj', 'cream',
   'ointment', 'gel', 'drops', 'drop', 'inhaler', 'powder', 'sachet', 'sachets',
   'lotion', 'spray', 'solution', 'suppository', 'patch', 'pack', 'of']);
 const STRENGTH_TOKEN = /^\d+(?:\.\d+)?(?:mg|mcg|g|ml|iu|%)$/;
@@ -306,7 +307,7 @@ function descriptionFacts(description) {
   }
   return facts;
 }
-const RETAILER_NAMES = ['chemistdirect', 'dvago', 'naheed', 'servaid', 'healthwire'];
+const RETAILER_NAMES = ['chemistdirect', 'dvago', 'naheed', 'servaid', 'healthwire', 'dawaai'];
 function brandNameOf(node) {
   for (const field of ['brand', 'manufacturer']) {
     const v = node?.[field];
@@ -351,7 +352,10 @@ function enrichTitle(title, sourceUrl, extraFacts = []) {
 // A generically-named upload ("WhatsApp_Image_2021-…jpg", reused live by
 // ChemistDirect across Brufen 200/400/600mg) cannot be trusted as the
 // exact pack: scoring caps it and it never triggers an early stop.
-const GENERIC_IMAGE_FILENAME = /whatsapp[_-]?image|placeholder|no[_-]?image|default[_-]?(?:product|image)|untitled|coming[_-]?soon|image[_-]?not[_-]?available/i;
+// DVago serves its own logo (dvago-logo.svg) when a listing has no
+// pack photo (live Ponstan 250mg, 2026-12-26) — a site logo is never
+// a product image.
+const GENERIC_IMAGE_FILENAME = /whatsapp[_-]?image|placeholder|no[_-]?image|default[_-]?(?:product|image)|untitled|coming[_-]?soon|image[_-]?not[_-]?available|(?:^|[-_/])(?:dvago|dawaai)[-_]?logo\.|(?:^|[-_/])logo\.svg(?:[?#]|$)/i;
 function markSuspectImages(candidates) {
   const byImage = new Map();
   for (const c of candidates) {
@@ -413,9 +417,14 @@ function jsonLdProducts(html, baseUrl) {
       ...offers.flatMap((o) => [o?.gtin13, o?.gtin12, o?.gtin8, o?.gtin])]
       .map((v) => String(v || '').replace(/\D/g, ''))
       .find((v) => /^\d{8,14}$/.test(v));
+    const manufacturer = brandNameOf(node);
+    const price = offers.map((o) => Number(o?.price)).find((n) => Number.isFinite(n) && n > 0);
     out.push({
       title: enrichTitle(node.name || '', sourceUrl,
-        [brandNameOf(node), ...descriptionFacts(node.description)]),
+        [manufacturer, ...descriptionFacts(node.description)]),
+      listing_name: decodeEntities(String(node.name || '')).trim() || null,
+      manufacturer: manufacturer || null,
+      price: price ?? null,
       image_url: image,
       thumbnail_url: null,
       source_url: sourceUrl,
@@ -508,6 +517,154 @@ function extractProductLinks(html, baseUrl, productPathPatterns, query, limit = 
     .sort((a, b) => b.rank - a.rank)
     .slice(0, limit)
     .map((l) => l.url);
+}
+
+// DVago search page (Next.js, live-checked 2026-12-26): no JSON-LD and
+// the <img> tags are lazy placeholders, but the RSC payload embeds each
+// result as escaped JSON — Slug, Title, ProductImage (real S3 pack
+// photo), Brand. Parsing it turns an exact match into ONE search
+// request instead of search + product pages (~4.7s/product live before,
+// pacing unchanged). Only fields the page itself states are read.
+function dvagoSearchCandidates(html, baseUrl) {
+  const out = [];
+  const seen = new Set();
+  const text = String(html || '');
+  // Each result object: read its fields from the window up to the next
+  // result's Slug, so Price/Category/Brand (stated in the payload,
+  // order not guaranteed) are carried as structured fields for the
+  // two-source identity gate, not just glued into the title.
+  const slugRes = [
+    /\\"Slug\\":\\"([^\\"]+)\\"/g,
+    /"Slug":"([^"]+)"/g,
+  ];
+  for (const slugRe of slugRes) {
+    const starts = [];
+    let m;
+    while ((m = slugRe.exec(text))) starts.push({ slug: m[1].trim(), at: m.index });
+    for (let i = 0; i < starts.length; i++) {
+      const { slug, at } = starts[i];
+      if (!slug || seen.has(slug)) continue;
+      const end = i + 1 < starts.length ? starts[i + 1].at : Math.min(text.length, at + 4000);
+      const chunk = text.slice(at, Math.min(end, at + 4000));
+      const field = (name) => {
+        const esc = new RegExp(`\\\\"${name}\\\\":\\\\"([^\\\\"]*)\\\\"`).exec(chunk);
+        if (esc) return esc[1];
+        const plain = new RegExp(`"${name}":"([^"]*)"`).exec(chunk);
+        return plain ? plain[1] : null;
+      };
+      const title = field('Title');
+      const image = absolutize(String(field('ProductImage') || '').replace(/\\\//g, '/'), baseUrl);
+      if (!title || !image) continue;
+      seen.add(slug);
+      const brand = decodeEntities(field('Brand') || '').trim();
+      const price = Number(field('Price'));
+      const sourceUrl = absolutize(`/p/${slug}`, baseUrl);
+      out.push({
+        title: enrichTitle(decodeEntities(title), sourceUrl, [brand]),
+        listing_name: decodeEntities(title).trim(),
+        manufacturer: brand || null,
+        price: Number.isFinite(price) && price > 0 ? price : null,
+        category: decodeEntities(field('Category') || '').trim() || null,
+        image_url: image,
+        thumbnail_url: null,
+        source_url: sourceUrl,
+      });
+    }
+    if (out.length) break;
+  }
+  return out;
+}
+
+// Dawaai.pk search page (server-rendered, robots-allowed, live-checked
+// 2026-12-26): GET /search?search=<term> returns product cards carrying
+// name (strength sometimes in the title, often bare — "Augmentin"
+// repeated across variants), a form line (Tablet/Caplets/Liquid/Drops/
+// Suspension), "Pack Size: 20 x 10's", a manufacturer link line
+// ("GSK Consumer Healthcare"), price and a 400px product image.
+// robots.txt disallows /Ajax_request and /product/quickview — neither
+// is used; there is no JSON API (api.dawaai.pk serves the same HTML).
+// The placeholder no-image.svg is filtered out, never offered.
+const DAWAAI_ADAPTER = {
+  name: 'dawaai', label: 'Dawaai',
+  searchUrl: (q) => `https://dawaai.pk/search?search=${encodeURIComponent(q)}`,
+  productPaths: [/^\/[^/]+-\d+\.html$/],
+};
+
+function dawaaiSearchCandidates(html, baseUrl) {
+  const out = [];
+  const seen = new Set();
+  const text = String(html || '');
+  const stripTags = (s) => decodeEntities(String(s || '').replace(/<[^>]+>/g, ' '))
+    .replace(/\s+/g, ' ').trim();
+  // One chunk per product card.
+  const chunks = text.split(/class="ui link card/).slice(1);
+  for (const chunk of chunks) {
+    const head = /<h2[^>]*>\s*<a href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/.exec(chunk);
+    if (!head) continue;
+    const sourceUrl = absolutize(head[1].split('?')[0], baseUrl);
+    const name = stripTags(head[2]);
+    // The page embeds a JS card template (${value.p_title} …) — not a listing.
+    if (!sourceUrl || !name || seen.has(sourceUrl) || name.includes('${')
+      || sourceUrl.includes('$') || sourceUrl.includes('%7B')) continue;
+    const img = /<img[^>]+src="([^"]+)"/.exec(chunk);
+    const image = absolutize(img ? img[1] : '', baseUrl);
+    // Placeholder = Dawaai has no photo for this listing; never a candidate.
+    if (!image || /no[-_]?image\.svg/i.test(image)) continue;
+    seen.add(sourceUrl);
+    const formLine = /<div class="meta">\s*<p[^>]*>([^<]*)<\/p>/.exec(chunk);
+    const packLine = /Pack Size:\s*([^<]+)<\/p>/.exec(chunk);
+    const makerLine = /\/brands\/[^"]*">([^<]+)<\/a>/.exec(chunk);
+    const priceLine = /<h4[^>]*>\s*Rs\.?\s*([\d,]+(?:\.\d+)?)/.exec(chunk);
+    const form = formLine ? stripTags(formLine[1]) : '';
+    const packSize = packLine ? stripTags(packLine[1]) : '';
+    const manufacturer = makerLine ? stripTags(makerLine[1]) : '';
+    const price = priceLine ? Number(priceLine[1].replace(/,/g, '')) : null;
+    out.push({
+      // Title carries the card's own stated facts (form/pack/maker) so
+      // scoring and human review see them; structured fields alongside
+      // are what the identity gate reads.
+      title: enrichTitle(name, sourceUrl, [form, packSize ? `pack ${packSize}` : null, manufacturer]),
+      listing_name: name,
+      form: form || null,
+      pack_size: packSize || null,
+      manufacturer: manufacturer || null,
+      price: Number.isFinite(price) && price > 0 ? price : null,
+      image_url: image,
+      thumbnail_url: null,
+      source_url: sourceUrl,
+      provider: 'dawaai',
+    });
+  }
+  return out;
+}
+
+// Search Dawaai once (search page only — no product-page fetches: the
+// card already states name/form/pack/manufacturer, and a bare-name card
+// that cannot prove its strength is review material, not a reason to
+// crawl deeper). Same rules as every adapter: robots check first,
+// >=1s/host pacing via pacedFetch, honest User-Agent, candidates must
+// carry every distinctive name word (search pads with recommendations).
+async function providerDawaai(query) {
+  // Distinctive words only: strength/form in the query skews Dawaai's
+  // ranking toward one variant; the identity gate judges strength/form
+  // from the cards themselves.
+  const distinctive = distinctiveNameTokens(query);
+  const searchTerm = distinctive.length ? distinctive.join(' ') : adapterSearchQuery(query);
+  const searchUrl = DAWAAI_ADAPTER.searchUrl(searchTerm);
+  if (!(await siteAllows(searchUrl))) {
+    const e = new Error('Dawaai robots.txt disallows its search page; skipped.');
+    e.code = 'robots_disallowed';
+    throw e;
+  }
+  const { text, finalUrl } = await fetchText(searchUrl, {}, 12000);
+  const carriesName = (c) => {
+    if (!distinctive.length) return true;
+    const tokens = nameTokensOf(`${c.listing_name || c.title || ''}`);
+    return distinctive.every((w) => tokens.includes(w)
+      || (w.length > 2 && tokens.join(' ').includes(w)));
+  };
+  return markSuspectImages(
+    dawaaiSearchCandidates(text, finalUrl).filter(carriesName).slice(0, 24));
 }
 
 // -------------------------------------------------------- pharmacy adapters
@@ -625,7 +782,17 @@ async function providerPharmacyAdapter(adapter, query, { maxProductPages = 3, sc
     const cand = { ...c, provider: adapter.name };
     if (carriesName(cand)) candidates.push(cand);
   }
-  if (confident(candidates)) return candidates;
+  // DVago: search results ride in the Next.js payload (see above) —
+  // an exact/confident hit there needs no product-page fetch at all.
+  if (adapter.name === 'dvago') {
+    for (const c of dvagoSearchCandidates(searchHtml, finalUrl)) {
+      const cand = { ...c, provider: adapter.name };
+      if (carriesName(cand) && !candidates.some((x) => x.source_url === cand.source_url)) {
+        candidates.push(cand);
+      }
+    }
+  }
+  if (confident(candidates)) return markSuspectImages(candidates);
   const links = extractProductLinks(searchHtml, finalUrl, adapter.productPaths, query, maxProductPages)
     .filter((l) => !(adapter.excludePaths || []).some((p) => p.test(new URL(l).pathname)));
   for (const link of links) {
@@ -1097,6 +1264,7 @@ module.exports = {
   pacedFetch, fetchWithTimeout,
   parseRobots, robotsAllows, siteAllows,
   extractJsonLd, jsonLdProducts, ogCandidate, pageCandidates, extractProductLinks,
+  dvagoSearchCandidates, dawaaiSearchCandidates, DAWAAI_ADAPTER, providerDawaai,
   providerPharmacyAdapter, providerOpenFacts, providerUpcItemDb,
   providerWikimedia, providerDuckDuckGo,
   CONFIDENT_SCORE, distinctiveNameTokens, adapterSearchQuery,
