@@ -339,6 +339,15 @@ router.get('/:id/print', requireSignedOrBearer((req) => salePrintScope(req.param
     if (!resolvedPrint) return;
     const { paper, template } = resolvedPrint;
     const cust = custRows[0] || {};
+    // Cashier name for the layout designer (best-effort: a missing
+    // user row prints no cashier line, never breaks the print).
+    let cashierName = '';
+    if (inv.user_id) {
+      try {
+        const [userRows] = await pool.query('SELECT name FROM users WHERE id = ? LIMIT 1', [inv.user_id]);
+        cashierName = userRows[0]?.name || '';
+      } catch (_) { cashierName = ''; }
+    }
     const netDue = await customerNetBalance(pool, Number(inv.customer_id)).catch(() => 0);
     const doc = {
       kind: 'sale_invoice',
@@ -393,7 +402,9 @@ router.get('/:id/print', requireSignedOrBearer((req) => salePrintScope(req.param
       // Set only after FBR accepts the invoice; blank prints no FBR block.
       fbr_invoice_number: inv.fbr_invoice_number || '',
       staffLabel: 'Cashier',
-      staffName: '',
+      staffName: cashierName,
+      terminalName: inv.terminal_id ? `Terminal ${inv.terminal_id}` : '',
+      paymentMethod: inv.payment_method || '',
       items: itemRows.map((it) => ({
         name: it.product_name || ('#' + it.product_id),
         code: it.product_code || '',

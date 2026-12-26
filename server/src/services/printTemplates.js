@@ -78,6 +78,101 @@ const defaultDimensions = () => ({
   paperPreset: 'auto', paperWidthMm: 0, paperHeightMm: 0,
   contentWidthMm: 0, leftOffsetMm: 0,
 });
+
+// ---- Layout designer (Malik 2026-12-26) — mirror of
+// resources/js/utils/printTemplates.js, keep identical. layout null =
+// legacy toggles govern exactly as before; a saved layout governs.
+// 'simple' = product column + grand total only (FBR block excepted).
+// [id, label, group, defaultWidth%, defaultAlign, defaultBold]
+const LAYOUT_ELEMENTS = [
+  ['logo', 'Logo', 'Header', 100, 'center', false],
+  ['shopName', 'Shop name', 'Header', 100, 'center', true],
+  ['shopAddress', 'Shop address', 'Header', 100, 'center', false],
+  ['shopPhone', 'Shop phone', 'Header', 100, 'center', false],
+  ['ntn', 'NTN / STRN', 'Header', 100, 'center', false],
+  ['invoiceNo', 'Invoice no.', 'Invoice details', 100, 'left', false],
+  ['date', 'Date', 'Invoice details', 100, 'left', false],
+  ['customer', 'Customer', 'Invoice details', 100, 'left', false],
+  ['cashier', 'Cashier', 'Invoice details', 100, 'left', false],
+  ['terminal', 'Terminal', 'Invoice details', 100, 'left', false],
+  ['colProduct', 'Product column', 'Product columns', 34, 'left', false],
+  ['colQty', 'Qty column', 'Product columns', 9, 'right', false],
+  ['colRate', 'Rate / price column', 'Product columns', 18, 'right', false],
+  ['colDiscount', 'Discount column', 'Product columns', 16, 'right', false],
+  ['colTax', 'Tax column', 'Product columns', 10, 'right', false],
+  ['colAmount', 'Amount column', 'Product columns', 23, 'right', false],
+  ['subtotal', 'Subtotal', 'Totals', 60, 'right', false],
+  ['totalDiscount', 'Discount (total)', 'Totals', 60, 'right', false],
+  ['totalTax', 'Tax (total)', 'Totals', 60, 'right', false],
+  ['grandTotal', 'Grand total', 'Totals', 60, 'right', true],
+  ['paid', 'Paid / received', 'Totals', 60, 'right', false],
+  ['balance', 'Balance / udhar', 'Totals', 60, 'right', false],
+  ['paymentMethod', 'Payment method', 'Totals', 60, 'right', false],
+  ['footer', 'Footer note', 'Footer', 100, 'center', false],
+  ['thankYou', 'Thank you', 'Footer', 100, 'center', false],
+  ['softwareCredit', 'Software credit', 'Footer', 100, 'center', false],
+  ['qr', 'QR code', 'Footer', 100, 'center', false],
+  ['barcode', 'Barcode', 'Footer', 100, 'center', false],
+];
+const LAYOUT_GROUPS = ['Header', 'Invoice details', 'Product columns', 'Totals', 'Footer'];
+const LAYOUT_PRESETS = ['full', 'simple', 'custom'];
+function layoutLegacyShow(opts = {}, base = '') {
+  const o = opts || {};
+  return {
+    logo: o.showLogo !== false, shopName: o.showStoreName !== false,
+    shopAddress: o.showStoreAddress !== false, shopPhone: o.showStorePhone !== false,
+    ntn: Boolean(o.showLicence), invoiceNo: true, date: true,
+    customer: o.showCustomer !== false, cashier: o.showStaff !== false,
+    terminal: false, colProduct: true, colQty: true, colRate: true,
+    colDiscount: o.showDiscount !== false, colTax: o.showTax !== false,
+    colAmount: true, subtotal: true, totalDiscount: o.showDiscount !== false,
+    totalTax: o.showTax !== false, grandTotal: true, paid: true,
+    balance: o.showDue !== false, paymentMethod: false, footer: true,
+    thankYou: Boolean(o.showThankYou), softwareCredit: true,
+    qr: Boolean(o.showPaymentQr), barcode: base === 'barcode',
+  };
+}
+function defaultLayout(preset = 'full', legacyShow = null) {
+  const elements = {};
+  LAYOUT_ELEMENTS.forEach(([id, , , width, align, bold], i) => {
+    const show = preset === 'simple'
+      ? (id === 'colProduct' || id === 'grandTotal')
+      : preset === 'full' ? true
+        : legacyShow && id in legacyShow ? Boolean(legacyShow[id]) : true;
+    elements[id] = { show, order: i, width, align, fontScale: 100, bold };
+  });
+  return { preset: LAYOUT_PRESETS.includes(preset) ? preset : 'custom', elements };
+}
+const clampLayoutNum = (v, min, max, fallback) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
+};
+// Tolerant sanitize (both sides identical): unknown ids/fields
+// dropped, width 5-100, fontScale 70-160, align enum, order 0-999.
+function sanitizeLayout(raw, legacyShow = null) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const preset = LAYOUT_PRESETS.includes(String(raw.preset || '').trim().toLowerCase())
+    ? String(raw.preset).trim().toLowerCase() : 'custom';
+  const out = defaultLayout(preset, legacyShow);
+  const els = (raw.elements && typeof raw.elements === 'object' && !Array.isArray(raw.elements))
+    ? raw.elements : {};
+  for (const [id] of LAYOUT_ELEMENTS) {
+    const e = els[id];
+    if (!e || typeof e !== 'object' || Array.isArray(e)) continue;
+    const d = out.elements[id];
+    out.elements[id] = {
+      show: typeof e.show === 'boolean' ? e.show : d.show,
+      order: clampLayoutNum(e.order, 0, 999, d.order),
+      width: clampLayoutNum(e.width, 5, 100, d.width),
+      align: ['left', 'center', 'right'].includes(String(e.align || '').trim().toLowerCase())
+        ? String(e.align).trim().toLowerCase() : d.align,
+      fontScale: clampLayoutNum(e.fontScale, 70, 160, d.fontScale),
+      bold: typeof e.bold === 'boolean' ? e.bold : d.bold,
+    };
+  }
+  return out;
+}
+
 const MAX_CUSTOM_TEMPLATES = 50;
 // Route-level request-body cap for create/update (a valid def is <1KB;
 // 32KB leaves generous headroom while refusing abuse/corruption).
@@ -209,6 +304,8 @@ function defaultOptions(base) {
     sectionSpacing: 'normal',
     sections: defaultSections(),
     dimensions: defaultDimensions(),
+    layout: null,
+    printerDevice: '',
     // Vyapar extras — classic defaults; bases override above.
     showAmountInWords: false,
     showYouSaved: true,
@@ -388,6 +485,25 @@ function normalizeTemplateDef(input, { existing = [], keepId = null } = {}) {
   }
   if (rawOptions.sections !== undefined) options.sections = normalizeSections(rawOptions.sections, errors);
   if (rawOptions.dimensions !== undefined) options.dimensions = normalizeDimensions(rawOptions.dimensions, errors);
+  // Layout designer: absent/null = legacy toggles govern exactly.
+  // A present layout is sanitized tolerantly (clamp/drop), mirroring
+  // the frontend, so a builder save can never 422 on element values.
+  if (rawOptions.layout !== undefined && rawOptions.layout !== null) {
+    if (typeof rawOptions.layout !== 'object' || Array.isArray(rawOptions.layout)) {
+      errors['options.layout'] = ['The layout must be an object or null.'];
+    } else {
+      options.layout = sanitizeLayout(rawOptions.layout, layoutLegacyShow(options, base));
+    }
+  }
+  // Which printer this layout was designed for (saved per template;
+  // calibration still owns the actual device — renderer ignores it).
+  if (rawOptions.printerDevice !== undefined) {
+    if (typeof rawOptions.printerDevice !== 'string') {
+      errors['options.printerDevice'] = ['The printerDevice must be a string.'];
+    } else if (rawOptions.printerDevice.trim().length > 120) {
+      errors['options.printerDevice'] = ['The printerDevice must not be greater than 120 characters.'];
+    } else options.printerDevice = rawOptions.printerDevice.trim();
+  }
 
   // Id: keepId (PUT) wins; a supplied valid custom id is honoured when
   // free; otherwise derive custom:<slug(name)>. Collisions suffix -2,
@@ -505,6 +621,8 @@ module.exports = {
   BUILTIN_TEMPLATES, LEGACY_TEMPLATES, THERMAL_TEMPLATES, A4_TEMPLATES,
   TEMPLATE_ALIASES, templatesForPaper, isBuiltinTemplateId,
   CORE_SECTIONS, BLOCK_TYPES, PAPER_PRESETS,
+  LAYOUT_ELEMENTS, LAYOUT_GROUPS, LAYOUT_PRESETS,
+  layoutLegacyShow, defaultLayout, sanitizeLayout,
   defaultSections, defaultDimensions,
   OPTION_ENUMS,
   OPTION_BOOLS,

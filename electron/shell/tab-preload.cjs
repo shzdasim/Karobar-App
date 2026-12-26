@@ -20,7 +20,8 @@ contextBridge.exposeInMainWorld('karobarElectron', {
 // runs in standalone tabs AND the paired counter window; main answers
 // synchronously whether THIS renderer is the counter window. Boolean
 // and printer names only — no credential/server detail crosses. The
-// printer IPCs are refused main-side for non-counter renderers.
+// listPrinters is read-only and also answers the Settings calibration
+// page on the standalone/server PC; get/choose stay counter-only.
 const isCounterTerminal = (() => {
   try {
     return ipcRenderer.sendSync('terminal:isCounterTerminal') === true;

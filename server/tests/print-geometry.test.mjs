@@ -69,6 +69,26 @@ test('geometry: per-printer calibration overrides global', () => {
   assert.equal(other.effective.printableWidthMm, 68); // unknown device: global Auto, no borrowed calibration
 });
 
+test('geometry: Option A per-printer entry (paper/gap/font) + unsaved overrides win', () => {
+  const s = { print_printer_device: 'POS-80', print_paper_size_mm: 80,
+    print_calibration_json: JSON.stringify({ 'POS-80': {
+      printableWidthMm: 72, leftOffsetMm: -3, paperSizeMm: 80, rightGapMm: 4, fontScale: 96 } }) };
+  const g = resolvePrintGeometry(s, { paper: 'thermal', template: 'standard' });
+  // One-tap: 72 printable - 4 right gap = 68 content, left 1, right edge 69.
+  assert.deepEqual(g.effective, { paperWidthMm: 80, paperHeightMm: null,
+    printableWidthMm: 72, contentWidthMm: 68, leftOffsetMm: 1 });
+  assert.equal(g.fontScale, 96);
+  assert.equal(g.marginRightMm, 4);
+  assert.deepEqual(g.warnings, [], '68mm content must not zero-slack warn');
+  // Settings live preview: unsaved overrides beat the saved entry.
+  const preview = resolvePrintGeometry(s, { paper: 'thermal', template: 'standard',
+    overrides: { print_paper_size_mm: 80, print_paper_width_mm: 64,
+      print_left_offset_mm: 0, print_margin_right_mm: 0, print_font_scale: 100 } });
+  assert.equal(preview.effective.contentWidthMm, 64);
+  assert.equal(preview.fontScale, 100);
+  assert.equal(preview.marginRightMm, 0);
+});
+
 test('units: mm conversions', () => {
   assert.equal(mmToMicrons(80), 80000);
   assert.ok(Math.abs(mmToCssPx(25.4) - 96) < 0.001);

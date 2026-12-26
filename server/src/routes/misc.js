@@ -59,7 +59,9 @@ router.get('/share/print', requireSignedOrBearer((req) => sharePrintScope(req.qu
       statusText: pd.statusText || '', metaRows: pd.meta || [], totalsRows: pd.totals || [],
       items: pd.items || [], remarks: pd.remarks || '', closing: pd.closing || '',
       fbr_invoice_number: pd.fbr_invoice_number || '',
-      staffLabel: '', staffName: '', showPay: false,
+      staffLabel: pd.staffLabel || '', staffName: pd.staffName || '',
+      terminalName: pd.terminalName || '', paymentMethod: pd.paymentMethod || '',
+      showPay: false,
     };
     const { renderInvoiceHtml } = require('./printPreviews');
     res.type('html').send(renderInvoiceHtml({ doc, setting, template, paper, isSample: false }));

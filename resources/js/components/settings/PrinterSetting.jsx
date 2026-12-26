@@ -4,8 +4,10 @@
 //   2. Template gallery (built-ins + customs + Create Custom builder)
 //   3. Footer note + auto-open preview
 //   4. Business & print identity (licence/NTN/STRN/bank/QR text)
-//   5. Calibration tucked in one collapsed section: paper width,
-//      content width, left offset, darkness, ruler/test/save.
+//   5. Option A step-by-step paper size & scale: printer found
+//      automatically (+ one-tap "Fix my cut-off print"), paper roll,
+//      sliders (print width / move / right gap / print size) with a
+//      live preview, ruler and safe-area lines. A4 keeps width pills.
 // Backend settings fields are unchanged; removed controls (margins,
 // font scale, scale mode, logo toggle, preset cards) keep their stored
 // values and still ride along on save/test-print.
@@ -16,6 +18,11 @@ import { printUrlViaIframe } from "@/utils/printHelper.js";
 import PrintTemplateGallery from "@/components/settings/PrintTemplateGallery.jsx";
 import { BUSINESS_PRINT_FIELDS, getAutoOpenPrintPopup, setAutoOpenPrintPopup } from "@/utils/printTemplates.js";
 import { ScaledPagePreviewFrame, SignedPrintPreviewFrame, fetchSignedPrintUrl } from "@/components/SignedPrintPreview.jsx";
+import {
+  detectPrinterPaper, pickDetectedPrinter, oneTapFix, resetAuto,
+  effectiveGeometrySummary, calibrationEntryFromForm,
+  formFieldsFromCalibrationEntry, clampMoveMm,
+} from "@/utils/printerCalibration.js";
 import { IconPrinter as PrinterIcon, IconFileText as DocumentTextIcon, IconEye as EyeIcon, IconScale as ScaleIcon, IconId as IdentificationIcon } from "@tabler/icons-react";
 
 // Every common thermal roll + Auto; any other width can be typed.
@@ -28,14 +35,6 @@ const PAPER_SIZE_PILLS = [
   { label: "82.5mm roll", value: 82.5 },
   { label: "110mm roll", value: 110 },
 ];
-const CONTENT_WIDTH_PILLS_THERMAL = [
-  { label: "Auto (safe)", value: 0 },
-  { label: "48mm", value: 48 },
-  { label: "64mm", value: 64 },
-  { label: "68mm (safe default)", value: 68 },
-  { label: "70mm", value: 70 },
-  { label: "72mm (ruler only)", value: 72 },
-];
 const CONTENT_WIDTH_PILLS_A4 = [
   { label: "Auto", value: 0 },
   { label: "180mm", value: 180 },
@@ -43,11 +42,41 @@ const CONTENT_WIDTH_PILLS_A4 = [
   { label: "200mm", value: 200 },
 ];
 
-const clampLeftOffset = (v) => {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return 0;
-  return Math.max(-10, Math.min(10, n));
+const clampLeftOffset = clampMoveMm;
+
+const stepBadgeStyle = {
+  display: "grid", placeItems: "center", width: 26, height: 26, flexShrink: 0,
+  borderRadius: "50%", background: "#0e7490", color: "#fff",
+  fontSize: 13, fontWeight: 700,
 };
+
+// Slider + number box pair (Option A step 3). Native range input, so
+// Tab reaches it and arrow keys adjust it; the number box is the same
+// value typed. Both carry an aria-label naming the setting and unit.
+function CalibrationSlider({ id, label, hint, min, max, step, value, unit, disabled, onChange }) {
+  const numValue = Number.isFinite(Number(value)) ? Number(value) : 0;
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(120px, 170px) 1fr 92px", gap: 12, alignItems: "center" }}>
+      <label htmlFor={id}>
+        <span className="settings-label" style={{ display: "block" }}>{label}</span>
+        <span className="settings-hint">{hint}</span>
+      </label>
+      <input id={id} type="range" min={min} max={max} step={step} value={numValue}
+        disabled={disabled} aria-label={`${label} (${unit})`}
+        className="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+        style={{ width: "100%", accentColor: "#0e7490" }}
+        onChange={(e) => onChange(Number(e.target.value))} />
+      <span className="flex items-center gap-1">
+        <input type="number" min={min} max={max} step={step} value={numValue}
+          disabled={disabled} aria-label={`${label} value in ${unit}`}
+          className="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+          style={{ width: 62 }}
+          onChange={(e) => { if (e.target.value !== "" && e.target.value !== "-") onChange(Number(e.target.value)); }} />
+        <span className="text-xs opacity-70">{unit}</span>
+      </span>
+    </div>
+  );
+}
 
 // Per-printer calibration map: device name -> { printableWidthMm,
 // leftOffsetMm }. Never edited as raw JSON in the UI; parsed here only
@@ -281,12 +310,11 @@ export default function PrinterSetting({
     }
     if (form.print_calibration_json !== undefined) {
       const map = { ...parseCalibrationMap(form.print_calibration_json) };
-      if (device) {
-        const entry = { leftOffsetMm: clampLeftOffset(form.print_left_offset_mm ?? 0) };
-        // Auto width (0) stores no printableWidthMm, so the printer
-        // keeps following the global Auto/safe width.
-        if (payload.print_paper_width_mm > 0) entry.printableWidthMm = payload.print_paper_width_mm;
-        map[device] = entry;
+      if (device && isThermal) {
+        // Option A entry: printableWidthMm/leftOffsetMm (old fields,
+        // Auto width stores no printableWidthMm) plus paperSizeMm,
+        // rightGapMm, fontScale. A4 saves leave the thermal map alone.
+        map[device] = calibrationEntryFromForm(form);
       }
       payload.print_calibration_json = JSON.stringify(map);
     }
@@ -310,8 +338,8 @@ export default function PrinterSetting({
           const got = parseCalibrationMap(data[k]);
           const same = Object.keys(sent).every((d) =>
             got[d] &&
-            Number(got[d].leftOffsetMm ?? 0) === Number(sent[d].leftOffsetMm ?? 0) &&
-            Number(got[d].printableWidthMm ?? 0) === Number(sent[d].printableWidthMm ?? 0));
+            ["leftOffsetMm", "printableWidthMm", "paperSizeMm", "rightGapMm", "fontScale"]
+              .every((f) => Number(got[d][f] ?? 0) === Number(sent[d][f] ?? 0)));
           if (!same) unconfirmed.push(k);
           setFieldRaw(k, typeof data[k] === "string" ? data[k] : JSON.stringify(got));
           return;
@@ -343,18 +371,81 @@ export default function PrinterSetting({
     }
   };
 
-  const widthPills = isThermal ? CONTENT_WIDTH_PILLS_THERMAL : CONTENT_WIDTH_PILLS_A4;
   const currentWidthMm = Number(form.print_paper_width_mm ?? 0);
   const currentPaperSizeMm = Number(form.print_paper_size_mm ?? 0);
   const calibrationMap = parseCalibrationMap(form.print_calibration_json);
   const knownPrinters = Object.keys(calibrationMap);
-  const applyKnownPrinter = (device) => {
-    const entry = calibrationMap[device] || {};
-    setField("print_printer_device", device);
-    if (Number(entry.printableWidthMm) > 0) setField("print_paper_width_mm", Number(entry.printableWidthMm));
-    if (Number.isFinite(Number(entry.leftOffsetMm))) setField("print_left_offset_mm", clampLeftOffset(entry.leftOffsetMm));
-    toast.success(`Loaded saved calibration for "${device}" — test print, then Save Calibration.`);
+  const summary = effectiveGeometrySummary(form);
+
+  // Step 1: printers on this computer, via the Electron bridge
+  // (window.karobarTerminalInfo.listPrinters — read-only, also answers
+  // this settings page on the standalone/server PC). No bridge in a
+  // plain browser: typed name fallback, everything else still works.
+  const [detectedPrinters, setDetectedPrinters] = useState([]);
+  const [detectState, setDetectState] = useState("loading");
+  useEffect(() => {
+    let alive = true;
+    const bridge = typeof window !== "undefined" ? window.karobarTerminalInfo : null;
+    if (!bridge || typeof bridge.listPrinters !== "function") {
+      setDetectState("no-bridge");
+      return undefined;
+    }
+    bridge.listPrinters()
+      .then((r) => {
+        if (!alive) return;
+        const list = Array.isArray(r?.printers) ? r.printers.filter((x) => x && x.name) : [];
+        setDetectedPrinters(list);
+        setDetectState(r?.ok === false && list.length === 0 ? "error" : "done");
+      })
+      .catch(() => { if (alive) setDetectState("error"); });
+    return () => { alive = false; };
+  }, []);
+  const typedDevice = String(form.print_printer_device || "").trim();
+  const matchedPrinter = detectedPrinters.find(
+    (x) => x.name.toLowerCase() === typedDevice.toLowerCase());
+  // A typed name that is not in the detected list wins over the
+  // system default — one-tap must use ITS roll, not the default's.
+  const selectedPrinter = matchedPrinter
+    || (typedDevice ? null : pickDetectedPrinter(detectedPrinters, ""));
+  const detectedPaper = selectedPrinter
+    ? detectPrinterPaper(selectedPrinter)
+    : typedDevice ? detectPrinterPaper({ name: typedDevice }) : null;
+  const oneTapRollMm = detectedPaper?.rollMm || currentPaperSizeMm || 80;
+
+  const applyCalibrationFields = (fields) => {
+    Object.entries(fields).forEach(([name, value]) => setField(name, value));
   };
+  const applyKnownPrinter = (device) => {
+    setField("print_printer_device", device);
+    applyCalibrationFields(formFieldsFromCalibrationEntry(calibrationMap[device] || {}));
+    toast.success(`Loaded saved calibration for "${device}" — test print, then Save calibration.`);
+  };
+  const handleSelectPrinter = (name) => {
+    if (!name) return;
+    if (calibrationMap[name]) { applyKnownPrinter(name); return; }
+    setField("print_printer_device", name);
+    const found = detectedPrinters.find((x) => x.name === name);
+    const paper = found ? detectPrinterPaper(found) : null;
+    if (paper?.rollMm) setField("print_paper_size_mm", paper.rollMm);
+  };
+  const handleOneTapFix = () => {
+    if (selectedPrinter?.name) setField("print_printer_device", selectedPrinter.name);
+    applyCalibrationFields(oneTapFix(oneTapRollMm));
+    toast.success(`Cut-off fix applied for a ${oneTapRollMm}mm roll — Test print, then Save calibration.`);
+  };
+  const handleResetAuto = () => {
+    applyCalibrationFields(resetAuto());
+    toast.success("Back to Auto — Test print, then Save calibration.");
+  };
+
+  // Live preview path, debounced so dragging a slider does not mint a
+  // signed preview URL per pixel. Same unsaved overrides as test print.
+  const livePreviewPath = previewPath(isThermal ? "thermal" : "a4", activeTemplate);
+  const [debouncedPreviewPath, setDebouncedPreviewPath] = useState(livePreviewPath);
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedPreviewPath(livePreviewPath), 350);
+    return () => clearTimeout(t);
+  }, [livePreviewPath]);
   const pill = (active) => `px-2.5 py-1 rounded-md text-xs font-medium border transition ${active ? "bg-blue-600 text-white border-blue-600" : "border-slate-300 dark:border-slate-700 hover:border-blue-500/60"}`;
 
   return (
@@ -501,122 +592,330 @@ export default function PrinterSetting({
         </div>
       </div>
 
-      {/* 5 — Calibration, tucked away */}
+      {/* 5 — Option A: step-by-step paper size & scale */}
       <div className="settings-block">
-        <details>
-          <summary className="settings-block-heading" style={{ cursor: "pointer", listStyle: "none" }}>
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="settings-block-icon"><ScaleIcon /></div>
-              <div className="min-w-0">
-                <h2 className="settings-block-title">Printer Calibration</h2>
-                <p className="settings-block-note">
-                  Only if prints clip, shift, or look faint. Auto is safe for most printers.
-                </p>
-              </div>
-            </div>
-          </summary>
-          <div className="settings-body" style={{ display: "grid", gap: 16 }}>
-            {isThermal && (
-              <div>
-                <div className="text-xs font-semibold uppercase tracking-wide opacity-70 mb-2">
-                  Physical Paper Size (roll in the printer)
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {PAPER_SIZE_PILLS.map((p) => (
-                    <button key={p.value} type="button" disabled={disableInputs}
-                      onClick={() => setField("print_paper_size_mm", p.value)}
-                      className={pill(currentPaperSizeMm === p.value)}>{p.label}</button>
-                  ))}
-                </div>
-              </div>
-            )}
-            <div>
-              <div className="text-xs font-semibold uppercase tracking-wide opacity-70 mb-2">
-                Content Width — printable area inside the {isThermal ? "roll" : "A4 page"}
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {widthPills.map((p) => (
-                  <button key={p.value} type="button" disabled={disableInputs}
-                    onClick={() => setField("print_paper_width_mm", p.value)}
-                    className={pill(currentWidthMm === p.value)}>{p.label}</button>
-                ))}
-              </div>
-              {isThermal && currentWidthMm >= 72 && (
-                <p className="settings-hint">No slack at this width — keep it only if a ruler slip inks cleanly.</p>
-              )}
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <label className="settings-field">
-                <span className="settings-label">Paper width (mm)</span>
-                <input type="number" min={0} max={130} step={0.5} disabled={disableInputs}
-                  value={form.print_paper_size_mm ?? 0}
-                  onChange={(e) => setField("print_paper_size_mm", Number(e.target.value) || 0)} />
-                <span className="settings-hint">0 = Auto. Type any roll width.</span>
-              </label>
-              <label className="settings-field">
-                <span className="settings-label">Content width (mm)</span>
-                <input type="number" min={0} max={300} step={0.5} disabled={disableInputs}
-                  value={form.print_paper_width_mm ?? 0}
-                  onChange={(e) => setField("print_paper_width_mm", Number(e.target.value) || 0)} />
-                <span className="settings-hint">0 = Auto safe.</span>
-              </label>
-              <label className="settings-field">
-                <span className="settings-label">Left offset (mm)</span>
-                <input type="number" min={-10} max={10} step={0.5} disabled={disableInputs}
-                  value={form.print_left_offset_mm ?? 0}
-                  onChange={(e) => setField("print_left_offset_mm", e.target.value)}
-                  onBlur={(e) => setField("print_left_offset_mm", clampLeftOffset(e.target.value))} />
-                <span className="settings-hint">Measure with the ruler slip.</span>
-              </label>
-              <label className="settings-field">
-                <span className="settings-label">Darkness</span>
-                <select disabled={disableInputs} value={form.print_contrast_mode || "normal"}
-                  onChange={(e) => setField("print_contrast_mode", e.target.value)}>
-                  <option value="normal">Normal</option>
-                  <option value="high_contrast">High contrast (pure black)</option>
-                  <option value="extra_bold">Extra dark &amp; bold</option>
-                </select>
-              </label>
-            </div>
-            <div>
-              <label className="settings-field" style={{ maxWidth: 360 }}>
-                <span className="settings-label" htmlFor="setting-print-printer-device">Preferred printer (optional)</span>
-                <input id="setting-print-printer-device" type="text" disabled={disableInputs}
-                  value={form.print_printer_device ?? ""}
-                  onChange={(e) => setField("print_printer_device", e.target.value)}
-                  placeholder="e.g. POS-80" />
-              </label>
-              {knownPrinters.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 mt-2">
-                  <span className="text-xs opacity-70">Saved printers:</span>
-                  {knownPrinters.map((device) => (
-                    <button key={device} type="button" disabled={disableInputs}
-                      onClick={() => applyKnownPrinter(device)}
-                      className={pill(String(form.print_printer_device || "").trim() === device)}>
-                      {device}{Number(calibrationMap[device]?.printableWidthMm) > 0
-                        ? ` · ${calibrationMap[device].printableWidthMm}mm` : ""}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={handleRulerSlip} disabled={disableInputs}
-                className="products-action theme-btn-secondary">
-                <ScaleIcon className="w-4 h-4" /> Ruler Slip
-              </button>
-              <button type="button" onClick={handleTestPrint} disabled={disableInputs}
-                className="products-action theme-btn-secondary">
-                <PrinterIcon className="w-4 h-4" /> Test Print
-              </button>
-              <button type="button" onClick={handleSaveCalibration}
-                disabled={disableInputs || savingCalibration}
-                className="products-action products-action-primary theme-btn-primary">
-                {savingCalibration ? "Saving…" : "Save Calibration"}
-              </button>
+        <div className="settings-block-heading">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="settings-block-icon"><ScaleIcon /></div>
+            <div className="min-w-0">
+              <h2 className="settings-block-title">Printer Paper Size &amp; Scale</h2>
+              <p className="settings-block-note">
+                Empty space on the left or Amount cut off on the right? Follow the 3 steps — or tap
+                “Fix my cut-off print”.
+              </p>
             </div>
           </div>
-        </details>
+        </div>
+        <div className="settings-body">
+          <div style={{ display: "grid", gap: 20, gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 380px), 1fr))", alignItems: "start" }}>
+            <div style={{ display: "grid", gap: 20, minWidth: 0 }}>
+              {/* Step 1 — printer found automatically */}
+              <section aria-labelledby="cal-step1-title" style={{ display: "grid", gap: 10 }}>
+                <div className="flex items-start gap-3">
+                  <span aria-hidden="true" style={stepBadgeStyle}>1</span>
+                  <div>
+                    <h3 id="cal-step1-title" className="settings-block-title">Your printer (found automatically)</h3>
+                    <p className="settings-block-note">Karobar reads the paper width from the printer itself. You do not type anything.</p>
+                  </div>
+                </div>
+                {detectState === "loading" && (
+                  <p className="settings-hint" role="status">Looking for printers on this computer…</p>
+                )}
+                {detectState === "no-bridge" && (
+                  <p className="settings-hint" role="status">
+                    Printer detection works in the Karobar desktop app. In a browser, type your printer
+                    name below — every other step still works.
+                  </p>
+                )}
+                {(detectState === "error" || (detectState === "done" && detectedPrinters.length === 0)) && (
+                  <p className="settings-hint" role="status">
+                    No printer found on this computer. Check the printer is on and plugged in, or type
+                    its name below.
+                  </p>
+                )}
+                {detectedPrinters.length > 0 && (
+                  <label className="settings-field">
+                    <span className="settings-label">Printer</span>
+                    <select aria-label="Choose printer" disabled={disableInputs}
+                      value={selectedPrinter?.name || ""}
+                      onChange={(e) => handleSelectPrinter(e.target.value)}>
+                      {!selectedPrinter && <option value="">Choose a detected printer…</option>}
+                      {detectedPrinters.map((p) => (
+                        <option key={p.name} value={p.name}>
+                          {p.displayName || p.name}{p.isDefault ? " (default)" : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {selectedPrinter && (
+                  <p className="settings-hint" role="status">
+                    <strong>{selectedPrinter.displayName || selectedPrinter.name}</strong>
+                    {detectedPaper?.rollMm
+                      ? <> · Paper roll {detectedPaper.rollMm}mm · Can print up to {detectedPaper.printableMm}mm wide · ✓ Detected</>
+                      : <> · Roll size not reported by this printer — pick it in Step 2.</>}
+                  </p>
+                )}
+                <label className="settings-field" style={{ maxWidth: 360 }}>
+                  <span className="settings-label" htmlFor="setting-print-printer-device">Or type printer name (optional)</span>
+                  <input id="setting-print-printer-device" type="text" disabled={disableInputs}
+                    value={form.print_printer_device ?? ""}
+                    onChange={(e) => setField("print_printer_device", e.target.value)}
+                    placeholder="e.g. POS-80" />
+                  <span className="settings-hint">Saved settings are kept per printer, so each printer remembers its own fix.</span>
+                </label>
+                {knownPrinters.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs opacity-70">Saved printers:</span>
+                    {knownPrinters.map((device) => (
+                      <button key={device} type="button" disabled={disableInputs}
+                        onClick={() => applyKnownPrinter(device)}
+                        className={pill(String(form.print_printer_device || "").trim() === device)}>
+                        {device}{Number(calibrationMap[device]?.printableWidthMm) > 0
+                          ? ` · ${calibrationMap[device].printableWidthMm}mm` : ""}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {isThermal && (
+                  <div>
+                    <button type="button" onClick={handleOneTapFix} disabled={disableInputs}
+                      className="products-action products-action-primary theme-btn-primary"
+                      style={{ fontSize: 15, padding: "10px 18px" }}>
+                      Fix my cut-off print
+                    </button>
+                    <span className="settings-hint" style={{ display: "block", marginTop: 6 }}>
+                      One tap sets print width, right safety gap, move-left and print size for a{" "}
+                      {oneTapRollMm}mm roll so the Amount column fits. Then Test print and Save calibration.
+                    </span>
+                  </div>
+                )}
+              </section>
+
+              {isThermal ? (
+                <>
+                  {/* Step 2 — paper roll */}
+                  <section aria-labelledby="cal-step2-title" style={{ display: "grid", gap: 10 }}>
+                    <div className="flex items-start gap-3">
+                      <span aria-hidden="true" style={stepBadgeStyle}>2</span>
+                      <div>
+                        <h3 id="cal-step2-title" className="settings-block-title">Paper roll in the printer</h3>
+                        <p className="settings-block-note">Auto is correct for most shops. Pick 58mm only if your roll is the small one.</p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2" role="group" aria-label="Paper roll">
+                      <button type="button" disabled={disableInputs}
+                        onClick={() => setField("print_paper_size_mm", 0)}
+                        className={pill(currentPaperSizeMm === 0)} style={{ padding: "10px 16px", fontSize: 13 }}>
+                        Auto{detectedPaper?.rollMm ? ` · from printer ${detectedPaper.rollMm}mm` : " · safe"}
+                      </button>
+                      <button type="button" disabled={disableInputs}
+                        onClick={() => setField("print_paper_size_mm", 80)}
+                        className={pill(currentPaperSizeMm === 80)} style={{ padding: "10px 16px", fontSize: 13 }}>
+                        80mm roll · big roll, prints 72mm
+                      </button>
+                      <button type="button" disabled={disableInputs}
+                        onClick={() => setField("print_paper_size_mm", 58)}
+                        className={pill(currentPaperSizeMm === 58)} style={{ padding: "10px 16px", fontSize: 13 }}>
+                        58mm roll · small roll, prints 48mm
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs opacity-70">Other roll widths:</span>
+                      {PAPER_SIZE_PILLS.filter((p) => ![0, 58, 80].includes(p.value)).map((p) => (
+                        <button key={p.value} type="button" disabled={disableInputs}
+                          onClick={() => setField("print_paper_size_mm", p.value)}
+                          className={pill(currentPaperSizeMm === p.value)}>{p.label}</button>
+                      ))}
+                      <label className="settings-field" style={{ maxWidth: 170 }}>
+                        <span className="settings-label">Paper width (mm)</span>
+                        <input type="number" min={0} max={130} step={0.5} disabled={disableInputs}
+                          aria-label="Paper width in millimetres, 0 for Auto"
+                          value={form.print_paper_size_mm ?? 0}
+                          onChange={(e) => setField("print_paper_size_mm", Number(e.target.value) || 0)} />
+                        <span className="settings-hint">0 = Auto. Type any roll width.</span>
+                      </label>
+                    </div>
+                  </section>
+
+                  {/* Step 3 — sliders */}
+                  <section aria-labelledby="cal-step3-title" style={{ display: "grid", gap: 14 }}>
+                    <div className="flex items-start gap-3">
+                      <span aria-hidden="true" style={stepBadgeStyle}>3</span>
+                      <div>
+                        <h3 id="cal-step3-title" className="settings-block-title">Move the print left / right &amp; set size</h3>
+                        <p className="settings-block-note">
+                          Use mouse or keyboard: Tab to move, ← → to adjust. Preview updates at once.
+                        </p>
+                      </div>
+                    </div>
+                    <CalibrationSlider id="cal-print-width" label="Print width"
+                      hint={currentWidthMm === 0
+                        ? `Auto now (${summary.printWidthMm}mm) — move the slider to set your own. How wide the bill prints.`
+                        : "How wide the bill prints"}
+                      min={32} max={Math.max(34, summary.paperMm - 2)} step={0.5} unit="mm"
+                      value={summary.printWidthMm} disabled={disableInputs}
+                      onChange={(v) => setField("print_paper_width_mm", v)} />
+                    <CalibrationSlider id="cal-move" label="Move left / right"
+                      hint="Fixes empty space on the left. Minus moves left."
+                      min={-10} max={10} step={0.5} unit="mm"
+                      value={Number(form.print_left_offset_mm ?? 0)} disabled={disableInputs}
+                      onChange={(v) => setField("print_left_offset_mm", clampMoveMm(v))} />
+                    <CalibrationSlider id="cal-right-gap" label="Right safety gap"
+                      hint="Keeps Amount away from the right edge"
+                      min={0} max={12} step={0.5} unit="mm"
+                      value={Number(form.print_margin_right_mm ?? 0)} disabled={disableInputs}
+                      onChange={(v) => setField("print_margin_right_mm", v)} />
+                    <CalibrationSlider id="cal-font-scale" label="Print size (scale)"
+                      hint="Smaller = more fits on the paper"
+                      min={70} max={130} step={1} unit="%"
+                      value={Number(form.print_font_scale ?? 100)} disabled={disableInputs}
+                      onChange={(v) => setField("print_font_scale", v)} />
+                    <label className="settings-field" style={{ maxWidth: 320 }}>
+                      <span className="settings-label">Darkness</span>
+                      <select disabled={disableInputs} aria-label="Print darkness"
+                        value={form.print_contrast_mode || "normal"}
+                        onChange={(e) => setField("print_contrast_mode", e.target.value)}>
+                        <option value="normal">Normal</option>
+                        <option value="high_contrast">High contrast (pure black)</option>
+                        <option value="extra_bold">Extra dark &amp; bold</option>
+                      </select>
+                    </label>
+                  </section>
+                </>
+              ) : (
+                <section aria-labelledby="cal-a4-title" style={{ display: "grid", gap: 12 }}>
+                  <div>
+                    <h3 id="cal-a4-title" className="settings-block-title">A4 page width</h3>
+                    <p className="settings-block-note">
+                      A4 does not need the thermal roll steps. Auto (190mm) is safe for most A4 printers.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5" role="group" aria-label="A4 content width">
+                    {CONTENT_WIDTH_PILLS_A4.map((p) => (
+                      <button key={p.value} type="button" disabled={disableInputs}
+                        onClick={() => setField("print_paper_width_mm", p.value)}
+                        className={pill(currentWidthMm === p.value)}>{p.label}</button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="settings-field">
+                      <span className="settings-label">Content width (mm)</span>
+                      <input type="number" min={0} max={300} step={0.5} disabled={disableInputs}
+                        aria-label="A4 content width in millimetres, 0 for Auto"
+                        value={form.print_paper_width_mm ?? 0}
+                        onChange={(e) => setField("print_paper_width_mm", Number(e.target.value) || 0)} />
+                      <span className="settings-hint">0 = Auto safe.</span>
+                    </label>
+                    <label className="settings-field">
+                      <span className="settings-label">Darkness</span>
+                      <select disabled={disableInputs} aria-label="Print darkness"
+                        value={form.print_contrast_mode || "normal"}
+                        onChange={(e) => setField("print_contrast_mode", e.target.value)}>
+                        <option value="normal">Normal</option>
+                        <option value="high_contrast">High contrast (pure black)</option>
+                        <option value="extra_bold">Extra dark &amp; bold</option>
+                      </select>
+                    </label>
+                  </div>
+                </section>
+              )}
+
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={handleSaveCalibration}
+                  disabled={disableInputs || savingCalibration}
+                  className="products-action products-action-primary theme-btn-primary">
+                  {savingCalibration ? "Saving…" : "Save calibration"}
+                </button>
+                {isThermal && (
+                  <button type="button" onClick={handleResetAuto} disabled={disableInputs}
+                    className="products-action theme-btn-secondary">
+                    Reset to auto
+                  </button>
+                )}
+                <span className="settings-hint" style={{ alignSelf: "center" }}>
+                  Saved per printer. Every bill then prints exactly like the preview.
+                </span>
+              </div>
+            </div>
+
+            {/* Live preview with ruler + safe area */}
+            <aside aria-label="Live print preview" style={{ minWidth: 0, position: "sticky", top: 12 }}>
+              <h3 className="settings-block-title">Live preview — exact paper</h3>
+              <p className="settings-block-note" style={{ marginBottom: 10 }}>
+                {isThermal
+                  ? <>White = your {summary.paperMm}mm paper. Blue dashed lines = safe print area.</>
+                  : "Your A4 invoice at the width set on the left."}
+              </p>
+              {isThermal && (
+                <div aria-hidden="true" style={{ position: "relative", height: 22, marginBottom: 2 }}>
+                  {Array.from({ length: Math.floor(summary.paperMm / 10) + 1 }, (_, i) => i * 10).map((mm) => (
+                    <span key={mm} style={{
+                      position: "absolute", left: `${(mm / summary.paperMm) * 100}%`,
+                      transform: "translateX(-50%)", fontSize: 10, opacity: 0.65, textAlign: "center",
+                    }}>
+                      {mm % 20 === 0 ? mm : ""}
+                      <span style={{ display: "block", width: 1, height: mm % 20 === 0 ? 8 : 5, background: "currentColor", margin: "1px auto 0", opacity: 0.6 }} />
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div style={{ position: "relative", background: "#fff", border: "1px solid var(--workspace-border, #cbd5e1)", borderRadius: 8, overflow: "hidden" }}>
+                <SignedPrintPreviewFrame
+                  path={debouncedPreviewPath}
+                  sandbox="allow-same-origin allow-scripts" className="border-0"
+                  style={{ width: "100%", height: 460, border: 0, display: "block", background: "#fff" }}
+                  title="Live calibration preview" />
+                {isThermal && (
+                  <>
+                    <span aria-hidden="true" style={{
+                      position: "absolute", top: 0, bottom: 0,
+                      left: `${(summary.leftMm / summary.paperMm) * 100}%`,
+                      borderLeft: "2px dashed #0e7490", pointerEvents: "none",
+                    }} />
+                    <span aria-hidden="true" style={{
+                      position: "absolute", top: 0, bottom: 0,
+                      left: `${(summary.rightEdgeMm / summary.paperMm) * 100}%`,
+                      borderLeft: "2px dashed #0e7490", pointerEvents: "none",
+                    }} />
+                    <span aria-hidden="true" style={{
+                      position: "absolute", top: 6, right: 6, background: "#0e7490", color: "#fff",
+                      fontSize: 10, fontWeight: 700, padding: "2px 7px", borderRadius: 4, pointerEvents: "none",
+                    }}>SAFE AREA</span>
+                  </>
+                )}
+              </div>
+              {isThermal && (
+                <div role="status" style={{ marginTop: 10, display: "grid", gap: 4 }}>
+                  <p style={{ fontSize: 13, fontWeight: 600, color: summary.amountInside ? "#15803d" : "#b45309" }}>
+                    {summary.amountInside
+                      ? "✓ Amount column is fully inside — nothing cut."
+                      : "⚠ Amount may cut off — tap “Fix my cut-off print” or add right safety gap."}
+                  </p>
+                  <p className="settings-hint">
+                    Paper {summary.paperMm}mm · Print width {summary.printWidthMm}mm · Bill width{" "}
+                    {summary.contentMm}mm · Left space {summary.leftMm}mm · Right gap{" "}
+                    {summary.rightGapMm}mm · Right edge {summary.rightEdgeMm}mm
+                  </p>
+                  {summary.warnings.map((w) => (
+                    <p key={w} className="settings-hint" style={{ color: "#b45309" }}>{w}</p>
+                  ))}
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2" style={{ marginTop: 12 }}>
+                <button type="button" onClick={handleRulerSlip} disabled={disableInputs}
+                  title="Print a ruler slip to measure the real printable width"
+                  className="products-action products-action-primary theme-btn-primary">
+                  <ScaleIcon className="w-4 h-4" /> Print test slip
+                </button>
+                <button type="button" onClick={handleTestPrint} disabled={disableInputs}
+                  className="products-action theme-btn-secondary">
+                  <PrinterIcon className="w-4 h-4" /> Test print
+                </button>
+              </div>
+            </aside>
+          </div>
+        </div>
       </div>
 
       {/* Template preview modal */}

@@ -3090,15 +3090,21 @@ ipcMain.on('terminal:isCounterTerminal', (event) => {
   event.returnValue = isCounterTerminalSender(event.sender);
 });
 ipcMain.handle('terminal:listPrinters', async (event) => {
-  if (!isCounterTerminalSender(event.sender)) {
-    return { ok: false, error: 'not_counter_terminal', printers: [], choice: null };
-  }
+  // Read-only enumeration for any app renderer: the Settings printer
+  // calibration page (standalone/server PC) auto-detects the printer
+  // and roll from this list, same as a counter terminal. Only
+  // sanitized name/displayName/isDefault/paperSizes cross (see
+  // printerChoice.sanitizePrinterList). The counter's saved CHOICE
+  // stays counter-only: non-counter renderers get choice: null, and
+  // get/choose below remain refused for them.
+  const fromCounter = isCounterTerminalSender(event.sender);
   const printers = await listPrintersFor(event.sender);
-  const choice = printerChoiceStore().read();
+  const choice = fromCounter ? printerChoiceStore().read() : null;
   return {
     ok: printers !== null,
     printers: printers || [],
     choice,
+    isCounterTerminal: fromCounter,
     choiceAvailable: choice
       ? (printers ? printers.some((p) => p.name === choice.deviceName) : null)
       : null,

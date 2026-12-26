@@ -231,7 +231,7 @@ test('settings gallery: customs CRUD + editor options + auto-open toggle', () =>
   assert.match(settings, /<PrintTemplateGallery/);
   assert.match(settings, /saveDefaultTemplate\('thermal_template'/);
   assert.match(settings, /Auto-open print preview after a POS sale/);
-  assert.match(settings, /Printer Calibration/); // calibration tucked, intact
+  assert.match(settings, /Printer Paper Size &amp; Scale/); // Option A step-by-step calibration
   assert.match(settings, /handleRulerSlip/);
 });
 
