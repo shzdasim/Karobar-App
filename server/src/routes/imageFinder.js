@@ -1,5 +1,7 @@
 // AI image finder API (/api/image-finder/*). Candidates are NEVER
 // auto-applied: scan -> pending candidates -> human approve/reject/skip.
+// Sole exception (Malik, 2026-12-26): two-source single-go fill auto-applies
+// EXACT matches only; everything else waits in one review list.
 // See services/imageFinder.js for scoring, providers and provenance.
 const express = require('express');
 const { authMiddleware, requirePerm, can } = require('../auth');
@@ -225,6 +227,47 @@ router.post('/image-finder/placeholder', requirePerm('product.update', 'brand.up
     }
     const result = await finder.applyPlaceholder(entityType, entityId, { userId: req.user?.id || null });
     return res.json({ ...result, message: 'Name placeholder applied.' });
+  } catch (e) { return fail(res, e); }
+});
+
+// Two-source single-go fill (Malik, 2026-12-26): DVago + Dawaai,
+// start/status/cancel/review (route names kept from the DVago-only
+// first version). Products only; only proven-exact matches auto-fill,
+// everything else waits in one review list — never claimed 100%.
+router.post('/image-finder/dvago-fill/start', requirePerm('product.update'), async (req, res) => {
+  try {
+    const result = await finder.startDvagoFill({ userId: req.user?.id || null });
+    return res.json({
+      ...result,
+      message: result.already_running
+        ? 'Image fill is already running — showing its progress.'
+        : result.resumed
+          ? 'Image fill resumed where it stopped.'
+          : 'Image fill started. DVago and Dawaai will be checked for every missing image; only exact matches fill automatically, anything unsure waits in one review list.',
+    });
+  } catch (e) { return fail(res, e); }
+});
+router.get('/image-finder/dvago-fill/status', requirePerm('product.view'), async (req, res) => {
+  try { return res.json(await finder.dvagoFillStatus()); }
+  catch (e) { return fail(res, e); }
+});
+router.post('/image-finder/dvago-fill/cancel', requirePerm('product.update'), async (req, res) => {
+  try {
+    const result = await finder.cancelDvagoFill();
+    return res.json({ ...result, message: 'Image fill will stop after the product it is on. Filled images stay filled.' });
+  } catch (e) { return fail(res, e); }
+});
+router.post('/image-finder/dvago-fill/review/apply', requirePerm('product.update'), async (req, res) => {
+  try {
+    const result = await finder.applyDvagoReview({
+      approve: Array.isArray(req.body?.approve) ? req.body.approve : [],
+      skip: Array.isArray(req.body?.skip) ? req.body.skip : [],
+      userId: req.user?.id || null,
+    });
+    return res.json({
+      ...result,
+      message: `Review applied: ${result.counts.applied} image(s) applied, ${result.counts.skipped} skipped, ${result.counts.failed} failed.`,
+    });
   } catch (e) { return fail(res, e); }
 });
 

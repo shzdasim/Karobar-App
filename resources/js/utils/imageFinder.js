@@ -32,9 +32,11 @@
 //   the UI shows the agent badge/reason only when present)
 //
 // Safety rule baked into the UI: an image is only ever applied when a person
-// clicks Approve on one candidate for one item. There is no auto-apply and
-// no bulk-approve path anywhere in this feature; bulk scan only collects
-// pending candidates.
+// clicks Approve on one candidate for one item. Sole exception (Malik,
+// 2026-12-26): the two-source (DVago + Dawaai) single-go fill auto-applies
+// proven EXACT matches only (server-side gate, never claimed 100%);
+// wrong strength/variant/disagreement/not-found wait in one review list
+// below and are never pre-ticked.
 
 // Matches backend thresholds (LOW_CONFIDENCE_BELOW 50, HIGH_CONFIDENCE_FROM 75).
 export const LOW_CONFIDENCE_THRESHOLD = 0.5;
@@ -69,7 +71,7 @@ export const CHAIN_SOURCES = [
   { step: "1", label: "Your approved images", detail: "An image you already approved for the same barcode or same name + brand + strength is reused first." },
   { step: "2", label: "Barcode databases", detail: "Open Food / Products / Beauty Facts and UPCitemdb — only when the product has a real barcode. Exact product, free, no key." },
   { step: "3", label: "Wikimedia logos (brands)", detail: "Brand logos from Wikipedia / Wikimedia Commons." },
-  { step: "4", label: "Pakistani pharmacy sites (products)", detail: "ChemistDirect, Servaid, Healthwire, DVago, Naheed — local Pakistani pack photos. A site that blocks or fails is skipped, never fatal." },
+  { step: "4", label: "Pakistani pharmacy sites (products)", detail: "ChemistDirect, Servaid, Healthwire, DVago, Dawaai, Naheed — local Pakistani pack photos. A site that blocks or fails is skipped, never fatal." },
   { step: "5", label: "Gemini + DuckDuckGo (both, always)", detail: "Gemini cannot return image URLs itself, so Gemini writes the best search queries and DuckDuckGo fetches images for BOTH the standard query and Gemini's query. The same image found by independent sources is merged and scored higher (source agreement). Gemini then checks the top packs by reading the pack text. Needs the Cube Gemini key; without it DuckDuckGo still runs alone." },
   { step: "6", label: "Google Images (only if configured)", detail: "Runs inside the chain only when a Google API key + cx are already saved below. No key = this step is simply skipped." },
   { step: "7", label: "Manual Google pick + name placeholder", detail: "Every card has a Google Images button you open yourself and a box to paste the image URL you picked. If nothing is found at all, the black name placeholder (white text) is offered instead." },
@@ -86,6 +88,7 @@ export const PROVIDER_LABELS = {
   upcitemdb: "UPCitemdb (barcode)",
   wikimedia: "Wikimedia logo",
   dvago: "DVago",
+  dawaai: "Dawaai",
   naheed: "Naheed",
   servaid: "Servaid",
   chemistdirect: "ChemistDirect",
@@ -174,6 +177,7 @@ const REASON_LABELS = {
   found_by_servaid: "Found at Servaid",
   found_by_healthwire: "Found at Healthwire",
   found_by_dvago: "Found at DVago",
+  found_by_dawaai: "Found at Dawaai",
   found_by_naheed: "Found at Naheed",
   found_by_google: "Found via Google Images",
   found_by_wikimedia: "Found via Wikimedia",
@@ -513,4 +517,102 @@ export function batchCounts(cards = []) {
       return acc;
     }, {}),
   };
+}
+
+// ------------------------------------------- two-source single-go fill
+// Malik (2026-12-26): one background run over ALL products missing an
+// image, DVago + Dawaai checked for each. Only proven-exact matches
+// auto-fill on the server (both sources agree, or one exact — never
+// claimed 100%); everything else waits in ONE review list with both
+// candidates side by side. Review rows start ticked ONLY for a plain
+// possible match — wrong strength, variant, disagreement, ambiguous,
+// suspect and low-confidence rows always start unticked (never guess).
+export const DVAGO_REVIEW_UNTICKED_REASONS = new Set([
+  "wrong_strength", "variant", "ambiguous", "suspect_image",
+  "name_mismatch", "form_mismatch", "not_dvago", "no_image",
+  "disagreement", "manufacturer_mismatch", "strength_not_stated",
+  "form_not_stated", "pack_mismatch", "wrong_source",
+]);
+
+export function normalizeDvagoStatus(data = {}) {
+  const run = data.run || null;
+  const counts = data.counts || {};
+  return {
+    run: run ? {
+      id: run.id,
+      status: run.status || "",
+      total: Number(run.total) || 0,
+      active: Boolean(run.active),
+      cancelRequested: Boolean(run.cancel_requested),
+      errorMessage: run.error_message || "",
+      startedAt: run.started_at || "",
+      finishedAt: run.finished_at || "",
+    } : null,
+    counts: {
+      total: Number(counts.total) || 0,
+      done: Number(counts.done) || 0,
+      filled: Number(counts.filled) || 0,
+      applied: Number(counts.applied) || 0,
+      review: Number(counts.review) || 0,
+      notFound: Number(counts.not_found) || 0,
+      error: Number(counts.error) || 0,
+      skipped: Number(counts.skipped) || 0,
+      pending: Number(counts.pending) || 0,
+    },
+    review: (Array.isArray(data.review) ? data.review : []).map(normalizeDvagoReviewItem),
+    alreadyRunning: Boolean(data.already_running),
+    resumed: Boolean(data.resumed),
+    message: data.message || "",
+  };
+}
+
+export function normalizeDvagoReviewItem(raw = {}) {
+  // Both sources' closest candidates, side by side (DVago first).
+  // Older payloads carried a single `candidate` — still accepted.
+  const rawCandidates = Array.isArray(raw.candidates) && raw.candidates.length
+    ? raw.candidates
+    : (raw.candidate ? [raw.candidate] : []);
+  const candidates = rawCandidates.map((c) => normalizeCandidate({
+    ...c,
+    provider: c.provider || "dvago",
+  }));
+  const candidate = candidates[0] || null;
+  const reason = raw.reason || "";
+  const checked = Boolean(candidate)
+    && !candidate.lowConfidence
+    && !isLowConfidence(candidate.score)
+    && !DVAGO_REVIEW_UNTICKED_REASONS.has(reason);
+  return {
+    itemId: raw.item_id,
+    productId: raw.product_id,
+    productName: raw.product_name || "(unnamed product)",
+    status: raw.status || "review",
+    reason,
+    message: raw.message || "",
+    tier: raw.tier || "",
+    sourceDetail: raw.source_detail || null,
+    candidate,
+    candidates,
+    checked,
+    // Which of the side-by-side candidates is ticked (one per row).
+    checkedCandidateId: checked ? candidate.id : null,
+  };
+}
+
+/** Payload for POST /dvago-fill/review/apply from review rows. */
+export function buildDvagoReviewPayload(rows = []) {
+  const approve = [];
+  const skip = [];
+  for (const row of rows) {
+    const tickedId = row.checkedCandidateId
+      || (row.checked && row.candidate ? row.candidate.id : null);
+    if (tickedId) approve.push(tickedId);
+    else if (row.skip) skip.push(row.itemId);
+  }
+  return { approve, skip };
+}
+
+export function dvagoProgressPercent(counts) {
+  if (!counts?.total) return 0;
+  return Math.min(100, Math.round((counts.done / counts.total) * 100));
 }

@@ -33,6 +33,21 @@
 // low-confidence/unticked; they never apply an image. See
 // imageFinderAiVerify.js. Tests mock it via setAiFetchForTests.
 //
+// SINGLE-GO TWO-SOURCE FILL (Malik, 2026-12-26 — his explicit
+// exception to batch-of-20, upgraded same day from DVago-only to
+// DVago + Dawaai.pk when he asked to "make it intelligent ... so our
+// product images are 100 accurate"): one background run over ALL
+// products missing an image, both sources searched in parallel
+// (per-host pacing is independent). Literal 100% is impossible and is
+// never claimed; the design goal is ZERO wrong auto-fills — an image
+// auto-applies ONLY when identity is proven exact (name + strength +
+// form + variant + manufacturer-when-known, see sourceExactMatch /
+// decideTwoSourceFill); wrong strength, variant, disagreement between
+// the sources, ambiguous and not-found go to ONE review list and
+// never auto-apply. Existing images are never overwritten by this
+// run. Progress/cancel/review state is persisted, so a restart
+// resumes the same run instead of starting over or duplicating it.
+//
 // Tests inject a mock provider/fetch/downloader via setSearchProviderForTests
 // / setFetchForTests / setDownloaderForTests — no network, no key needed.
 'use strict';
@@ -138,6 +153,58 @@ function provenanceTableSql(sqlite) {
   )${tail}`;
 }
 
+// DVago single-go fill job state (2026-12-26). One run row + one item
+// row per product missing an image at start; filled/review/not-found
+// counts are derived from items so a restart can resume honestly.
+function dvagoRunsTableSql(sqlite) {
+  const pk = sqlite ? 'id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL' : 'id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY';
+  const dt = sqlite ? 'TEXT' : 'DATETIME';
+  const tail = sqlite ? '' : ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4';
+  return `CREATE TABLE IF NOT EXISTS image_finder_dvago_runs (
+    ${pk},
+    status VARCHAR(16) NOT NULL DEFAULT 'running',
+    total INTEGER NOT NULL DEFAULT 0,
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
+    error_message TEXT NULL,
+    created_by INTEGER NULL,
+    started_at ${dt} NULL DEFAULT CURRENT_TIMESTAMP,
+    finished_at ${dt} NULL,
+    created_at ${dt} NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at ${dt} NULL DEFAULT CURRENT_TIMESTAMP
+  )${tail}`;
+}
+function dvagoItemsTableSql(sqlite) {
+  const pk = sqlite ? 'id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL' : 'id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY';
+  const dt = sqlite ? 'TEXT' : 'DATETIME';
+  const tail = sqlite ? '' : ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4';
+  return `CREATE TABLE IF NOT EXISTS image_finder_dvago_items (
+    ${pk},
+    run_id INTEGER NOT NULL,
+    product_id INTEGER NOT NULL,
+    product_name VARCHAR(512) NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'pending',
+    candidate_id INTEGER NULL,
+    candidate2_id INTEGER NULL,
+    tier VARCHAR(16) NULL,
+    source_detail TEXT NULL,
+    reason VARCHAR(64) NULL,
+    message TEXT NULL,
+    created_at ${dt} NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at ${dt} NULL DEFAULT CURRENT_TIMESTAMP
+  )${tail}`;
+}
+// Two-source fill columns added 2026-12-26 for installs whose items
+// table predates Dawaai: candidate2_id = the second source's review
+// candidate, tier = A/B/review decision, source_detail = JSON
+// per-source outcome (state/reason/message) for the review list.
+function dvagoItemExtraColumns() {
+  return [
+    ['candidate2_id', 'INTEGER NULL'],
+    ['tier', 'VARCHAR(16) NULL'],
+    ['source_detail', 'TEXT NULL'],
+  ];
+}
+
 let schemaReady = null;
 function ensureImageFinderSchema() {
   if (!schemaReady) {
@@ -184,10 +251,24 @@ function ensureImageFinderSchema() {
         try { await pool.query('ALTER TABLE image_finder_provenance MODIFY provider VARCHAR(128) NULL'); } catch (_) { /* already wide */ }
       }
       await pool.query(provenanceTableSql(isSqlite));
+      await pool.query(dvagoRunsTableSql(isSqlite));
+      await pool.query(dvagoItemsTableSql(isSqlite));
+      try {
+        const [itemCols] = await pool.query('SHOW COLUMNS FROM image_finder_dvago_items');
+        const haveItem = new Set(itemCols.map((c) => c.Field));
+        for (const [col, def] of dvagoItemExtraColumns()) {
+          if (!haveItem.has(col)) {
+            try { await pool.query(`ALTER TABLE image_finder_dvago_items ADD COLUMN \`${col}\` ${def}`); }
+            catch (_) { /* concurrent ensure: migrator is the backstop */ }
+          }
+        }
+      } catch (_) { /* table just created above carries the columns */ }
       for (const idx of [
         'CREATE INDEX IF NOT EXISTS idx_imgfind_cand_entity ON image_finder_candidates (entity_type, entity_id, status)',
         'CREATE INDEX IF NOT EXISTS idx_imgfind_cand_status ON image_finder_candidates (status, score)',
         'CREATE INDEX IF NOT EXISTS idx_imgfind_prov_entity ON image_finder_provenance (entity_type, entity_id)',
+        'CREATE INDEX IF NOT EXISTS idx_imgfind_dvago_items_run ON image_finder_dvago_items (run_id, status)',
+        'CREATE UNIQUE INDEX IF NOT EXISTS idx_imgfind_dvago_items_unique ON image_finder_dvago_items (run_id, product_id)',
       ]) {
         try { await pool.query(isSqlite ? idx : idx.replace('IF NOT EXISTS ', '')); } catch (_) { /* exists */ }
       }
@@ -327,6 +408,10 @@ const FORM_SINGULAR = {
   // Local listings abbreviate: "Brufen 400mg Tab", "Risek 20mg Cap".
   tab: 'tablet', tabs: 'tablet', cap: 'capsule', caps: 'capsule',
   syp: 'syrup', susp: 'suspension', inj: 'injection',
+  // Dawaai form lines say "Caplets" for tablet-form products and
+  // "Liquid" for bottled liquids — caplet IS the tablet form; liquid
+  // stays its own form (not proof of syrup/suspension).
+  caplet: 'tablet', caplets: 'tablet', liquid: 'liquid',
 };
 
 // Known manufacturer / pharmacy-retailer domains get a small trust bump;
@@ -394,9 +479,9 @@ function packCountsIn(text) {
 // manufacturer/pack words DuckDuckGo titles carry. Exact distinctive
 // name words from one of these floors the score (see below) so the
 // local pack wins the card and the chain can stop early.
-const LOCAL_PHARMACY_PROVIDERS = ['chemistdirect', 'servaid', 'healthwire', 'dvago', 'naheed'];
+const LOCAL_PHARMACY_PROVIDERS = ['chemistdirect', 'servaid', 'healthwire', 'dvago', 'dawaai', 'naheed'];
 const LOCAL_PHARMACY_DOMAINS = ['chemistdirect.pk', 'servaid.com.pk', 'servaid.pk',
-  'healthwire.pk', 'dvago.pk', 'naheed.pk'];
+  'healthwire.pk', 'dvago.pk', 'dawaai.pk', 'naheed.pk'];
 const LOCAL_EXACT_FLOOR = 85;
 // Manufacturer names as listings state them vs the brand on file
 // (ChemistDirect: "Manufactured By: Glaxosmithkline Pakistan Limited";
@@ -1232,8 +1317,10 @@ function storageRoot() {
     || path.join(__dirname, '..', '..', '..', 'public', 'storage');
 }
 
-// The ONLY place an entity image is written by this feature. Human-triggered.
-async function approveCandidate(candidateId, { userId = null, confirmLowConfidence = false } = {}) {
+// The ONLY place an entity image is written by this feature. Human-triggered,
+// except the two-source single-go exact-match auto-fill (Malik, 2026-12-26),
+// which calls this with requireMissingImage so it can never overwrite.
+async function approveCandidate(candidateId, { userId = null, confirmLowConfidence = false, requireMissingImage = false } = {}) {
   await ensureImageFinderSchema();
   const candidate = await getCandidate(candidateId);
   if (!candidate) { const e = new Error('Candidate not found'); e.status = 404; throw e; }
@@ -1272,7 +1359,15 @@ async function approveCandidate(candidateId, { userId = null, confirmLowConfiden
 
   try {
     const table = candidate.entity_type === 'product' ? 'products' : 'brands';
-    await pool.query(`UPDATE ${table} SET image = ? WHERE id = ?`, [relPath, candidate.entity_id]);
+    const [upd] = await pool.query(
+      requireMissingImage
+        ? `UPDATE ${table} SET image = ? WHERE id = ? AND (image IS NULL OR image = '')`
+        : `UPDATE ${table} SET image = ? WHERE id = ?`,
+      [relPath, candidate.entity_id]);
+    if (requireMissingImage && !upd.affectedRows) {
+      const e = new Error(`${entity.name} already has an image; it was not overwritten.`);
+      e.status = 409; e.code = 'already_has_image'; throw e;
+    }
     await pool.query(
       `UPDATE image_finder_candidates
           SET status = 'approved', reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP
@@ -1409,6 +1504,890 @@ async function applyPlaceholder(entityType, entityId, { userId = null } = {}) {
   }
 }
 
+
+// ------------------------------------------- two-source intelligent fill
+// Malik (2026-12-26): "fill all product images in a single go" +
+// "make it intelligent find api for Dvago and dawai.pk so our product
+// images are 100 accurate". Literal 100% is impossible (neither site
+// publishes a SKU/GTIN or generic/salt for these listings — identity
+// is name+strength+form+variant+manufacturer only) and is never
+// claimed in the UI; the bar is ZERO wrong auto-fills. Both sources
+// are searched for every product missing an image, in parallel
+// (per-host >=1s pacing slots are independent):
+//
+//   Tier A  DVago exact AND Dawaai exact, same identity (strengths,
+//           form and manufacturer agree where both state them)
+//           -> auto-fill; DVago image preferred (its S3 pack photos
+//           are typically 600px vs Dawaai's 400px), provenance
+//           records BOTH sources ('dvago+dawaai').
+//   Tier B  one source exact, the other has no exact match
+//           (not found / only wrong-strength or variant listings /
+//           ambiguous exacts) -> auto-fill from the exact source.
+//           Measured live 2026-12-26 on Malik's 20 products: 15
+//           auto (A 10 + B 5), 4 review, 1 not found, zero wrong
+//           auto-fills — see decideTwoSourceFill. The gate, not the
+//           tier, is what makes an auto-fill safe.
+//   Review  the sources disagree (both exact but different strength/
+//           form/manufacturer identity), both exact but ambiguous
+//           image choice, or neither exact (wrong strength, variant,
+//           manufacturer mismatch, strength not stated, not found)
+//           -> ONE review list, both candidates side by side with
+//           plain reasons, nothing auto-applies.
+//
+// A Dawaai bare-name card ("Augmentin", no strength in the title) is
+// NEVER exact for a product that states a strength: form+pack+
+// manufacturer consistency cannot prove which strength the photo
+// shows. It can still appear in review. Live gate evidence
+// (2026-12-26 batch-20, DVago): exact 11/20, wrong strength 3
+// (Brufen 400->200, Concor 5->10, Lipitor 20->10), variant 3 (Calpol
+// Syrup->Calpol 6 Plus, Glucophage->Glucophage-XR, Ponstan->Ponstan
+// Forte), none 3 — regression tests; the gate must refuse every
+// wrong-strength/variant top and pass every exact top, both sources.
+const FILL_SOURCES = {
+  dvago: { label: 'DVago', domains: ['dvago.pk'] },
+  dawaai: { label: 'Dawaai', domains: ['dawaai.pk'] },
+};
+const VARIANT_WORDS = new Set([
+  'xr', 'sr', 'mr', 'er', 'cr', 'ds', 'bd', 'cf', 'forte', 'plus', 'duo',
+  'extra', 'night', 'extend', 'ultra', 'max', 'advance', 'advanced',
+  'children', 'childrens', 'paediatric', 'pediatric', 'junior', 'baby',
+  'infant', 'sugar', 'free', 'dispersible', 'chewable', 'effervescent',
+  'retard', 'modified', 'release', 'controlled', 'sustained', 'prolonged',
+]);
+const CORE_GENERIC = new Set([
+  'pack', 'box', 'strip', 'strips', 'bottle', 'tube', 'jar', 'of', 'the',
+  'for', 'with', 'and', 'mg', 'mcg', 'ml', 'iu', 'g', 'gm',
+]);
+
+const joinUnits = (s) => normText(s).replace(/(\d+(?:\.\d+)?) (mg|mcg|ml|iu|gm|g)\b/g, '$1$2');
+// Strengths normalized to one unit per kind so "1gm" == "1000mg" and
+// combinations ("500/150mg", "500mg+25mg") compare as sets.
+function normalizedStrengths(text) {
+  const out = new Set();
+  for (const s of strengthsIn(String(text || '').replace(/\bgm\b/gi, 'g'))) {
+    const m = /^(\d+(?:\.\d+)?)(mg|mcg|g|ml|iu|%)$/.exec(s);
+    if (!m) { out.add(s); continue; }
+    let value = parseFloat(m[1]);
+    let unit = m[2];
+    if (unit === 'g') { value *= 1000; unit = 'mg'; }
+    if (unit === 'mcg') { value /= 1000; unit = 'mg'; }
+    out.add(`${Math.round(value * 10000) / 10000}${unit}`);
+  }
+  return out;
+}
+const doseStrengths = (set) => new Set([...set].filter((s) => !s.endsWith('ml')));
+const volumeStrengths = (set) => new Set([...set].filter((s) => s.endsWith('ml')));
+function formsIn(text) {
+  return new Set(tokens(text).filter((t) => FORM_SINGULAR[t]).map((t) => FORM_SINGULAR[t]));
+}
+
+// Manufacturer identity: case/punctuation-insensitive, generic company
+// words dropped, known alias groups (GSK = GlaxoSmithKline = Haleon,
+// its consumer spin-off; Sanofi = Sanofi-Aventis; Reckitt Benckiser),
+// token-subset ("Abbott" vs "Abbott Laboratories (Pak) Ltd") and
+// minor-typo tolerance. Anything else is a mismatch -> review.
+const MANUFACTURER_ALIASES = [
+  ['gsk', 'glaxosmithkline', 'glaxo smithkline', 'haleon'],
+  ['sanofi', 'sanofi aventis'],
+  ['reckitt', 'reckitt benckiser'],
+  ['martin dow', 'martindow'],
+  ['astrazeneca', 'astra zeneca'],
+  ['obs', 'obs agp', 'agp'],
+];
+function manufacturerTokens(name) {
+  return tokens(name).filter((t) => !GENERIC_BRAND_TOKENS.has(t)
+    && !['pak', 'private', 'pvt', 'inc', 'corp', 'corporation', 'division'].includes(t));
+}
+function editDistance(a, b) {
+  if (Math.abs(a.length - b.length) > 2) return 99;
+  const dp = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= b.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+  }
+  return dp[a.length][b.length];
+}
+// true = same manufacturer, false = different, null = one side unknown.
+function manufacturersAgree(a, b) {
+  const ta = manufacturerTokens(a);
+  const tb = manufacturerTokens(b);
+  if (!ta.length || !tb.length) return null;
+  const ja = ta.join(' ');
+  const jb = tb.join(' ');
+  if (ja === jb) return true;
+  for (const group of MANUFACTURER_ALIASES) {
+    if (group.includes(ja) && group.includes(jb)) return true;
+  }
+  if (ta.every((t) => tb.includes(t)) || tb.every((t) => ta.includes(t))) return true;
+  // Minor typo in a single-token name ("Abott" / "Abbott").
+  if (ta.length === 1 && tb.length === 1 && ta[0].length >= 5 && tb[0].length >= 5
+    && editDistance(ta[0], tb[0]) <= 1) return true;
+  return false;
+}
+// The manufacturer Karobar knows for this product, if any. brand_name
+// is the manufacturer in most catalogues, but when it just repeats
+// the product's own name ("Panadol") it proves nothing — skip it.
+function entityManufacturer(entity) {
+  const known = entity.manufacturer || entity.brand_name || null;
+  if (!known) return null;
+  const distinctive = new Set(providers.distinctiveNameTokens(entity.name));
+  const brandTokens = manufacturerTokens(known);
+  if (brandTokens.length && brandTokens.every((t) => distinctive.has(t))) return null;
+  return known;
+}
+function candidateManufacturer(candidate) {
+  if (candidate.manufacturer) return candidate.manufacturer;
+  // Enriched titles carry the maker after " — " ("Panadol … — HALEON").
+  const suffix = String(candidate.title || '').split('—')[1];
+  if (!suffix) return null;
+  const maker = suffix.split(',')[0].trim();
+  return maker && !/^\d/.test(maker) ? maker : null;
+}
+
+// Normalized identity of one listing, for cross-source agreement.
+function listingIdentity(entity, candidate) {
+  // Core name only: DVago titles carry the pack parenthesis
+  // ("Panadol Tablets 500mg (1 Strip = 10 Tablets)") and enriched
+  // titles the manufacturer suffix — neither is part of the name.
+  const core = String(candidate.listing_name || candidate.title || '')
+    .split('—')[0].split('(')[0].trim();
+  return {
+    core,
+    strengths: normalizedStrengths(core),
+    forms: formsIn(`${core} ${candidate.form || ''}`),
+    manufacturer: candidateManufacturer(candidate),
+  };
+}
+
+// Pure exact-match gate for ONE source. Auto-fill only ever happens
+// on { exact: true } (via decideTwoSourceFill's tiers).
+function sourceExactMatch(entity, candidate, source) {
+  const label = FILL_SOURCES[source]?.label || source;
+  const refuse = (reason, message) => ({ exact: false, reason, message, source });
+  if (!candidate || !candidate.image_url) {
+    return refuse('no_image', `${label} listing has no product image.`);
+  }
+  if (!String(candidate.image_url).startsWith('https://')) {
+    return refuse('suspect_image', `${label} image is not an https image.`);
+  }
+  if (candidate.generic_image_filename || candidate.image_reused
+    || /no[-_]?image\.svg|(?:dvago|dawaai)[-_]?logo\.|(?:^|[-_/])logo\.svg(?:[?#]|$)/i.test(candidate.image_url)) {
+    return refuse('suspect_image', `${label} image looks generic or reused across listings.`);
+  }
+  const domain = candidate.source_domain || domainOf(candidate.source_url || candidate.image_url);
+  const providerNames = String(candidate.provider || '').toLowerCase().split('+');
+  if (!providerNames.includes(source)
+    && !domainMatches(domain, FILL_SOURCES[source]?.domains || [])) {
+    return refuse('wrong_source', `Candidate did not come from ${label}.`);
+  }
+
+  const identity = listingIdentity(entity, candidate);
+  const coreTokens = joinUnits(identity.core).split(' ').filter(Boolean);
+  const productTokens = new Set(joinUnits(`${entity.name} ${entity.formulation || ''}`)
+    .split(' ').filter(Boolean));
+  const makerTokens = new Set([
+    ...manufacturerTokens(identity.manufacturer || ''),
+    ...manufacturerTokens(entity.brand_name || ''),
+  ]);
+
+  // Name: every distinctive product word must be in the listing name.
+  const distinctive = providers.distinctiveNameTokens(entity.name);
+  if (!distinctive.length || !distinctive.every((w) => coreTokens.includes(w))) {
+    return refuse('name_mismatch', `${label} title does not carry the full product name.`);
+  }
+
+  // Strength: when the product states one, the listing must state the
+  // same dose strength(s) and no other. A bare number equal to the
+  // wanted strength ("Augmentin 625") counts as stating it; a bare
+  // name with no strength at all (Dawaai cards often) proves nothing.
+  const wantStrengths = normalizedStrengths(`${entity.name} ${entity.formulation || ''}`);
+  const wantDose = doseStrengths(wantStrengths);
+  const gotDose = doseStrengths(identity.strengths);
+  const bareNumbers = coreTokens.filter((t) => /^\d+(?:\.\d+)?$/.test(t)).map(Number);
+  for (const want of wantDose) {
+    if (bareNumbers.includes(parseFloat(want))) gotDose.add(want);
+  }
+  if (wantDose.size) {
+    if (!gotDose.size) {
+      return refuse('strength_not_stated',
+        `${label} listing does not state the strength, so it cannot be proved to be ${[...wantDose].join(', ')}.`);
+    }
+    const missing = [...wantDose].filter((s) => !gotDose.has(s));
+    const extra = [...gotDose].filter((s) => !wantDose.has(s));
+    if (missing.length || extra.length) {
+      return refuse('wrong_strength',
+        `Strength does not match (product ${[...wantDose].join(', ')}, ${label} ${[...gotDose].join(', ')}).`);
+    }
+  }
+  // Bottle volume (ml) only gates when both sides state it and none
+  // agree — a 90ml bottle of a 120mg/5ml syrup is still that syrup.
+  const wantVolume = volumeStrengths(wantStrengths);
+  const gotVolume = volumeStrengths(identity.strengths);
+  if (wantVolume.size && gotVolume.size
+    && ![...wantVolume].some((v) => gotVolume.has(v))) {
+    return refuse('wrong_strength',
+      `Size does not match (product ${[...wantVolume].join(', ')}, ${label} ${[...gotVolume].join(', ')}).`);
+  }
+
+  // Variant / extra words in the listing's own name: "Glucophage-XR",
+  // "Ponstan Forte", "Calpol 6 Plus", "Brufen Cream" must never
+  // auto-fill the plain product. A variant word that IS in the
+  // product name (Panadol Extra) is fine; manufacturer words are fine.
+  for (const token of coreTokens) {
+    if (productTokens.has(token) || CORE_GENERIC.has(token) || makerTokens.has(token)) continue;
+    if (FORM_SINGULAR[token]) continue; // form checked separately below
+    if (/^\d+(?:\.\d+)?(mg|mcg|ml|iu|g|gm|%)$/.test(token)) continue; // strength above
+    if (/^\d+(?:\.\d+)?$/.test(token)) {
+      // Bare number already counted as the wanted strength above;
+      // any other bare number is a variant marker ("Calpol 6 Plus").
+      if ([...wantDose].some((s) => parseFloat(s) === Number(token))) continue;
+      return refuse('variant', `${label} listing is a different variant ("${token}").`);
+    }
+    if (VARIANT_WORDS.has(token)) {
+      return refuse('variant', `${label} listing is a different variant ("${token}").`);
+    }
+    return refuse('variant', `${label} listing name has an extra word ("${token}") not in the product name.`);
+  }
+
+  // Form: tablet vs syrup/capsule/cream is a different product, and
+  // when the product's form is known the listing must state it.
+  const wantForms = formsIn(`${entity.name} ${entity.formulation || ''}`);
+  const gotForms = identity.forms;
+  if (wantForms.size && !gotForms.size) {
+    return refuse('form_not_stated',
+      `${label} listing does not state the form (${[...wantForms].join('/')}), so it cannot be proved exact.`);
+  }
+  if (wantForms.size && gotForms.size && ![...wantForms].some((f) => gotForms.has(f))) {
+    return refuse('form_mismatch',
+      `Form does not match (product ${[...wantForms].join('/')}, ${label} ${[...gotForms].join('/')}).`);
+  }
+
+  // Manufacturer: gated only when Karobar knows it AND the listing
+  // states it. A mismatch means a different maker's pack — review.
+  const knownMaker = entityManufacturer(entity);
+  if (knownMaker && identity.manufacturer
+    && manufacturersAgree(knownMaker, identity.manufacturer) === false) {
+    return refuse('manufacturer_mismatch',
+      `Manufacturer does not match (product ${knownMaker}, ${label} ${identity.manufacturer}).`);
+  }
+
+  // Pack: gated only when the product NAME itself states "pack of N"
+  // and the listing states a total pack that differs. Strip/box
+  // scopes differ between sites, so anything weaker is not proof.
+  const packInName = /pack of\s*(\d{1,4})/i.exec(entity.name || '');
+  if (packInName && candidate.pack_size) {
+    const totals = packCountsIn(`pack ${candidate.pack_size}`);
+    if (totals.size && !totals.has(Number(packInName[1]))) {
+      return refuse('pack_mismatch',
+        `Pack size does not match (product pack of ${packInName[1]}, ${label} ${candidate.pack_size}).`);
+    }
+  }
+
+  return {
+    exact: true, reason: 'exact', source,
+    message: `Exact ${label} match: name, strength and form all match.`,
+    identity,
+  };
+}
+
+// Back-compat name (tests + older callers): the DVago gate.
+function dvagoExactMatch(entity, candidate) {
+  const gate = sourceExactMatch(entity, candidate, 'dvago');
+  if (gate.reason === 'wrong_source') {
+    return { ...gate, reason: 'not_dvago', message: 'Candidate did not come from DVago.' };
+  }
+  return gate;
+}
+
+// Classify one source's candidates for a product:
+//   exact            one distinct exact image
+//   ambiguous_exact  exact identity, several different images
+//   conflict         close listings exist but none exact (wrong
+//                    strength / variant / form / manufacturer /
+//                    strength not stated) — best one kept for review
+//   not_found        no listing carries the product name
+//   error            the source itself failed (blocked/timeout)
+function classifySource(entity, candidates, source, error = null) {
+  const label = FILL_SOURCES[source].label;
+  if (error) {
+    return {
+      source, state: 'error', exact: [], best: null,
+      reason: 'source_error',
+      message: `${label} could not be read for this product (${error.code || error.message}).`,
+    };
+  }
+  const judged = (candidates || []).map((candidate) => ({
+    candidate, gate: sourceExactMatch(entity, candidate, source),
+  }));
+  const exactByImage = [...new Map(
+    judged.filter((j) => j.gate.exact).map((j) => [j.candidate.image_url, j])).values()];
+  if (exactByImage.length === 1) {
+    return {
+      source, state: 'exact', exact: exactByImage, best: exactByImage[0],
+      reason: 'exact', message: exactByImage[0].gate.message,
+    };
+  }
+  if (exactByImage.length > 1) {
+    return {
+      source, state: 'ambiguous_exact', exact: exactByImage, best: exactByImage[0],
+      reason: 'ambiguous',
+      message: `${label} has ${exactByImage.length} different exact-looking images — pick the right pack yourself.`,
+    };
+  }
+  const close = judged.filter((j) => j.gate.reason !== 'name_mismatch'
+    && j.gate.reason !== 'wrong_source');
+  if (close.length) {
+    // Review shows the closest listing: prefer a strength-stated
+    // conflict over a bare name, then the site's own ranking order.
+    const rank = (j) => (j.gate.reason === 'strength_not_stated' ? 1 : 0);
+    const best = [...close].sort((a, b) => rank(a) - rank(b))[0];
+    return {
+      source, state: 'conflict', exact: [], best,
+      reason: best.gate.reason, message: best.gate.message,
+    };
+  }
+  return {
+    source, state: 'not_found', exact: [], best: null,
+    reason: 'not_found', message: `Not found on ${label}.`,
+  };
+}
+
+// Do two exact listings describe the same identity? Strengths/form
+// must agree where BOTH state them (one side stating more is fine);
+// manufacturers must agree where both are known. This is what
+// catches "Disprin Tablet" (no strength in the product name) being
+// 300mg on one site and a different strength on the other.
+function exactIdentitiesAgree(entity, a, b) {
+  const ia = listingIdentity(entity, a.candidate);
+  const ib = listingIdentity(entity, b.candidate);
+  const doseA = doseStrengths(ia.strengths);
+  const doseB = doseStrengths(ib.strengths);
+  if (doseA.size && doseB.size
+    && ![...doseA].every((s) => doseB.has(s)) ) {
+    return { agree: false, message: `DVago and Dawaai disagree on strength (DVago ${[...doseA].join(', ')}, Dawaai ${[...doseB].join(', ')}).` };
+  }
+  if (doseA.size && doseB.size && doseA.size !== doseB.size) {
+    return { agree: false, message: `DVago and Dawaai disagree on strength (DVago ${[...doseA].join(', ')}, Dawaai ${[...doseB].join(', ')}).` };
+  }
+  if (ia.forms.size && ib.forms.size
+    && ![...ia.forms].some((f) => ib.forms.has(f))) {
+    return { agree: false, message: `DVago and Dawaai disagree on form (DVago ${[...ia.forms].join('/')}, Dawaai ${[...ib.forms].join('/')}).` };
+  }
+  if (manufacturersAgree(ia.manufacturer, ib.manufacturer) === false) {
+    return { agree: false, message: `DVago and Dawaai disagree on manufacturer (DVago ${ia.manufacturer}, Dawaai ${ib.manufacturer}).` };
+  }
+  return { agree: true };
+}
+
+// The two-source decision for one product. Pure: candidates in,
+// { action: 'auto'|'review'|'not_found', tier, chosen, review:
+// [{source, candidate, gate}...], reason, message, perSource } out.
+// Tier B (single-source exact) auto-fills because the exact gate
+// itself is the identity proof. Measured live 2026-12-26 on Malik's
+// 20 products (two-source-live20.json): 15 auto-filled (Tier A 10,
+// Tier B 5), 4 review, 1 not found, ZERO wrong auto-fills judged by
+// listing-title identity — Tier B included Risek/Concor/Norvasc/
+// Lipitor (DVago exact, Dawaai only another strength) and Singulair
+// (Dawaai exact, DVago none). If that ever changes, demote Tier B
+// to review here, in this one place.
+function decideTwoSourceFill(entity, dvagoCandidates, dawaaiCandidates, errors = {}) {
+  const dvago = classifySource(entity, dvagoCandidates, 'dvago', errors.dvago || null);
+  const dawaai = classifySource(entity, dawaaiCandidates, 'dawaai', errors.dawaai || null);
+  const perSource = { dvago, dawaai };
+  const reviewPair = () => [dvago, dawaai]
+    .filter((s) => s.best)
+    .map((s) => ({ source: s.source, candidate: s.best.candidate, gate: s.best.gate }));
+  const dvagoExact = dvago.exact.length > 0;
+  const dawaaiExact = dawaai.exact.length > 0;
+
+  if (dvagoExact && dawaaiExact) {
+    const agreement = exactIdentitiesAgree(entity, dvago.exact[0], dawaai.exact[0]);
+    if (!agreement.agree) {
+      return {
+        action: 'review', tier: 'review', reason: 'disagreement',
+        message: `${agreement.message} Nothing was auto-filled — check both packs.`,
+        review: reviewPair(), perSource,
+      };
+    }
+    if (dvago.state === 'exact' || dawaai.state === 'exact') {
+      // Prefer the DVago image (typically 600px S3 vs Dawaai 400px);
+      // if DVago's exact image choice is ambiguous, use Dawaai's.
+      const chosen = dvago.state === 'exact' ? dvago.exact[0] : dawaai.exact[0];
+      return {
+        action: 'auto', tier: 'A', reason: 'exact_both_sources',
+        message: 'Exact match on both DVago and Dawaai — filled automatically.',
+        chosen: { ...chosen, source: dvago.state === 'exact' ? 'dvago' : 'dawaai' },
+        provenance: 'dvago+dawaai',
+        review: [], perSource,
+      };
+    }
+    return {
+      action: 'review', tier: 'review', reason: 'ambiguous',
+      message: 'Both DVago and Dawaai have several exact-looking images — pick the right pack yourself.',
+      review: reviewPair(), perSource,
+    };
+  }
+
+  if (dvagoExact || dawaaiExact) {
+    const winner = dvagoExact ? dvago : dawaai;
+    if (winner.state === 'ambiguous_exact') {
+      return {
+        action: 'review', tier: 'review', reason: 'ambiguous',
+        message: winner.message, review: reviewPair(), perSource,
+      };
+    }
+    const other = dvagoExact ? dawaai : dvago;
+    return {
+      action: 'auto', tier: 'B', reason: 'exact_one_source',
+      message: `Exact match on ${FILL_SOURCES[winner.source].label} (${FILL_SOURCES[other.source].label}: ${other.state === 'not_found' ? 'not found' : other.state === 'error' ? 'could not be read' : 'no exact match'}) — filled automatically.`,
+      chosen: { ...winner.exact[0], source: winner.source },
+      provenance: winner.source,
+      review: [], perSource,
+    };
+  }
+
+  if (dvago.state === 'not_found' && dawaai.state === 'not_found') {
+    return {
+      action: 'not_found', tier: 'review', reason: 'not_found',
+      message: 'Not found on DVago or Dawaai.', review: [], perSource,
+    };
+  }
+  if (dvago.state === 'error' && dawaai.state === 'error') {
+    return {
+      action: 'error', tier: 'review', reason: 'source_error',
+      message: 'DVago and Dawaai both could not be read for this product. It stays for review/retry.',
+      review: [], perSource,
+    };
+  }
+  // Neither exact: one review row, both closest candidates side by
+  // side. Headline reason = the more informative conflict.
+  const headline = [dvago, dawaai].find((s) => s.state === 'conflict')
+    || [dvago, dawaai].find((s) => s.state === 'error')
+    || dvago;
+  return {
+    action: 'review', tier: 'review', reason: headline.reason,
+    message: [dvago, dawaai].map((s) => s.message).join(' '),
+    review: reviewPair(), perSource,
+  };
+}
+async function insertFillCandidate(entity, candidate, settings, gate, provider, extraReasons = []) {
+  const [existing] = await pool.query(
+    `SELECT * FROM image_finder_candidates
+      WHERE entity_type = 'product' AND entity_id = ? AND status = 'pending' AND image_url = ?
+      ORDER BY id ASC LIMIT 1`, [entity.id, candidate.image_url]);
+  if (existing.length) {
+    // Same image already pending (e.g. from a batch scan): upgrade its
+    // provenance when this run proved more (Tier A both sources).
+    if (provider.includes('+') && !String(existing[0].provider).includes('+')) {
+      await pool.query('UPDATE image_finder_candidates SET provider = ? WHERE id = ?',
+        [provider, existing[0].id]);
+    }
+    return existing[0].id;
+  }
+  const base = scoreCandidate(entity,
+    { ...candidate, provider, source_domain: domainOf(candidate.source_url || candidate.image_url) },
+    settings);
+  const score = gate.exact ? Math.max(base.score, 95) : base.score;
+  const [res] = await pool.query(
+    `INSERT INTO image_finder_candidates
+       (entity_type, entity_id, query, title, image_url, thumbnail_url, source_url,
+        source_domain, provider, score, confidence, low_confidence, score_reasons,
+        status, created_by)
+     VALUES ('product', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL)`,
+    [entity.id, entity.name, candidate.title || null, candidate.image_url,
+     candidate.thumbnail_url || null, candidate.source_url || null,
+     domainOf(candidate.source_url || candidate.image_url), provider, score,
+     score >= HIGH_CONFIDENCE_FROM ? 'high' : score >= LOW_CONFIDENCE_BELOW ? 'medium' : 'low',
+     score < LOW_CONFIDENCE_BELOW ? 1 : 0,
+     JSON.stringify([...base.reasons, `two_source_fill_${gate.reason}`, ...extraReasons])]);
+  return res.insertId;
+}
+
+async function setDvagoItem(itemId, status, {
+  candidateId = null, candidate2Id = null, tier = null, sourceDetail = null,
+  reason = null, message = null,
+} = {}) {
+  await pool.query(
+    `UPDATE image_finder_dvago_items
+        SET status = ?, candidate_id = COALESCE(?, candidate_id),
+            candidate2_id = COALESCE(?, candidate2_id),
+            tier = COALESCE(?, tier),
+            source_detail = COALESCE(?, source_detail),
+            reason = ?, message = ?,
+            updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?`,
+    [status, candidateId, candidate2Id, tier,
+     sourceDetail ? JSON.stringify(sourceDetail) : null,
+     reason, message, itemId]);
+}
+
+function sourceDetailOf(decision) {
+  const detail = {};
+  for (const source of ['dvago', 'dawaai']) {
+    const s = decision.perSource[source];
+    detail[source] = {
+      state: s.state, reason: s.reason, message: s.message,
+      title: s.best?.candidate?.listing_name || s.best?.candidate?.title || null,
+      source_url: s.best?.candidate?.source_url || null,
+    };
+  }
+  return detail;
+}
+
+// One product of the run: DVago and Dawaai searched in parallel
+// (different hosts, independent >=1s pacing slots), then the tier
+// decision. Returns 'filled' | 'review' | 'not_found' | 'skipped' |
+// 'error' (error = BOTH sources failed: blocked/timeout).
+async function processDvagoItem(item, settings, userId) {
+  const entity = await loadEntity('product', item.product_id);
+  if (!entity) {
+    await setDvagoItem(item.id, 'skipped', { reason: 'product_gone', message: 'Product no longer exists.' });
+    return 'skipped';
+  }
+  if (entity.image) {
+    await setDvagoItem(item.id, 'skipped', { reason: 'already_has_image', message: 'Already has an image — not overwritten.' });
+    return 'skipped';
+  }
+  const dvagoAdapter = providers.PHARMACY_ADAPTERS.find((a) => a.name === 'dvago');
+  const settle = (p) => p.then(
+    (candidates) => ({ candidates, error: null }),
+    (error) => ({ candidates: [], error }));
+  const [dvagoResult, dawaaiResult] = await Promise.all([
+    settle(providers.providerPharmacyAdapter(dvagoAdapter, entity.name, {
+      maxProductPages: 3,
+      // Speed: an exact match on the search page stops the DVago
+      // adapter there — no product-page fetches. Pacing untouched.
+      scoreCandidate: (c) => (sourceExactMatch(entity, c, 'dvago').exact ? 100 : 0),
+    })),
+    settle(providers.providerDawaai(entity.name)),
+  ]);
+  const decision = decideTwoSourceFill(
+    entity, dvagoResult.candidates, dawaaiResult.candidates,
+    { dvago: dvagoResult.error, dawaai: dawaaiResult.error });
+  const sourceDetail = sourceDetailOf(decision);
+
+  if (decision.action === 'auto') {
+    const { candidate, gate } = decision.chosen;
+    const candidateId = await insertFillCandidate(entity, candidate, settings, gate,
+      decision.provenance,
+      [`two_source_tier_${decision.tier.toLowerCase()}`,
+       ...['dvago', 'dawaai'].map((s) => {
+         const best = decision.perSource[s].best;
+         return best?.candidate?.source_url ? `${s}_listing_${best.candidate.source_url}` : null;
+       }).filter(Boolean)]);
+    try {
+      await approveCandidate(candidateId, { userId, confirmLowConfidence: true, requireMissingImage: true });
+      await setDvagoItem(item.id, 'filled', {
+        candidateId, tier: decision.tier, sourceDetail,
+        reason: decision.reason, message: decision.message,
+      });
+      return 'filled';
+    } catch (e) {
+      if (e.code === 'already_has_image') {
+        await setDvagoItem(item.id, 'skipped', { candidateId, tier: decision.tier, sourceDetail, reason: 'already_has_image', message: e.message });
+        return 'skipped';
+      }
+      await setDvagoItem(item.id, 'review', {
+        candidateId, tier: decision.tier, sourceDetail, reason: 'download_failed',
+        message: `Exact match found but the image could not be saved (${e.message}). Tick it in review to retry.`,
+      });
+      return 'review';
+    }
+  }
+  if (decision.action === 'not_found') {
+    await setDvagoItem(item.id, 'not_found', {
+      tier: decision.tier, sourceDetail,
+      reason: decision.reason, message: decision.message,
+    });
+    return 'not_found';
+  }
+  if (decision.action === 'error') {
+    await setDvagoItem(item.id, 'error', {
+      tier: decision.tier, sourceDetail,
+      reason: decision.reason, message: decision.message,
+    });
+    return 'error';
+  }
+  // Review: store BOTH sources' closest candidates (side by side in
+  // the UI), unticked by default for every non-exact reason.
+  const candidateIds = [];
+  for (const entry of decision.review) {
+    candidateIds.push(await insertFillCandidate(entity, entry.candidate, settings,
+      entry.gate, entry.source, [`two_source_tier_review`]));
+  }
+  await setDvagoItem(item.id, 'review', {
+    candidateId: candidateIds[0] || null,
+    candidate2Id: candidateIds[1] || null,
+    tier: decision.tier, sourceDetail,
+    reason: decision.reason, message: decision.message,
+  });
+  return 'review';
+}
+
+const dvagoActiveRuns = new Set();
+async function runDvagoFill(runId, userId = null) {
+  if (dvagoActiveRuns.has(runId)) return;
+  dvagoActiveRuns.add(runId);
+  try {
+    const settings = await loadSettings();
+    let consecutiveErrors = 0;
+    for (;;) {
+      const [runRows] = await pool.query('SELECT * FROM image_finder_dvago_runs WHERE id = ? LIMIT 1', [runId]);
+      const run = runRows[0];
+      if (!run || run.status !== 'running') return;
+      if (run.cancel_requested) {
+        await pool.query(
+          `UPDATE image_finder_dvago_runs SET status = 'cancelled', finished_at = CURRENT_TIMESTAMP,
+                  updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [runId]);
+        return;
+      }
+      const [items] = await pool.query(
+        `SELECT * FROM image_finder_dvago_items WHERE run_id = ? AND status = 'pending'
+          ORDER BY id ASC LIMIT 1`, [runId]);
+      if (!items.length) {
+        await pool.query(
+          `UPDATE image_finder_dvago_runs SET status = 'done', finished_at = CURRENT_TIMESTAMP,
+                  updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [runId]);
+        return;
+      }
+      const outcome = await processDvagoItem(items[0], settings, userId);
+      consecutiveErrors = outcome === 'error' ? consecutiveErrors + 1 : 0;
+      if (consecutiveErrors >= 3) {
+        // Both sources are blocking/timing out: stop honestly with counts so
+        // far; remaining products stay pending and a later start
+        // resumes this same run.
+        await pool.query(
+          `UPDATE image_finder_dvago_runs SET status = 'error',
+                  error_message = 'DVago and Dawaai stopped answering (blocked or timed out). Filled images are saved; press Fill all images again later to continue the rest.',
+                  finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?`, [runId]);
+        return;
+      }
+    }
+  } catch (e) {
+    try {
+      await pool.query(
+        `UPDATE image_finder_dvago_runs SET status = 'error', error_message = ?,
+                finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+        [`Image fill stopped: ${e.message}`, runId]);
+    } catch { /* DB gone: nothing honest left to record */ }
+  } finally {
+    dvagoActiveRuns.delete(runId);
+  }
+}
+
+let dvagoStartLock = Promise.resolve();
+function startDvagoFill({ userId = null, wait = false } = {}) {
+  const start = async () => {
+    await ensureImageFinderSchema();
+    const settings = await loadSettings();
+    if (!settings.image_finder_enabled) {
+      const e = new Error('Image Finder is switched off. Turn it on in Products → Settings first, then press Fill all images.');
+      e.status = 422; e.code = 'image_finder_disabled'; throw e;
+    }
+    // One run at a time: a second click joins/resumes, never duplicates.
+    const [running] = await pool.query(
+      `SELECT * FROM image_finder_dvago_runs WHERE status IN ('running', 'error')
+        ORDER BY id DESC LIMIT 1`);
+    const existing = running[0];
+    if (existing && existing.status === 'running') {
+      const resumed = !dvagoActiveRuns.has(existing.id);
+      if (resumed) {
+        await pool.query('UPDATE image_finder_dvago_runs SET cancel_requested = 0 WHERE id = ?', [existing.id]);
+        const p = runDvagoFill(existing.id, userId);
+        if (wait) await p; else p.catch(() => {});
+      }
+      return { ...(await dvagoFillStatus(existing.id)), already_running: !resumed, resumed };
+    }
+    if (existing && existing.status === 'error') {
+      // Resume the stopped run's remaining pending products.
+      const [pending] = await pool.query(
+        `SELECT COUNT(*) AS c FROM image_finder_dvago_items WHERE run_id = ? AND status = 'pending'`,
+        [existing.id]);
+      if (Number(pending[0].c) > 0) {
+        await pool.query(
+          `UPDATE image_finder_dvago_runs SET status = 'running', cancel_requested = 0,
+                  error_message = NULL, finished_at = NULL, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?`, [existing.id]);
+        const p = runDvagoFill(existing.id, userId);
+        if (wait) await p; else p.catch(() => {});
+        return { ...(await dvagoFillStatus(existing.id)), already_running: false, resumed: true };
+      }
+    }
+    const [products] = await pool.query(
+      `SELECT id, name FROM products WHERE (image IS NULL OR image = '') ORDER BY name ASC, id ASC`);
+    const [res] = await pool.query(
+      `INSERT INTO image_finder_dvago_runs (status, total, created_by) VALUES ('running', ?, ?)`,
+      [products.length, userId]);
+    const runId = res.insertId;
+    for (const p of products) {
+      await pool.query(
+        `INSERT INTO image_finder_dvago_items (run_id, product_id, product_name) VALUES (?, ?, ?)`,
+        [runId, p.id, p.name]);
+    }
+    if (!products.length) {
+      await pool.query(
+        `UPDATE image_finder_dvago_runs SET status = 'done', finished_at = CURRENT_TIMESTAMP WHERE id = ?`,
+        [runId]);
+      return { ...(await dvagoFillStatus(runId)), already_running: false, resumed: false };
+    }
+    const p = runDvagoFill(runId, userId);
+    if (wait) await p; else p.catch(() => {});
+    return { ...(await dvagoFillStatus(runId)), already_running: false, resumed: false };
+  };
+  const result = dvagoStartLock.then(start, start);
+  dvagoStartLock = result.catch(() => {});
+  return result;
+}
+
+async function dvagoFillStatus(runId = null) {
+  await ensureImageFinderSchema();
+  const [runs] = runId
+    ? await pool.query('SELECT * FROM image_finder_dvago_runs WHERE id = ? LIMIT 1', [runId])
+    : await pool.query('SELECT * FROM image_finder_dvago_runs ORDER BY id DESC LIMIT 1');
+  const run = runs[0] || null;
+  if (!run) return { run: null, counts: null, review: [] };
+  const [countRows] = await pool.query(
+    `SELECT status, COUNT(*) AS c FROM image_finder_dvago_items WHERE run_id = ? GROUP BY status`,
+    [run.id]);
+  const byStatus = Object.fromEntries(countRows.map((r) => [r.status, Number(r.c)]));
+  const counts = {
+    total: Number(run.total),
+    filled: byStatus.filled || 0,
+    applied: byStatus.applied || 0,
+    review: byStatus.review || 0,
+    not_found: byStatus.not_found || 0,
+    error: byStatus.error || 0,
+    skipped: byStatus.skipped || 0,
+    pending: byStatus.pending || 0,
+  };
+  counts.done = counts.total - counts.pending;
+  const [reviewRows] = await pool.query(
+    `SELECT i.*,
+            c.title AS cand_title, c.image_url AS cand_image_url,
+            c.source_url AS cand_source_url, c.score AS cand_score,
+            c.confidence AS cand_confidence, c.low_confidence AS cand_low,
+            c.status AS cand_status, c.provider AS cand_provider,
+            c2.title AS cand2_title, c2.image_url AS cand2_image_url,
+            c2.source_url AS cand2_source_url, c2.score AS cand2_score,
+            c2.confidence AS cand2_confidence, c2.low_confidence AS cand2_low,
+            c2.status AS cand2_status, c2.provider AS cand2_provider
+       FROM image_finder_dvago_items i
+       LEFT JOIN image_finder_candidates c ON c.id = i.candidate_id
+       LEFT JOIN image_finder_candidates c2 ON c2.id = i.candidate2_id
+      WHERE i.run_id = ? AND i.status IN ('review', 'not_found', 'error')
+      ORDER BY i.product_name ASC, i.id ASC LIMIT 1000`, [run.id]);
+  const presentFillCandidate = (r, prefix, candidateId) => (
+    candidateId && r[`${prefix}_status`] === 'pending' ? {
+      id: candidateId, title: r[`${prefix}_title`],
+      image_url: r[`${prefix}_image_url`],
+      source_url: r[`${prefix}_source_url`],
+      score: Number(r[`${prefix}_score`]),
+      confidence: r[`${prefix}_confidence`],
+      low_confidence: !!r[`${prefix}_low`],
+      provider: r[`${prefix}_provider`] || 'dvago',
+      provider_label: String(r[`${prefix}_provider`] || 'dvago')
+        .split('+').map((p) => FILL_SOURCES[p]?.label || p).join(' + '),
+    } : null);
+  return {
+    run: {
+      id: run.id, status: run.status, total: Number(run.total),
+      cancel_requested: !!run.cancel_requested,
+      active: dvagoActiveRuns.has(run.id),
+      error_message: run.error_message || null,
+      started_at: run.started_at, finished_at: run.finished_at,
+    },
+    counts,
+    review: reviewRows.map((r) => {
+      const candidates = [
+        presentFillCandidate(r, 'cand', r.candidate_id),
+        presentFillCandidate(r, 'cand2', r.candidate2_id),
+      ].filter(Boolean);
+      let sourceDetail = null;
+      try { sourceDetail = r.source_detail ? JSON.parse(r.source_detail) : null; } catch { /* old row */ }
+      return {
+        item_id: r.id, product_id: r.product_id, product_name: r.product_name,
+        status: r.status, reason: r.reason, message: r.message,
+        tier: r.tier || null, source_detail: sourceDetail,
+        // candidate = first of the pair (older clients); candidates =
+        // both sources side by side (DVago first, then Dawaai).
+        candidate: candidates[0] || null,
+        candidates,
+      };
+    }),
+  };
+}
+
+async function cancelDvagoFill(runId = null) {
+  await ensureImageFinderSchema();
+  const status = await dvagoFillStatus(runId);
+  if (!status.run || status.run.status !== 'running') return status;
+  await pool.query(
+    'UPDATE image_finder_dvago_runs SET cancel_requested = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+    [status.run.id]);
+  if (!dvagoActiveRuns.has(status.run.id)) {
+    await pool.query(
+      `UPDATE image_finder_dvago_runs SET status = 'cancelled', finished_at = CURRENT_TIMESTAMP,
+              updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [status.run.id]);
+  }
+  return dvagoFillStatus(status.run.id);
+}
+
+// Review list accept: ticked candidates only; a human tick is the
+// low-confidence confirmation. Never overwrites an image filled since.
+async function applyDvagoReview({ approve = [], skip = [], userId = null } = {}) {
+  await ensureImageFinderSchema();
+  const status = await dvagoFillStatus();
+  if (!status.run) { const e = new Error('No image fill run to review.'); e.status = 404; throw e; }
+  const results = [];
+  for (const candidateId0 of approve) {
+    const candidateId = parseInt(candidateId0, 10);
+    const [items] = await pool.query(
+      `SELECT * FROM image_finder_dvago_items WHERE run_id = ? AND (candidate_id = ? OR candidate2_id = ?) LIMIT 1`,
+      [status.run.id, candidateId, candidateId]);
+    const item = items[0];
+    if (!item) {
+      results.push({ candidate_id: candidateId, ok: false, message: 'Not part of the latest review list.' });
+      continue;
+    }
+    try {
+      const r = await approveCandidate(candidateId,
+        { userId, confirmLowConfidence: true, requireMissingImage: true });
+      await setDvagoItem(item.id, 'applied', { candidateId, reason: item.reason, message: 'Applied from review list.' });
+      results.push({ candidate_id: candidateId, item_id: item.id, ok: true, stored_path: r.stored_path });
+    } catch (e) {
+      results.push({ candidate_id: candidateId, item_id: item.id, ok: false, code: e.code || null, message: e.message });
+    }
+  }
+  for (const itemId0 of skip) {
+    const itemId = parseInt(itemId0, 10);
+    const [items] = await pool.query(
+      `SELECT * FROM image_finder_dvago_items WHERE run_id = ? AND id = ? LIMIT 1`,
+      [status.run.id, itemId]);
+    const item = items[0];
+    if (!item) continue;
+    for (const cid of [item.candidate_id, item.candidate2_id].filter(Boolean)) {
+      await pool.query(
+        `UPDATE image_finder_candidates SET status = 'skipped', reviewed_by = ?,
+                reviewed_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending'`,
+        [userId, cid]);
+    }
+    await setDvagoItem(item.id, 'skipped', { reason: item.reason, message: 'Skipped in review — image left blank.' });
+    results.push({ item_id: item.id, ok: true, skipped: true });
+  }
+  return {
+    results,
+    counts: {
+      applied: results.filter((r) => r.ok && !r.skipped).length,
+      skipped: results.filter((r) => r.ok && r.skipped).length,
+      failed: results.filter((r) => !r.ok).length,
+    },
+    ...(await dvagoFillStatus(status.run.id)),
+  };
+}
 
 // ------------------------------------------------------------------- batch
 // Batch mode (Malik): next 20 missing items at once, grid review, change any
@@ -1624,4 +2603,7 @@ module.exports = {
   placeholderSvg, generatePlaceholderImage, applyPlaceholder, providerGoogle,
   testGoogleConnection,
   candidatesTableSql, provenanceTableSql, SETTINGS_COLUMNS,
+  dvagoExactMatch, sourceExactMatch, decideTwoSourceFill, classifySource,
+  manufacturersAgree, startDvagoFill, dvagoFillStatus, cancelDvagoFill,
+  applyDvagoReview, dvagoRunsTableSql, dvagoItemsTableSql,
 };
