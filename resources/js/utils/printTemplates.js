@@ -214,6 +214,119 @@ export function sanitizeDimensions(raw) {
   return out;
 }
 
+
+// ---- Layout designer (Malik 2026-12-26): every receipt element can be
+// shown/hidden, reordered, resized, aligned, font-scaled and bolded.
+// options.layout = { preset:'full'|'simple'|'custom',
+//   elements:{ <id>:{show,order,width,align,fontScale,bold} } }.
+// layout === null (every template saved before this, and built-ins)
+// means the legacy toggles govern EXACTLY as before; once a layout is
+// saved from the builder it governs. 'simple' = product column +
+// grand total only, nothing else (statutory FBR block excepted).
+// Mirror: server/src/services/printTemplates.js — keep identical.
+// [id, label, group, defaultWidth%, defaultAlign, defaultBold]
+export const LAYOUT_ELEMENTS = [
+  ["logo", "Logo", "Header", 100, "center", false],
+  ["shopName", "Shop name", "Header", 100, "center", true],
+  ["shopAddress", "Shop address", "Header", 100, "center", false],
+  ["shopPhone", "Shop phone", "Header", 100, "center", false],
+  ["ntn", "NTN / STRN", "Header", 100, "center", false],
+  ["invoiceNo", "Invoice no.", "Invoice details", 100, "left", false],
+  ["date", "Date", "Invoice details", 100, "left", false],
+  ["customer", "Customer", "Invoice details", 100, "left", false],
+  ["cashier", "Cashier", "Invoice details", 100, "left", false],
+  ["terminal", "Terminal", "Invoice details", 100, "left", false],
+  ["colProduct", "Product column", "Product columns", 34, "left", false],
+  ["colQty", "Qty column", "Product columns", 9, "right", false],
+  ["colRate", "Rate / price column", "Product columns", 18, "right", false],
+  ["colDiscount", "Discount column", "Product columns", 16, "right", false],
+  ["colTax", "Tax column", "Product columns", 10, "right", false],
+  ["colAmount", "Amount column", "Product columns", 23, "right", false],
+  ["subtotal", "Subtotal", "Totals", 60, "right", false],
+  ["totalDiscount", "Discount (total)", "Totals", 60, "right", false],
+  ["totalTax", "Tax (total)", "Totals", 60, "right", false],
+  ["grandTotal", "Grand total", "Totals", 60, "right", true],
+  ["paid", "Paid / received", "Totals", 60, "right", false],
+  ["balance", "Balance / udhar", "Totals", 60, "right", false],
+  ["paymentMethod", "Payment method", "Totals", 60, "right", false],
+  ["footer", "Footer note", "Footer", 100, "center", false],
+  ["thankYou", "Thank you", "Footer", 100, "center", false],
+  ["softwareCredit", "Software credit", "Footer", 100, "center", false],
+  ["qr", "QR code", "Footer", 100, "center", false],
+  ["barcode", "Barcode", "Footer", 100, "center", false],
+];
+export const LAYOUT_GROUPS = ["Header", "Invoice details", "Product columns", "Totals", "Footer"];
+export const LAYOUT_PRESETS = ["full", "simple", "custom"];
+
+// What each element's show defaults to from the legacy toggles, so the
+// first layout edit never flips unrelated pieces on or off.
+export function layoutLegacyShow(opts = {}, base = "") {
+  const o = opts || {};
+  return {
+    logo: o.showLogo !== false, shopName: o.showStoreName !== false,
+    shopAddress: o.showStoreAddress !== false, shopPhone: o.showStorePhone !== false,
+    ntn: Boolean(o.showLicence), invoiceNo: true, date: true,
+    customer: o.showCustomer !== false, cashier: o.showStaff !== false,
+    terminal: false, colProduct: true, colQty: true, colRate: true,
+    colDiscount: o.showDiscount !== false, colTax: o.showTax !== false,
+    colAmount: true, subtotal: true, totalDiscount: o.showDiscount !== false,
+    totalTax: o.showTax !== false, grandTotal: true, paid: true,
+    balance: o.showDue !== false, paymentMethod: false, footer: true,
+    thankYou: Boolean(o.showThankYou), softwareCredit: true,
+    qr: Boolean(o.showPaymentQr), barcode: base === "barcode",
+  };
+}
+
+export function defaultLayout(preset = "full", legacyShow = null) {
+  const elements = {};
+  LAYOUT_ELEMENTS.forEach(([id, , , width, align, bold], i) => {
+    const show = preset === "simple"
+      ? (id === "colProduct" || id === "grandTotal")
+      : preset === "full" ? true
+        : legacyShow && id in legacyShow ? Boolean(legacyShow[id]) : true;
+    elements[id] = { show, order: i, width, align, fontScale: 100, bold };
+  });
+  return { preset: LAYOUT_PRESETS.includes(preset) ? preset : "custom", elements };
+}
+
+// Effective layout for the builder when none is saved yet: legacy
+// toggles mapped onto elements, preset 'custom' once touched.
+export function layoutFromOptions(opts = {}, base = "") {
+  if (opts && opts.layout) return sanitizeLayout(opts.layout, layoutLegacyShow(opts, base));
+  return defaultLayout("custom", layoutLegacyShow(opts, base));
+}
+
+const clampNum = (v, min, max, fallback) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
+};
+// Tolerant sanitize (both sides identical): unknown element ids and
+// fields dropped, width 5-100, fontScale 70-160, align enum, order
+// integer 0-999. Missing elements fill from the preset / legacy show.
+export function sanitizeLayout(raw, legacyShow = null) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const preset = LAYOUT_PRESETS.includes(String(raw.preset || "").trim().toLowerCase())
+    ? String(raw.preset).trim().toLowerCase() : "custom";
+  const out = defaultLayout(preset, legacyShow);
+  const els = (raw.elements && typeof raw.elements === "object" && !Array.isArray(raw.elements))
+    ? raw.elements : {};
+  for (const [id] of LAYOUT_ELEMENTS) {
+    const e = els[id];
+    if (!e || typeof e !== "object" || Array.isArray(e)) continue;
+    const d = out.elements[id];
+    out.elements[id] = {
+      show: typeof e.show === "boolean" ? e.show : d.show,
+      order: clampNum(e.order, 0, 999, d.order),
+      width: clampNum(e.width, 5, 100, d.width),
+      align: ["left", "center", "right"].includes(String(e.align || "").trim().toLowerCase())
+        ? String(e.align).trim().toLowerCase() : d.align,
+      fontScale: clampNum(e.fontScale, 70, 160, d.fontScale),
+      bold: typeof e.bold === "boolean" ? e.bold : d.bold,
+    };
+  }
+  return out;
+}
+
 const OPTION_ENUM_VALUES = Object.fromEntries(
   TEMPLATE_OPTION_SELECTS.map(([key, , values]) => [key, values.map(([v]) => v)])
 );
@@ -331,6 +444,7 @@ export function defaultOptionsForBase(base) {
     documentTitle: "", urduHeaderLine: "",
     themeColor: "black", copyLabel: "none", feedLines: 2,
     sections: defaultSections(), dimensions: defaultDimensions(),
+    layout: null, printerDevice: "",
     ...(BASE_OPTION_OVERRIDES[b] || {}),
   };
 }
@@ -372,6 +486,13 @@ export function sanitizeTemplateOptions(base, options) {
   }
   out.sections = sanitizeSections(options.sections);
   out.dimensions = sanitizeDimensions(options.dimensions);
+  // Layout designer: absent/null keeps legacy behaviour exactly.
+  out.layout = options.layout
+    ? sanitizeLayout(options.layout, layoutLegacyShow(out, base)) : null;
+  // Saved per template: which printer this layout was designed for
+  // (informational; calibration still owns the actual device).
+  out.printerDevice = typeof options.printerDevice === "string"
+    ? options.printerDevice.trim().slice(0, 120) : "";
   return out;
 }
 

@@ -11,9 +11,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchSignedPrintUrl } from "@/components/SignedPrintPreview.jsx";
 import { fitPageScale } from "@/utils/printPreviewScale.js";
 import {
-  A4_BUILTIN_TEMPLATES, CORE_SECTIONS, LEGACY_TEMPLATES, PAPER_PRESETS,
+  A4_BUILTIN_TEMPLATES, CORE_SECTIONS, LAYOUT_ELEMENTS, LAYOUT_GROUPS,
+  LEGACY_TEMPLATES, PAPER_PRESETS,
   TEMPLATE_OPTION_SELECTS, THEME_COLORS, THERMAL_BUILTIN_TEMPLATES,
-  defaultOptionsForBase, moveSection, sanitizeTemplateOptions, templateKindForBase,
+  defaultLayout, defaultOptionsForBase, layoutFromOptions, moveSection,
+  sanitizeTemplateOptions, templateKindForBase,
 } from "@/utils/printTemplates.js";
 
 // [title, toggles, selects] — text/number extras render per group below.
@@ -85,7 +87,52 @@ export default function PrintTemplateBuilder({ editor, setEditor, onSave, onClos
     restore: (snap) => { if (snap) setEditor(snap); },
   });
 
-  const setOpt = (key, value) => setEditor({ ...editor, options: { ...opts, [key]: value } });
+  const setOpt = (key, value) => {
+    const options = { ...opts, [key]: value };
+    // Re-enabling a legacy extra while on Simple means it is no
+    // longer simple — flip to Custom so the renderer shows it.
+    if (key !== "layout" && opts.layout?.preset === "simple") {
+      options.layout = { ...opts.layout, preset: "custom" };
+    }
+    setEditor({ ...editor, options });
+  };
+  // Layout designer: effective elements (legacy-mapped until a layout
+  // is saved). Any element change saves a layout and flips to Custom.
+  const layout = layoutFromOptions(opts, editor.base);
+  const applyPreset = (preset) => {
+    if (preset === "custom") { setOpt("layout", { ...layout, preset: "custom" }); return; }
+    const options = { ...opts, layout: defaultLayout(preset) };
+    if (preset === "simple") {
+      // Simple = products + total only: legacy extras off too (the
+      // renderer also suppresses doc extras under the simple preset).
+      Object.assign(options, {
+        showAmountInWords: false, showYouSaved: false,
+        showPaymentStatus: false, showBankDetails: false,
+        showSignature: false, showPreviousBalance: false,
+      });
+    }
+    setEditor({ ...editor, options });
+  };
+  const setElement = (id, patch) => setOpt("layout", {
+    preset: "custom",
+    elements: { ...layout.elements, [id]: { ...layout.elements[id], ...patch } },
+  });
+  const groupElementIds = (group) => LAYOUT_ELEMENTS
+    .filter(([, , g]) => g === group)
+    .map(([id]) => id)
+    .sort((a, b) => (layout.elements[a].order - layout.elements[b].order)
+      || (LAYOUT_ELEMENTS.findIndex(([id]) => id === a)
+        - LAYOUT_ELEMENTS.findIndex(([id]) => id === b)));
+  const moveElement = (group, id, dir) => {
+    const ids = groupElementIds(group);
+    const i = ids.indexOf(id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    const elements = { ...layout.elements };
+    ids.forEach((eid, order) => { elements[eid] = { ...elements[eid], order }; });
+    setOpt("layout", { preset: "custom", elements });
+  };
   const setDims = (patch) => setOpt("dimensions", { ...dims, ...patch });
   const setSections = (sections) => setOpt("sections", sections);
 
@@ -208,6 +255,80 @@ export default function PrintTemplateBuilder({ editor, setEditor, onSave, onClos
                 </optgroup>
               </select>
             </label>
+
+            <fieldset className="template-builder-group">
+              <legend>Layout designer</legend>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }} role="group" aria-label="Layout preset">
+                {[["full", "Full"], ["simple", "Simple — products + total only"], ["custom", "Custom"]].map(([preset, label]) => (
+                  <button key={preset} type="button" data-testid={`layout-preset-${preset}`}
+                    aria-pressed={opts.layout?.preset === preset}
+                    className={`products-action ${opts.layout?.preset === preset ? "products-action-primary theme-btn-primary" : "theme-btn-secondary"}`}
+                    onClick={() => applyPreset(preset)}>{label}</button>
+                ))}
+              </div>
+              <p className="settings-hint">
+                {opts.layout
+                  ? "This layout governs what prints. Change any element below — it becomes Custom. The FBR invoice block always prints when FBR has issued a number."
+                  : "No layout saved yet — the toggles below govern, exactly as before. Pick a preset or change any element to take full control."}
+              </p>
+              <label className="settings-field">
+                <span className="settings-label">Printer this layout is for</span>
+                <input value={opts.printerDevice || ""} maxLength={120}
+                  placeholder="e.g. POS-80 counter printer"
+                  onChange={(e) => setOpt("printerDevice", e.target.value)} />
+                <span className="settings-hint">Saved with this template, so each printer can keep its own layout template. Printer calibration still owns the actual device.</span>
+              </label>
+              {LAYOUT_GROUPS.map((group) => (
+                <fieldset key={group} className="template-builder-group">
+                  <legend>{group}</legend>
+                  <div style={{ display: "grid", gap: 6 }}>
+                    {groupElementIds(group).map((id, i, ids) => {
+                      const label = LAYOUT_ELEMENTS.find(([eid]) => eid === id)[1];
+                      const el = layout.elements[id];
+                      const num = (field, min, max, title) => (
+                        <input type="number" min={min} max={max} step={1} value={el[field]}
+                          aria-label={`${label} ${title}`} title={title}
+                          style={{ width: 52 }}
+                          onChange={(e) => setElement(id, {
+                            [field]: Math.min(max, Math.max(min, Math.round(Number(e.target.value) || min))),
+                          })} />
+                      );
+                      return (
+                        <div key={id} data-testid={`layout-element-${id}`}
+                          style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                          <label className="flex items-center gap-2 cursor-pointer text-sm" style={{ flex: "1 1 130px", minWidth: 0 }}>
+                            <input type="checkbox" className="w-4 h-4 rounded accent-blue-600"
+                              checked={Boolean(el.show)} aria-label={`Show ${label}`}
+                              onChange={(e) => setElement(id, { show: e.target.checked })} />
+                            <span>{label}</span>
+                          </label>
+                          <span style={{ display: "flex", gap: 2 }}>
+                            <button type="button" aria-label={`Move ${label} up`} disabled={i === 0}
+                              onClick={() => moveElement(group, id, -1)}>↑</button>
+                            <button type="button" aria-label={`Move ${label} down`} disabled={i === ids.length - 1}
+                              onClick={() => moveElement(group, id, 1)}>↓</button>
+                          </span>
+                          <label className="text-xs">W% {num("width", 5, 100, "width %")}</label>
+                          <select value={el.align} aria-label={`${label} alignment`} title="Alignment"
+                            onChange={(e) => setElement(id, { align: e.target.value })}>
+                            <option value="left">Left</option>
+                            <option value="center">Center</option>
+                            <option value="right">Right</option>
+                          </select>
+                          <label className="text-xs">Font% {num("fontScale", 70, 160, "font size %")}</label>
+                          <label className="flex items-center gap-1 cursor-pointer text-xs">
+                            <input type="checkbox" checked={Boolean(el.bold)}
+                              aria-label={`${label} bold`}
+                              onChange={(e) => setElement(id, { bold: e.target.checked })} />
+                            Bold
+                          </label>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </fieldset>
+              ))}
+            </fieldset>
 
             {GROUPS.map(([title, toggles, selects]) => (
               <fieldset key={title} className="template-builder-group">

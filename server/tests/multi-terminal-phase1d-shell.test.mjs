@@ -89,6 +89,25 @@ test('sanitize: only name/displayName/isDefault cross, dupes dropped', () => {
   assert.deepEqual(sanitizePrinterList(null), []);
 });
 
+test('sanitize: paper sizes parsed from options, raw options never cross', () => {
+  const out = sanitizePrinterList([
+    { name: 'POS-80', displayName: 'POS-80', isDefault: true,
+      options: { media: 'Custom.80x297mm', driverSecret: 'nope' } },
+    { name: 'POS-58', isDefault: false, paperSizes: [{ name: '58mm', widthMm: 58 }] },
+  ]);
+  assert.deepEqual(out[0].paperSizes, [{ name: 'Custom.80x297mm', widthMm: 80 }]);
+  assert.deepEqual(out[1].paperSizes, [{ name: '58mm', widthMm: 58 }]);
+  assert.ok(!JSON.stringify(out).includes('nope'), 'raw options must not cross');
+  // Settings page (non-counter) may list printers read-only; the
+  // counter choice IPCs stay counter-only.
+  const main = fs.readFileSync(new URL('../../electron/main.cjs', import.meta.url), 'utf8');
+  const listHandler = main.slice(main.indexOf("ipcMain.handle('terminal:listPrinters'"),
+    main.indexOf("ipcMain.handle('terminal:getPrinterChoice'"));
+  assert.ok(!listHandler.includes("error: 'not_counter_terminal'"), 'listPrinters answers settings page');
+  assert.ok(listHandler.includes('choice: null') || listHandler.includes('fromCounter ?'));
+  assert.match(main, /ipcMain\.handle\('terminal:choosePrinter'[\s\S]*?not_counter_terminal/);
+});
+
 test('validate: clearing always ok; unknown/invalid names refused', () => {
   assert.deepEqual(validatePrinterChoice(null, printers), { ok: true, choice: null });
   assert.deepEqual(validatePrinterChoice('', printers), { ok: true, choice: null });

@@ -42,6 +42,7 @@ const { resolvePrintRequest } = require('../services/printResolution');
 const {
   findCustomTemplate, parseCustomTemplates, normalizeTemplateDef,
   PrintTemplateValidationError, defaultOptions, templatesForPaper,
+  LAYOUT_ELEMENTS,
 } = require('../services/printTemplates');
 const QRCode = require('qrcode');
 const { filterZeroTotalsRows } = require('../services/printTotals');
@@ -141,6 +142,7 @@ function sampleDocument(docType) {
       totalDueLabel: 'Total Supplier Payable', totalDue: 45200,
       remarks: '', closing: 'Goods received & verified against supplier bill.',
       staffLabel: 'Entered By', staffName: 'Inventory Manager',
+      terminalName: 'Counter 1', paymentMethod: 'Cash',
       items: [
         { name: 'Risek 40mg Capsules (Box x14)', code: 'SKU-4110', barcode: '8961102404110', pack: 14, qty: 20, bonus: 2, price: 340, discPct: 5, disc: 340, sub: 6460, batch: 'RSK81M', expiry: '05/2028', dosage: '' },
         { name: 'Surbex-Z Tablets (Bottle x30)', code: 'SKU-5102', barcode: '8961102405102', pack: 30, qty: 10, bonus: 1, price: 800, discPct: 5, disc: 400, sub: 7600, batch: 'SBX19K', expiry: '09/2028', dosage: '' },
@@ -161,6 +163,7 @@ function sampleDocument(docType) {
       remarks: 'Customer returned unopened strips within 48h return window.',
       closing: 'Return processed. Please retain this credit note.',
       staffLabel: 'Processed By', staffName: 'Cashier Ali',
+      terminalName: 'Counter 1', paymentMethod: 'Cash',
       items: [
         { name: 'Augmentin 625mg Tablets', code: 'SKU-1042', barcode: '8961102401042', pack: 6, qty: 2, bonus: 0, price: 480, discPct: 10, disc: 96, sub: 864, batch: 'AUG26B', expiry: '08/2027', dosage: '' },
       ],
@@ -180,6 +183,7 @@ function sampleDocument(docType) {
       remarks: 'Damaged outer cartons returned to distributor for credit.',
       closing: 'Debit note issued to supplier.',
       staffLabel: 'Returned By', staffName: 'Inventory Manager',
+      terminalName: 'Counter 1', paymentMethod: 'Cash',
       items: [
         { name: 'Risek 40mg Capsules (Box x14)', code: 'SKU-4110', barcode: '8961102404110', pack: 14, qty: 10, bonus: 0, price: 340, discPct: 5, disc: 170, sub: 3230, batch: 'RSK81M', expiry: '05/2028', dosage: '' },
       ],
@@ -199,6 +203,7 @@ function sampleDocument(docType) {
       remarks: 'Please supply fresh stock with minimum 12 months expiry.',
       closing: 'Authorized Purchase Order — subject to quantity & expiry verification upon delivery.',
       staffLabel: 'Prepared By', staffName: 'Purchasing Officer',
+      terminalName: 'Counter 1', paymentMethod: 'Cash',
       items: [
         { name: 'Augmentin 625mg Tablets (Box x6)', code: 'SKU-1042', barcode: '8961102401042', pack: 6, qty: 25, bonus: 3, price: 420, discPct: 5, disc: 525, sub: 9975, batch: '', expiry: '', dosage: '' },
         { name: 'Panadol Extra 500mg Box', code: 'SKU-2018', barcode: '8961102402018', pack: 10, qty: 20, bonus: 2, price: 400, discPct: 5, disc: 400, sub: 7600, batch: '', expiry: '', dosage: '' },
@@ -218,6 +223,7 @@ function sampleDocument(docType) {
     totalDueLabel: 'Customer total due', totalDue: 2484.70,
     remarks: 'Please keep refrigerated (2°C – 8°C).', closing: '',
     staffLabel: 'Cashier', staffName: 'Admin User',
+      terminalName: 'Counter 1', paymentMethod: 'Cash',
     fbr_invoice_number: '1234567DI202612130001',
     doctorName: 'Dr. Ahmed Khan', patientName: 'Ali Ahmed',
     items: [
@@ -442,6 +448,32 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
   // normalized complete). Legacy designs default every Vyapar feature
   // off, so their look is unchanged.
   const tpl = { ...defaultOptions(design), ...(opts || {}) };
+  // Layout designer (2026-12-26): a saved options.layout governs every
+  // element below; layout null (built-ins + every older custom) keeps
+  // the legacy rendering byte-for-byte. 'simple' additionally
+  // suppresses non-element extras (remarks, status, words, savings,
+  // bank, signature, loyalty/insurance/charges rows) so it truly
+  // prints only the product column + grand total. The statutory FBR
+  // block is NOT an element: it always prints when FBR issued a number.
+  const layout = tpl.layout && tpl.layout.elements ? tpl.layout : null;
+  const L = layout ? layout.elements : null;
+  const simpleLayout = Boolean(layout && layout.preset === 'simple');
+  const elShow = (id) => Boolean(L && L[id] && L[id].show);
+  const elIndex = Object.fromEntries(LAYOUT_ELEMENTS.map(([id], i) => [id, i]));
+  const sortEls = (ids) => [...ids].sort((a, b) =>
+    ((L[a]?.order ?? 0) - (L[b]?.order ?? 0)) || (elIndex[a] - elIndex[b]));
+  // Per-element style: align + font size (base px x fontScale) + bold
+  // + width% (centred block when narrower than the receipt).
+  const elStyle = (id, basePx) => {
+    const e = L[id];
+    const fs = basePx ? `font-size:${(basePx * e.fontScale / 100).toFixed(1)}px;` : '';
+    const w = e.width < 100 ? `width:${e.width}%;margin-inline:auto;` : '';
+    return `text-align:${e.align};${fs}font-weight:${e.bold ? 800 : 600};${w}`;
+  };
+  const paymentMethodValue = String(doc.paymentMethod || doc.payment_method
+    || (/pay|method|settlement/i.test(String(doc.modeLabel || '')) ? doc.modeValue || '' : '')).trim();
+  const terminalValue = String(doc.terminalName || doc.terminal_name
+    || (doc.terminal_id ? `Terminal ${doc.terminal_id}` : '')).trim();
   const isMinimal = design === 'minimal' || design === 'minimal-eco';
   const isDetailed = ['detailed', 'advanced', 'pharmacy-pro',
     'professional-pharmacy', 'pharmacy-a4'].includes(design);
@@ -532,12 +564,63 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
     ${licenceHtml}
     ${pillHtml}
     ${barcodeStrip}`;
+  // Layout header: each piece gated/ordered/styled by its element.
+  // The title pill is gated by invoiceNo (its number lives in the
+  // meta row under a layout); NTN/STRN is its own element, the drug
+  // licence line stays under the legacy showLicence toggle.
+  let layoutHeaderInner = '';
+  if (L) {
+    const titlePx = parseFloat(titleFont) || 16;
+    const pieces = {};
+    if (elShow('logo') && cal.showLogo && setting.logo_path) {
+      pieces.logo = `<div data-layout-element="logo" style="${elStyle('logo')}margin-bottom:4px;"><img src="${esc(signedStorageUrl(String(setting.logo_path).replace(/^\/+/, '')) || '')}" alt="" style="max-height:${paper === 'thermal' ? '36px' : '54px'};max-width:${L.logo.width}%;object-fit:contain;" /></div>`;
+    }
+    if (elShow('shopName')) {
+      pieces.shopName = `<div data-layout-element="shopName" class="tpl-store-name" style="${elStyle('shopName', titlePx)}line-height:1.2;">${esc(storeName)}</div>`
+        + (tpl.urduHeaderLine ? `<div dir="rtl" lang="ur" data-urdu-header="1" style="text-align:${L.shopName.align};font-family:${URDU_FONT};font-size:${paper === 'thermal' ? '13px' : '15px'};font-weight:700;line-height:1.9;unicode-bidi:plaintext;">${urduText(tpl.urduHeaderLine)}</div>` : '');
+    }
+    if (elShow('shopAddress') && setting.address) {
+      pieces.shopAddress = `<div data-layout-element="shopAddress" style="${elStyle('shopAddress', 10.5)}margin-top:2px;">${esc(setting.address)}</div>`;
+    }
+    if (elShow('shopPhone') && setting.phone_number) {
+      pieces.shopPhone = `<div data-layout-element="shopPhone" style="${elStyle('shopPhone', 10.5)}">Ph: ${esc(setting.phone_number)}</div>`;
+    }
+    const ntnParts = [];
+    if (tpl.showLicence) {
+      const drugLicence = (doc.channel === 'wholesale' ? setting.wholesale_license_number : setting.retail_license_number) || setting.drug_licence_no || setting.license_number;
+      if (drugLicence) ntnParts.push(`Drug Licence: ${esc(drugLicence)}`);
+    }
+    if (elShow('ntn')) {
+      const ntn = setting.ntn_no || setting.fbr_seller_ntn;
+      if (ntn) ntnParts.push(`NTN: ${esc(ntn)}`);
+      const strn = setting.strn_no || setting.fbr_seller_strn;
+      if (strn) ntnParts.push(`STRN: ${esc(strn)}`);
+    }
+    if (ntnParts.length) {
+      pieces.ntn = `<div data-layout-element="ntn" data-licence-line="1" style="${elStyle('ntn', 9.5)}overflow-wrap:anywhere;">${ntnParts.join(' &bull; ')}</div>`;
+    }
+    if (elShow('invoiceNo')) {
+      const pillPx = (10 * L.invoiceNo.fontScale / 100).toFixed(1);
+      pieces.invoiceNo = `<div data-layout-element="invoiceNo" style="${elStyle('invoiceNo')}margin-top:6px;"><span class="print-band" style="display:inline-block;background:${ink};color:#fff;padding:2px 10px;border-radius:3px;font-size:${pillPx}px;font-weight:${L.invoiceNo.bold ? 900 : 700};letter-spacing:.5px;">${esc(docTitleText)}</span>${copyLabelHtml}</div>`;
+    }
+    // invoiceNo order belongs to the Invoice-details group; its pill
+    // always closes the header regardless of that order value.
+    layoutHeaderInner = Object.keys(pieces)
+      .sort((a, b) => ((a === 'invoiceNo' ? 999 : L[a].order) - (b === 'invoiceNo' ? 999 : L[b].order)) || (elIndex[a] - elIndex[b]))
+      .map((id) => pieces[id]).join('');
+  }
 
-  const header = headerStyle === 'none'
-    ? `<div data-tpl-header="1" style="text-align:${alignment};padding-bottom:8px;border-bottom:${dividerCss};margin-bottom:${spacingPx}px;">${urduHeaderHtml}${pillHtml}${barcodeStrip}</div>`
-    : headerStyle === 'band'
-      ? `<div class="print-band" style="background:${ink};color:#fff;margin:${paper === 'thermal' ? `0 0 ${spacingPx}px` : (design === 'detailed' || design === 'bold') ? `-12px -12px ${spacingPx}px` : `0 0 ${spacingPx}px`};padding:12px 10px;text-align:${alignment};" data-tpl-header="1">${headerInner}</div>`
-      : `<div data-tpl-header="1" style="text-align:${alignment};padding-bottom:8px;border-bottom:${dividerCss};margin-bottom:${spacingPx}px;">${headerInner}</div>`;
+  const header = L
+    ? (layoutHeaderInner
+      ? (headerStyle === 'band'
+        ? `<div class="print-band" style="background:${ink};color:#fff;margin:${paper === 'thermal' ? `0 0 ${spacingPx}px` : (design === 'detailed' || design === 'bold') ? `-12px -12px ${spacingPx}px` : `0 0 ${spacingPx}px`};padding:12px 10px;" data-tpl-header="1">${layoutHeaderInner}</div>`
+        : `<div data-tpl-header="1" style="padding-bottom:8px;border-bottom:${dividerCss};margin-bottom:${spacingPx}px;">${layoutHeaderInner}</div>`)
+      : '')
+    : headerStyle === 'none'
+      ? `<div data-tpl-header="1" style="text-align:${alignment};padding-bottom:8px;border-bottom:${dividerCss};margin-bottom:${spacingPx}px;">${urduHeaderHtml}${pillHtml}${barcodeStrip}</div>`
+      : headerStyle === 'band'
+        ? `<div class="print-band" style="background:${ink};color:#fff;margin:${paper === 'thermal' ? `0 0 ${spacingPx}px` : (design === 'detailed' || design === 'bold') ? `-12px -12px ${spacingPx}px` : `0 0 ${spacingPx}px`};padding:12px 10px;text-align:${alignment};" data-tpl-header="1">${headerInner}</div>`
+        : `<div data-tpl-header="1" style="text-align:${alignment};padding-bottom:8px;border-bottom:${dividerCss};margin-bottom:${spacingPx}px;">${headerInner}</div>`;
 
   // Thermal table: Item/Qty/Price/Disc %/Amount (Malik, 2026-12-20:
   // per-item discount % on every template, thermal included). Detailed/barcode/custom are palette +
@@ -583,6 +666,47 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
       <td style="text-align:right;white-space:nowrap;">${money(it.sub)}</td>${barcodeCell}</tr>`;
   }).join('');
 
+  // Layout items table: dynamic columns (show/order/width/align/
+  // font/bold per column element; widths normalised to 100%). The
+  // tax column shows the item's own tax when the document carries
+  // one, blank otherwise — never invented. Simple drops the nested
+  // code/batch/expiry/dosage detail and bonus note too.
+  let layoutItemsHtml = '';
+  if (L) {
+    const tablePx = parseFloat(tableFont) || 11.5;
+    const colDefs = {
+      colProduct: ['Item', (it) => {
+        const detail = [];
+        if (!simpleLayout) {
+          if (showCode && it.code) detail.push(`Code: ${esc(it.code)}`);
+          if (showBatch && it.batch) detail.push(`Batch: ${esc(it.batch)}`);
+          if (showExpiry && it.expiry) detail.push(`Exp: ${esc(it.expiry)}`);
+          if (showDosage && it.dosage) detail.push(esc(it.dosage));
+        }
+        const sub = detail.length ? `<br><small style="font-weight:700;overflow-wrap:anywhere;">${detail.join(' | ')}</small>` : '';
+        return `${esc(it.name)}${!simpleLayout && it.bonus ? ` <small>(+${it.bonus} bonus)</small>` : ''}${sub}`;
+      }],
+      colQty: ['Qty', (it) => esc(it.qty)],
+      colRate: ['Price', (it) => cellMoney(it.price)],
+      colDiscount: ['Disc %', (it) => formatDiscPct(it)],
+      colTax: ['Tax', (it) => {
+        const t = it.tax ?? it.taxAmount ?? it.tax_amount;
+        return t === undefined || t === null || t === '' || !Number.isFinite(Number(t))
+          ? '' : cellMoney(t);
+      }],
+      colAmount: ['Amount', (it) => cellMoney(it.sub)],
+    };
+    const cols = sortEls(Object.keys(colDefs).filter(elShow));
+    const widthSum = cols.reduce((s, id) => s + L[id].width, 0) || 1;
+    const colStyle = (id) => `text-align:${L[id].align};font-size:${(tablePx * L[id].fontScale / 100).toFixed(1)}px;font-weight:${L[id].bold ? 800 : 600};`;
+    layoutItemsHtml = `<table class="tpl-items"><colgroup>${cols.map((id) =>
+      `<col data-layout-col="${id}" style="width:${(L[id].width / widthSum * 100).toFixed(1)}%">`).join('')}</colgroup>`
+      + `<thead><tr>${cols.map((id) =>
+        `<th data-layout-col="${id}" style="${colStyle(id)}">${colDefs[id][0]}</th>`).join('')}</tr></thead>`
+      + `<tbody>${doc.items.map((it) => `<tr>${cols.map((id) =>
+        `<td data-layout-col="${id}" style="${colStyle(id)}${id === 'colProduct' ? 'overflow-wrap:anywhere;word-break:break-word;' : 'white-space:nowrap;'}">${colDefs[id][1](it)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+  }
+
   const metaFont = paper === 'thermal' ? '11px' : '12px';
   const metaGrid = Array.isArray(doc.metaRows) && doc.metaRows.length ? `
     <div class="tpl-meta" style="display:grid;grid-template-columns:${paper === 'thermal' ? '1fr' : '1fr 1fr'};gap:2px 10px;margin-top:4px;padding-top:4px;border-top:1px dotted #000;font-size:${metaFont};">
@@ -596,6 +720,65 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
       ${doc.doctorName ? `<div><span style="font-weight:700;">Doctor:</span> <b>${esc(doc.doctorName)}</b></div>` : ''}
       ${doc.patientName ? `<div><span style="font-weight:700;">Patient:</span> <b>${esc(doc.patientName)}</b></div>` : ''}
     </div>`;
+
+  // Layout meta rows: invoiceNo/date/customer/cashier/terminal as
+  // elements (customer + cashier move here from their legacy spots).
+  // Non-element meta (mode/ref/doctor/patient, share-doc metaRows)
+  // stays in custom/full, suppressed in simple; metaRows labels that
+  // map to a hidden element are dropped, and element rows already
+  // present in metaRows are not duplicated.
+  let layoutMetaHtml = '';
+  if (L) {
+    const metaPx = parseFloat(metaFont) || 11;
+    const rowHtml = (id, label, valueHtml) =>
+      `<div data-layout-element="${id}" style="${elStyle(id, metaPx)}"><span style="font-weight:700;">${esc(label)}:</span> ${L[id].bold ? `<b>${valueHtml}</b>` : valueHtml}</div>`;
+    const metaLabelElement = (k) => {
+      const s = String(k || '');
+      if (/^date$/i.test(s.trim())) return 'date';
+      if (/invoice|bill\s*no|doc(ument)?\s*no/i.test(s)) return 'invoiceNo';
+      if (/customer|supplier|party/i.test(s)) return 'customer';
+      if (/cashier|staff|entered|processed|prepared|returned/i.test(s)) return 'cashier';
+      if (/terminal/i.test(s)) return 'terminal';
+      if (/payment\s*method/i.test(s)) return 'paymentMethod';
+      return null;
+    };
+    const overrideRows = Array.isArray(doc.metaRows) ? doc.metaRows.filter(([, v]) => v !== '' && v != null) : [];
+    const overrideIds = new Set(overrideRows.map(([k]) => metaLabelElement(k)).filter(Boolean));
+    const values = {
+      invoiceNo: doc.docNo ? ['Invoice No', esc(doc.docNo)] : null,
+      date: doc.date ? ['Date', esc(doc.date)] : null,
+      customer: doc.partyName ? [doc.partyLabel || 'Customer',
+        esc(doc.partyName)
+        + (doc.partyPhone ? `<br><small>Ph: ${esc(doc.partyPhone)}</small>` : '')
+        + (doc.partyAddress ? `<br><small>${esc(doc.partyAddress)}</small>` : '')] : null,
+      cashier: doc.staffName ? [doc.staffLabel || 'Cashier', esc(doc.staffName)] : null,
+      terminal: terminalValue ? ['Terminal', esc(terminalValue)] : null,
+    };
+    const elementRows = sortEls(Object.keys(values).filter((id) =>
+      elShow(id) && values[id] && !overrideIds.has(id)))
+      .map((id) => rowHtml(id, values[id][0], values[id][1]));
+    let extraRows = [];
+    if (!simpleLayout) {
+      if (overrideRows.length) {
+        extraRows = overrideRows
+          .filter(([k]) => { const id = metaLabelElement(k); return !id || elShow(id); })
+          .map(([k, v]) => `<div><span style="font-weight:700;">${esc(k)}:</span> <b>${esc(v)}</b></div>`);
+      } else {
+        extraRows = [
+          ...(doc.modeValue ? [`<div><span style="font-weight:700;">${esc(doc.modeLabel || 'Mode')}:</span> <b>${esc(doc.modeValue)}</b></div>`] : []),
+          ...(doc.refLabel && doc.refValue ? [`<div><span style="font-weight:700;">${esc(doc.refLabel)}:</span> <b>${esc(doc.refValue)}</b></div>`] : []),
+          ...(doc.ref2Label && doc.ref2Value ? [`<div><span style="font-weight:700;">${esc(doc.ref2Label)}:</span> <b>${esc(doc.ref2Value)}</b></div>`] : []),
+          ...(doc.doctorName ? [`<div><span style="font-weight:700;">Doctor:</span> <b>${esc(doc.doctorName)}</b></div>`] : []),
+          ...(doc.patientName ? [`<div><span style="font-weight:700;">Patient:</span> <b>${esc(doc.patientName)}</b></div>`] : []),
+        ];
+      }
+    }
+    const allRows = [...elementRows, ...extraRows];
+    layoutMetaHtml = allRows.length ? `
+    <div class="tpl-meta" style="display:grid;grid-template-columns:${paper === 'thermal' ? '1fr' : '1fr 1fr'};gap:2px 10px;margin-top:4px;padding-top:4px;border-top:1px dotted #000;font-size:${metaFont};">
+      ${allRows.join('')}
+    </div>` : '';
+  }
 
   // Zero/empty omission (Malik, 2026-12-14): a totals field prints
   // only when it has a value. Discount/tax/charges at zero, gross
@@ -648,8 +831,8 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
   const remainingKnown = hasNum(doc.total) && hasNum(doc.received) ? remaining : null;
   const prevInfo = tpl.showPreviousBalance ? previousBalanceInfo(doc, remainingKnown) : null;
   if (doc.showPay !== false && !Array.isArray(doc.totalsRows)) {
-    if (nz(doc.received)) totalsRows.push([doc.paidLabel || 'Received', money(doc.received), '']);
-    if (showDue && remaining > 0.004) totalsRows.push([doc.balanceLabel || 'Remaining', money(remaining), '']);
+    if (nz(doc.received)) totalsRows.push([doc.paidLabel || 'Received', money(doc.received), 'Paid']);
+    if (showDue && remaining > 0.004) totalsRows.push([doc.balanceLabel || 'Remaining', money(remaining), 'Balance']);
   }
   // Loyalty points (sale invoices only; absent on every other document).
   if (Number(doc.loyaltyPointsRedeemed) > 0) {
@@ -696,19 +879,64 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
     totalsRows.push([doc.totalDueLabel || 'Outstanding balance', money(prevInfo.outstanding), 'Outstanding balance']);
   } else if (doc.showPay !== false && showDue && doc.totalDueLabel && doc.totalDue
     && Math.abs(Number(doc.totalDue) - remaining) > 0.004) {
-    totalsRows.push([doc.totalDueLabel, money(doc.totalDue), '']);
+    totalsRows.push([doc.totalDueLabel, money(doc.totalDue), 'Balance']);
   }
   // Payment status banner (thermal + A4) — derived, never guessed.
-  const payStatus = tpl.showPaymentStatus ? paymentStatusForDoc(doc) : null;
+  const payStatus = !simpleLayout && tpl.showPaymentStatus ? paymentStatusForDoc(doc) : null;
   const payStatusHtml = payStatus
     ? `<div data-payment-status="${payStatus.code}" style="margin:8px 0 2px;text-align:center;"><span style="display:inline-block;border:2.5px solid ${ink};color:${ink};background:#fff;font-size:${paper === 'thermal' ? '12px' : '13px'};font-weight:900;letter-spacing:1.5px;padding:2px 14px;border-radius:3px;">${payStatus.label}${payStatus.code !== 'paid' && remainingKnown !== null ? ` &bull; ${esc(money(remainingKnown))} due` : ''}</span></div>` : '';
   const totalForWords = docTotalValue(doc);
-  const amountWordsHtml = tpl.showAmountInWords && totalForWords !== null && Math.abs(totalForWords) > 0.004
+  const amountWordsHtml = !simpleLayout && tpl.showAmountInWords && totalForWords !== null && Math.abs(totalForWords) > 0.004
     ? `<p data-amount-in-words="1" style="font-size:${paper === 'thermal' ? '11px' : '12px'};font-weight:700;margin:6px 0 0;overflow-wrap:anywhere;"><b>Amount in words:</b> ${esc(amountInWords(totalForWords))}</p>` : '';
   const savedValue = docDiscountValue(doc);
-  const youSavedHtml = tpl.showYouSaved && savedValue > 0.005
+  const youSavedHtml = !simpleLayout && tpl.showYouSaved && savedValue > 0.005
     ? `<div data-you-saved="1" class="print-band" style="margin-top:8px;background:${ink};color:#fff;text-align:center;font-size:${paper === 'thermal' ? '12px' : '13px'};font-weight:900;padding:5px 8px;border-radius:3px;">You Saved ${esc(money(savedValue))}</div>` : '';
-  const totals = `${payStatusHtml}<div class="tpl-totals"><table style="margin-left:auto;width:${paper === 'thermal' ? '100%' : design === 'spreadsheet-dense' ? '320px' : '260px'};"><tbody>${totalsRows.map(([k, v, label]) => `<tr${/^(grand\s+)?total$/i.test(String(label || '').trim()) ? ' class="tpl-grand-total"' : ''}><td style="border:none;padding:3px 4px;">${k}</td><td style="border:none;padding:3px 4px;text-align:right;white-space:nowrap;">${v}</td></tr>`).join('')}</tbody></table></div>${amountWordsHtml}${youSavedHtml}`;
+  // Layout totals: rows mapped to elements (subtotal/totalDiscount/
+  // totalTax/grandTotal/paid/balance/paymentMethod), filtered,
+  // ordered and styled per element. Unmapped rows (charges, loyalty,
+  // insurance) keep printing in custom/full, never in simple.
+  let layoutTotalsHtml = '';
+  if (L) {
+    const rows = [...totalsRows];
+    const hasLabel = (re) => rows.some(([, , label]) => re.test(String(label || '')));
+    if (elShow('subtotal') && nz(doc.gross) && !hasLabel(/^gross$/i)) {
+      rows.unshift(['Gross', money(doc.gross), 'Gross']);
+    }
+    if (elShow('totalDiscount') && !hasLabel(/discount/i) && docDiscountValue(doc) > 0.004) {
+      rows.push(['Discount', `-${money(docDiscountValue(doc))}`, 'Discount']);
+    }
+    if (elShow('totalTax') && !hasLabel(/\btax\b|GST|Further|FED|WHT/i) && nz(doc.tax)) {
+      rows.push([`Tax${pctSuffix(doc.taxPct)}`, money(doc.tax), 'Tax']);
+    }
+    if (elShow('paymentMethod') && paymentMethodValue) {
+      rows.push(['Payment method', esc(paymentMethodValue), 'Payment method']);
+    }
+    const rowElement = (label) => {
+      const s = String(label || '').trim();
+      if (/^(grand\s+)?total$/i.test(s)) return 'grandTotal';
+      if (/^(gross|subtotal)$/i.test(s)) return 'subtotal';
+      if (/discount/i.test(s)) return 'totalDiscount';
+      if (/payment\s*method/i.test(s)) return 'paymentMethod';
+      if (/balance|remaining|outstanding|due/i.test(s)) return 'balance';
+      if (/^(paid|received|refunded|credited|amount paid)/i.test(s)) return 'paid';
+      if (/tax|GST|Further|FED|WHT|CPR/i.test(s)) return 'totalTax';
+      return null;
+    };
+    const mapped = rows
+      .map(([k, v, label], i) => ({ k, v, label, i, id: rowElement(label) }))
+      .filter((r) => (r.id ? elShow(r.id) : !simpleLayout))
+      .sort((a, b) => (((a.id ? L[a.id].order : 900 + a.i)) - ((b.id ? L[b.id].order : 900 + b.i))) || (a.i - b.i));
+    const stripB = (html) => String(html).replace(/<\/?b>/g, '');
+    layoutTotalsHtml = `${payStatusHtml}<div class="tpl-totals"><table style="margin-left:auto;width:${paper === 'thermal' ? '100%' : design === 'spreadsheet-dense' ? '320px' : '260px'};"><tbody>${mapped.map((r) => {
+      if (!r.id) return `<tr><td style="border:none;padding:3px 4px;">${r.k}</td><td style="border:none;padding:3px 4px;text-align:right;white-space:nowrap;">${r.v}</td></tr>`;
+      const e = L[r.id];
+      const k = e.bold ? r.k : stripB(r.k);
+      const v = e.bold ? r.v : stripB(r.v);
+      return `<tr data-layout-element="${r.id}"${r.id === 'grandTotal' ? ' class="tpl-grand-total"' : ''} style="font-size:${(basePx * e.fontScale / 100).toFixed(1)}px;font-weight:${e.bold ? 800 : 600};"><td style="border:none;padding:3px 4px;width:${e.width}%;text-align:${e.align === 'center' ? 'center' : 'left'};">${k}</td><td style="border:none;padding:3px 4px;text-align:${e.align};white-space:nowrap;">${v}</td></tr>`;
+    }).join('')}</tbody></table></div>${amountWordsHtml}${youSavedHtml}`;
+  }
+  const totals = L ? layoutTotalsHtml
+    : `${payStatusHtml}<div class="tpl-totals"><table style="margin-left:auto;width:${paper === 'thermal' ? '100%' : design === 'spreadsheet-dense' ? '320px' : '260px'};"><tbody>${totalsRows.map(([k, v, label]) => `<tr${/^(grand\s+)?total$/i.test(String(label || '').trim()) ? ' class="tpl-grand-total"' : ''}><td style="border:none;padding:3px 4px;">${k}</td><td style="border:none;padding:3px 4px;text-align:right;white-space:nowrap;">${v}</td></tr>`).join('')}</tbody></table></div>${amountWordsHtml}${youSavedHtml}`;
 
   // Compact footer block (Malik, 2026-12-21): note/closing/credit in
   // small type so they stop eating thermal paper; still bold black.
@@ -729,7 +957,7 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
     ? `<p${urduAttrs(opts.returnPolicy)} style="text-align:${alignment};font-size:${footerPx};font-weight:700;margin:2px 0;${urduStyle(opts.returnPolicy)}">${urduText(opts.returnPolicy)}</p>` : '';
   const bankHtml = tpl.showBankDetails && setting.bank_details
     ? `<div data-bank-details="1" style="border:1.5px solid ${ink};border-radius:3px;padding:6px 8px;margin-top:10px;font-size:${paper === 'thermal' ? '11px' : '12px'};font-weight:700;white-space:pre-wrap;overflow-wrap:anywhere;"><b>Bank details</b><br>${esc(String(setting.bank_details).trim())}</div>` : '';
-  const qrSvg = tpl.showPaymentQr && setting.payment_qr_text
+  const qrSvg = (L ? elShow('qr') : tpl.showPaymentQr) && setting.payment_qr_text
     ? paymentQrSvg(String(setting.payment_qr_text).trim(), paper === 'thermal' ? 110 : 120) : '';
   const paymentQrHtml = qrSvg
     ? `<div data-payment-qr-block="1" style="text-align:center;margin-top:10px;">${qrSvg}<div style="font-size:11px;font-weight:800;">Scan to pay</div></div>` : '';
@@ -777,13 +1005,47 @@ ${!isMinimal && doc.partyAddress ? `<div style="font-size:12px;font-weight:600;"
   : isThermalPaper
     ? '<colgroup><col style="width:34%"><col style="width:9%"><col style="width:18%"><col style="width:16%"><col style="width:23%"></colgroup><thead><tr><th>Item</th><th style="text-align:right">Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Disc %</th><th style="text-align:right">Amount</th></tr></thead>'
     : `<colgroup><col style="width:4%"><col style="width:${showCode && !isBarcode ? 34 : 44}%">${showCode && !isBarcode ? '<col style="width:12%">' : ''}<col style="width:8%"><col style="width:14%"><col style="width:10%"><col style="width:14%">${showBarcodeValue ? '<col style="width:14%">' : ''}</colgroup><thead><tr><th>#</th><th>Item</th>${showCode && !isBarcode ? '<th>Code</th>' : ''}<th style="text-align:right">Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Disc %</th><th style="text-align:right">Amount</th>${showBarcodeValue ? '<th style="text-align:right">Barcode</th>' : ''}</tr></thead>`}<tbody>${itemRows}</tbody></table>`;
+  // Layout footer: footer/thankYou/softwareCredit/qr/barcode pieces
+  // ordered + styled per element; bank/signature extras stay legacy
+  // (never in simple); cashier lives in the meta rows under a layout.
+  let layoutFooterHtml = '';
+  if (L) {
+    const footerPxNum = paper === 'thermal' ? 9 : 10;
+    const pieces = {};
+    if (elShow('footer')) {
+      const noteText = opts && opts.footerNote ? opts.footerNote : setting.note;
+      const bits = [
+        ...(doc.remarks && showRemarks ? [`<p${urduAttrs(doc.remarks)} style="margin:2px 0;${urduStyle(doc.remarks)}">Remarks: ${urduText(doc.remarks)}</p>`] : []),
+        ...(doc.closing ? [`<p${urduAttrs(doc.closing)} style="margin:2px 0;${urduStyle(doc.closing)}">${urduText(doc.closing)}</p>`] : []),
+        ...(noteText ? [`<p${urduAttrs(noteText)} style="margin:2px 0;${urduStyle(noteText)}">${urduText(noteText)}</p>`] : []),
+        ...(opts && opts.returnPolicy ? [`<p${urduAttrs(opts.returnPolicy)} style="margin:2px 0;${urduStyle(opts.returnPolicy)}">${urduText(opts.returnPolicy)}</p>`] : []),
+      ];
+      if (bits.length) pieces.footer = `<div data-layout-element="footer" style="${elStyle('footer', footerPxNum)}">${bits.join('')}</div>`;
+    }
+    if (elShow('thankYou')) {
+      const text = (opts && opts.thankYouText) || 'Thank you!';
+      pieces.thankYou = `<p data-layout-element="thankYou"${urduAttrs(text)} style="${elStyle('thankYou', footerPxNum)}margin:2px 0;${urduStyle(text)}">${urduText(text)}</p>`;
+    }
+    if (elShow('softwareCredit')) {
+      pieces.softwareCredit = `<div data-layout-element="softwareCredit" data-software-footer="1" style="${elStyle('softwareCredit', paper === 'thermal' ? 8 : 9)}margin-top:6px;padding-top:4px;border-top:1px solid #000;overflow-wrap:anywhere;">${esc(SOFTWARE_FOOTER)}</div>`;
+    }
+    if (elShow('qr') && paymentQrHtml) {
+      pieces.qr = `<div data-layout-element="qr" style="${elStyle('qr')}">${paymentQrHtml}</div>`;
+    }
+    if (elShow('barcode')) {
+      pieces.barcode = `<div data-layout-element="barcode" style="${elStyle('barcode')}margin-top:6px;">${pseudoBarcodeSvg(doc.docNo, paper === 'thermal' ? 170 : 220, 28)}<div style="font-size:${(10 * L.barcode.fontScale / 100).toFixed(1)}px;font-weight:${L.barcode.bold ? 800 : 600};letter-spacing:2px;">${esc(doc.docNo)}</div></div>`;
+    }
+    layoutFooterHtml = sortEls(Object.keys(pieces)).map((id) => pieces[id]).join('')
+      + (simpleLayout ? '' : `${bankHtml}${signatureHtml}`);
+  }
   const sectionFragments = {
     header,
-    customer: customerHtml + statusHtml,
-    meta: metaGrid,
-    items: itemsHtml,
+    customer: L ? '' : customerHtml + statusHtml,
+    meta: L ? layoutMetaHtml + (simpleLayout ? '' : statusHtml) : metaGrid,
+    items: L ? layoutItemsHtml : itemsHtml,
     totals,
-    footer: `${footerNote}${closing}${customFooter}${footerSettingNote}${thankYou}${returnPolicy}${staff}${bankHtml}${paymentQrHtml}${signatureHtml}`,
+    footer: L ? layoutFooterHtml
+      : `${footerNote}${closing}${customFooter}${footerSettingNote}${thankYou}${returnPolicy}${staff}${bankHtml}${paymentQrHtml}${signatureHtml}`,
   };
   const sectionList = opts && Array.isArray(opts.sections) && opts.sections.length
     ? opts.sections
@@ -882,7 +1144,8 @@ ${bannerHtml}
 <main data-print-template="${esc(design)}" data-paper="${esc(paper)}" style="position:relative;">
 ${watermarkHtml}
 ${sectionsHtml}
-<div data-software-footer="1" style="text-align:center;margin-top:6px;padding-top:4px;border-top:1px solid #000;font-size:${paper === 'thermal' ? '8px' : '9px'};font-weight:700;overflow-wrap:anywhere;">${esc(SOFTWARE_FOOTER)}</div>
+${(!L || (elShow('softwareCredit') && !sectionList.some((s) => s.id === 'footer')))
+    ? `<div data-software-footer="1" style="text-align:center;margin-top:6px;padding-top:4px;border-top:1px solid #000;font-size:${paper === 'thermal' ? '8px' : '9px'};font-weight:700;overflow-wrap:anywhere;">${esc(SOFTWARE_FOOTER)}</div>` : ''}
 ${fbrHtml}
 ${feedLinesHtml}
 </main>

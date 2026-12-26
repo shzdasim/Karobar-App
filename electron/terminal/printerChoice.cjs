@@ -41,8 +41,53 @@ function normalizePrinterChoice(raw) {
   return { deviceName: trimmed, displayName };
 }
 
+// Paper sizes Chromium reports, reduced to { name, widthMm } only.
+// PrinterInfo.options is a flat driver string map (CUPS keys such as
+// PageSize / media, values like "Custom.80x297mm"); only paper-ish
+// keys are read and only the parsed width crosses — never raw options.
+function sanitizePaperSizes(printer) {
+  const out = [];
+  const seen = new Set();
+  const push = (rawName, rawWidthMm) => {
+    const widthMm = Math.round(Number(rawWidthMm) * 10) / 10;
+    if (!Number.isFinite(widthMm) || widthMm < 20 || widthMm > 320) return;
+    const name = String(rawName || '')
+      .replace(/[\u0000-\u001f\u007f]/g, ' ')
+      .trim().slice(0, 80) || `${widthMm}mm`;
+    const key = `${name}|${widthMm}`;
+    if (seen.has(key) || out.length >= 12) return;
+    seen.add(key);
+    out.push({ name, widthMm });
+  };
+  const fromText = (text) => {
+    const s = String(text || '');
+    const rest = s.replace(/(\d+(?:\.\d+)?)\s*(?:x|\u00d7)\s*\d+(?:\.\d+)?\s*mm/gi,
+      (_m, w) => { push(s, w); return ' '; });
+    for (const m of rest.matchAll(/(\d+(?:\.\d+)?)\s*mm\b/gi)) push(s, m[1]);
+  };
+  if (Array.isArray(printer && printer.paperSizes)) {
+    for (const entry of printer.paperSizes.slice(0, 24)) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (Number(entry.widthMicrons) > 0) push(entry.name, Number(entry.widthMicrons) / 1000);
+      else if (Number(entry.widthMm) > 0) push(entry.name, entry.widthMm);
+      else if (Number(entry.width) > 0) {
+        push(entry.name, Number(entry.width) > 300 ? Number(entry.width) / 1000 : entry.width);
+      } else fromText(entry.name);
+    }
+  }
+  const options = printer && printer.options;
+  if (options && typeof options === 'object' && !Array.isArray(options)) {
+    for (const [key, value] of Object.entries(options)) {
+      if (!/paper|media|page.?size/i.test(key)) continue;
+      if (typeof value === 'string') fromText(value);
+    }
+  }
+  return out;
+}
+
 // Electron PrinterInfo -> the only fields that cross to a renderer/menu.
-// (PrinterInfo.options can carry driver internals; never expose it.)
+// (PrinterInfo.options can carry driver internals; never expose it raw —
+// paperSizes above is the parsed, allowlisted exception.)
 function sanitizePrinterList(printers) {
   if (!Array.isArray(printers)) return [];
   const seen = new Set();
@@ -51,14 +96,17 @@ function sanitizePrinterList(printers) {
     const name = p && typeof p.name === 'string' ? p.name.trim() : '';
     if (!name || seen.has(name)) continue;
     seen.add(name);
-    out.push({
+    const entry = {
       name,
       displayName:
         typeof p.displayName === 'string' && p.displayName.trim()
           ? p.displayName.trim()
           : name,
       isDefault: p.isDefault === true,
-    });
+    };
+    const paperSizes = sanitizePaperSizes(p);
+    if (paperSizes.length) entry.paperSizes = paperSizes;
+    out.push(entry);
   }
   return out;
 }
@@ -154,6 +202,7 @@ function createPrinterChoiceStore({ filePath }) {
 module.exports = {
   normalizePrinterChoice,
   sanitizePrinterList,
+  sanitizePaperSizes,
   resolvePrinterRouting,
   validatePrinterChoice,
   createPrinterChoiceStore,

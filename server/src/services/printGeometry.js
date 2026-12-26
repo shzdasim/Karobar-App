@@ -47,8 +47,12 @@ function parseCalibrationJson(raw) {
 }
 
 // Per-printer calibration: print_calibration_json maps device name ->
-// {printableWidthMm, leftOffsetMm}. Calibration belongs to a printer,
-// not the app; unknown device falls back to the global settings.
+// {printableWidthMm, leftOffsetMm, paperSizeMm?, rightGapMm?,
+// fontScale?} (the last three added by Option A; old entries without
+// them stay readable). Calibration belongs to a printer, not the app;
+// unknown device falls back to the global settings. Explicit unsaved
+// overrides (Settings live preview / test print) always win over the
+// saved per-printer entry, so the preview shows what is on screen.
 function perPrinterCalibration(setting, deviceName) {
   const map = parseCalibrationJson(setting && setting.print_calibration_json);
   const key = String(deviceName !== undefined && deviceName !== null && deviceName !== ''
@@ -78,11 +82,11 @@ function resolvePrintGeometry(setting, opts = {}) {
   const requestedWidthMm = clampInt(s.print_paper_width_mm, 0, 0, 300);
   const requestedPaperMm = clampInt(s.print_paper_size_mm, 0, 0, 300);
   const marginTopMm = clampInt(s.print_margin_top_mm, 0, 0, 40);
-  const marginRightMm = clampInt(s.print_margin_right_mm, 0, 0, 40);
+  let marginRightMm = clampInt(s.print_margin_right_mm, 0, 0, 40);
   const marginBottomMm = clampInt(s.print_margin_bottom_mm, isThermal ? 6 : 10, 0, 50);
   const marginLeftMm = clampInt(s.print_margin_left_mm, 0, 0, 40);
   const calibrationOffsetMm = clampNum(s.print_left_offset_mm, 0, -10, 10);
-  const fontScale = clampInt(s.print_font_scale, 100, 70, 150);
+  let fontScale = clampInt(s.print_font_scale, 100, 70, 150);
   const scaleMode = String(s.print_scale_mode || 'noscale').toLowerCase();
   const contrastMode = String(s.print_contrast_mode || 'normal').toLowerCase();
   const showLogo = s.print_show_logo === undefined ? true
@@ -90,13 +94,26 @@ function resolvePrintGeometry(setting, opts = {}) {
 
   let paperWidthMm; let printableWidthMm; let contentWidthMm; let leftOffsetMm;
   const perPrinter = isThermal ? perPrinterCalibration(s, opts.deviceName) : null;
+  const overrides = opts.overrides || {};
+  const hasOverride = (k) => overrides[k] !== undefined && overrides[k] !== null && overrides[k] !== '';
+  if (perPrinter && !hasOverride('print_margin_right_mm')
+      && Number.isFinite(Number(perPrinter.rightGapMm))) {
+    marginRightMm = clampInt(perPrinter.rightGapMm, marginRightMm, 0, 40);
+  }
+  if (perPrinter && !hasOverride('print_font_scale')
+      && Number(perPrinter.fontScale) > 0) {
+    fontScale = clampInt(perPrinter.fontScale, fontScale, 70, 150);
+  }
 
   if (isThermal) {
     // Physical paper: explicit size wins; else infer from template
     // (minimal/compact are 58mm designs) or a small legacy content
     // width (48mm preset meant a 58mm roll).
     if (dimPaperMm > 0) paperWidthMm = dimPaperMm;
-    else if (requestedPaperMm >= 36 && requestedPaperMm <= 130) paperWidthMm = requestedPaperMm;
+    else if (!hasOverride('print_paper_size_mm') && perPrinter
+        && Number(perPrinter.paperSizeMm) >= 36 && Number(perPrinter.paperSizeMm) <= 130) {
+      paperWidthMm = Number(perPrinter.paperSizeMm);
+    } else if (requestedPaperMm >= 36 && requestedPaperMm <= 130) paperWidthMm = requestedPaperMm;
     else if (['minimal', 'compact'].includes(template)) paperWidthMm = 58;
     else if (requestedWidthMm > 0 && requestedWidthMm <= 52) paperWidthMm = 58;
     else paperWidthMm = 80;
@@ -106,17 +123,22 @@ function resolvePrintGeometry(setting, opts = {}) {
     const headSpanMm = paperWidthMm - 8; // nominal head
     let wanted = dimContentMm > 0 ? dimContentMm
       : requestedWidthMm > 0 ? requestedWidthMm : autoPrintableMm;
-    if (perPrinter && Number(perPrinter.printableWidthMm) > 0) {
+    if (!hasOverride('print_paper_width_mm') && perPrinter
+        && Number(perPrinter.printableWidthMm) > 0) {
       wanted = clampNum(perPrinter.printableWidthMm, wanted, 32, paperWidthMm - 2);
     }
     printableWidthMm = Math.max(32, Math.min(wanted, paperWidthMm - 2));
     if (wanted > paperWidthMm - 2) warnings.push(`printable width ${wanted}mm exceeds ${paperWidthMm}mm paper; clamped to ${printableWidthMm}mm`);
-    if (printableWidthMm >= headSpanMm) {
-      warnings.push(`content ${printableWidthMm}mm is at/over the nominal ${headSpanMm}mm head span (zero slack); verify with a ruler slip`);
-    }
     contentWidthMm = Math.max(30, printableWidthMm - marginLeftMm - marginRightMm);
+    // Zero-slack warning is about CONTENT (printable minus margins):
+    // Option A one-tap is 72mm printable with a 4mm right gap = 68mm
+    // content, which is safe and must not warn.
+    if (contentWidthMm >= headSpanMm) {
+      warnings.push(`content ${contentWidthMm}mm is at/over the nominal ${headSpanMm}mm head span (zero slack); verify with a ruler slip`);
+    }
     const offset = hasDimOffset ? Number(dims.leftOffsetMm)
-      : perPrinter && Number.isFinite(Number(perPrinter.leftOffsetMm))
+      : !hasOverride('print_left_offset_mm') && perPrinter
+          && Number.isFinite(Number(perPrinter.leftOffsetMm))
         ? Number(perPrinter.leftOffsetMm) : calibrationOffsetMm;
     // Origin = paper left edge. Centre printable area, apply margins
     // and calibration offset, keep content on the paper.

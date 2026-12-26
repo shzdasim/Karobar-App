@@ -50,6 +50,13 @@ router.get('/:id/print', requireSignedOrBearer((req) => purchasePrintScope(req.p
     if (!resolvedPrint) return;
     const { paper, template } = resolvedPrint;
     const sup = inv.supplier || {};
+    let enteredByName = '';
+    if (inv.user_id) {
+      try {
+        const [userRows] = await pool.query('SELECT name FROM users WHERE id = ? LIMIT 1', [inv.user_id]);
+        enteredByName = userRows[0]?.name || '';
+      } catch (_) { enteredByName = ''; }
+    }
     const doc = {
       kind: 'purchase_invoice',
       title: 'PURCHASE INVOICE',
@@ -92,7 +99,9 @@ router.get('/:id/print', requireSignedOrBearer((req) => purchasePrintScope(req.p
       remarks: inv.remarks || '',
       closing: 'Goods received & verified against supplier bill.',
       staffLabel: 'Entered By',
-      staffName: '',
+      staffName: enteredByName,
+      terminalName: inv.terminal_id ? `Terminal ${inv.terminal_id}` : '',
+      paymentMethod: inv.payment_method || '',
       statusText: inv.status === 'reversed' ? 'REVERSED' : '',
       items: (inv.items || []).map((it) => ({
         name: it.product?.name || ('#' + it.product_id),
