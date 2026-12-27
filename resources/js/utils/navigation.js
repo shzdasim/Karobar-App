@@ -139,7 +139,7 @@ export const NAV_SECTIONS = [
         name: "User Demands",
         path: "/purchasing?tab=user-demands",
         icon: "clipboardList",
-        permAny: ["user-demands.view", "user-demand.view"],
+        permAny: ["user-demands.view"],
         activeTabs: [null, "user-demands"],
         match: ["/user-demands"],
         aliases: ["demand", "demands"],
@@ -179,6 +179,15 @@ export const NAV_SECTIONS = [
         badge: "expiry",
         match: ["/batches", "/batch-expiry", "/product-batches"],
         aliases: ["expiry", "expire", "expired", "batch"],
+      },
+      {
+        // Distribution Module 2: dead stock helps retail too — both modes.
+        name: "Dead Stock",
+        path: "/distribution/dead-stock",
+        icon: "packageOff",
+        perm: "dead-stock.view",
+        match: ["/distribution/dead-stock"],
+        aliases: ["dead stock", "slow stock", "not selling", "sleeping stock"],
       },
       {
         name: "Suppliers",
@@ -347,6 +356,15 @@ export const NAV_SECTIONS = [
         aliases: ["drawer", "till", "shift"],
       },
       {
+        // Distribution Module 2: Day Book / Cash Book in both modes.
+        name: "Day Book & Cash Book",
+        path: "/distribution/books",
+        icon: "book",
+        perm: "books.view",
+        match: ["/distribution/books"],
+        aliases: ["day book", "cash book", "roz namcha", "daily book", "day close"],
+      },
+      {
         name: "Payments",
         path: "/finance?tab=payments",
         icon: "currency",
@@ -368,7 +386,7 @@ export const NAV_SECTIONS = [
         name: "Party Credits",
         path: "/party-credits",
         icon: "currency",
-        permAny: ["payment.view", "party-credit.view", "customer.view"],
+        permAny: ["payment.view", "customer.view"],
         aliases: ["party credit", "advance"],
       },
       {
@@ -388,6 +406,25 @@ export const NAV_SECTIONS = [
         match: ["/accounting"],
         aliases: ["accounting", "gl", "journal", "trial balance"],
       },
+      {
+        // Module 4: month/year close + period lock — both modes
+        // (Retail benefits too); lock policy default OFF in Settings.
+        name: "Period Close",
+        path: "/distribution/period-close",
+        icon: "lock",
+        permAny: ["period.view", "account.view"],
+        match: ["/distribution/period-close"],
+        aliases: ["period close", "month close", "year close", "lock", "opening balance", "closing"],
+      },
+      {
+        // Module 4: Urdu invoice/report printing — both modes.
+        name: "Urdu Printing",
+        path: "/distribution/urdu-printing",
+        icon: "language",
+        permAny: ["urdu_print.view", "setting.view"],
+        match: ["/distribution/urdu-printing"],
+        aliases: ["urdu", "urdu invoice", "urdu bill", "print language", "nastaliq"],
+      },
     ],
   },
   {
@@ -399,7 +436,7 @@ export const NAV_SECTIONS = [
         name: "Employees, Salary & Advance Money",
         path: "/hr-payroll",
         icon: "userGroup",
-        permAny: ["expense.view", "account.view", "user.view", "hr.view", "payroll.view", "employee.view"],
+        permAny: ["expense.view", "account.view", "user.view", "hr.view", "hr.manage"],
         aliases: ["tankhwah", "tankha", "salary", "payroll", "employees", "attendance"],
       },
     ],
@@ -453,6 +490,32 @@ export const NAV_SECTIONS = [
     ],
   },
   {
+    // Phone Upload hub (Malik-approved design 2026-12-27): daily-use
+    // tool, not buried in Settings; Upload Inbox carries the
+    // waiting-count badge.
+    key: "tools",
+    name: "Tools",
+    icon: "deviceMobile",
+    items: [
+      {
+        name: "Phone Upload",
+        path: "/phone-upload",
+        icon: "deviceMobile",
+        permAny: ["phone_upload.view", "phone_upload.manage", "purchase-invoice.create", "distribution.documents.view", "distribution.documents.manage"],
+        exactExclude: ["/phone-upload/inbox"],
+        aliases: ["phone", "upload", "qr", "mobile", "document", "licence", "ntn"],
+      },
+      {
+        name: "Upload Inbox",
+        path: "/phone-upload/inbox",
+        icon: "inbox",
+        permAny: ["phone_upload.view", "phone_upload.manage", "purchase-invoice.create", "distribution.documents.view", "distribution.documents.manage"],
+        badge: "phoneUpload",
+        aliases: ["inbox", "waiting", "approve", "phone documents"],
+      },
+    ],
+  },
+  {
     key: "system",
     name: "System",
     icon: "cog",
@@ -476,9 +539,16 @@ export const NAV_SECTIONS = [
         name: "Backups & Data",
         path: "/data-management",
         icon: "server",
-        permAny: ["backup.view", "sqlite-import.manage", "data-management.view", "setting.view"],
+        permAny: ["backup.view", "sqlite-import.manage", "setting.view"],
         match: ["/data-management", "/backups"],
         aliases: ["backup", "restore", "data", "server", "diagnostics", "sessions"],
+      },
+      {
+        name: "Help & Training",
+        path: "/distribution/help",
+        icon: "help",
+        permAny: ["sale-invoice.view", "distribution.view", "setting.view"],
+        aliases: ["help", "training", "manual", "urdu help", "guide"],
       },
       {
         name: "AI Assistant",
@@ -503,6 +573,7 @@ export const NAV_DEFAULT_EXPANDED = {
   finance: false,
   hr: false,
   reports: false,
+  tools: true,
   system: false,
 };
 

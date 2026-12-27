@@ -21,8 +21,12 @@ import MakeRegularCustomerModal from "@/components/MakeRegularCustomerModal.jsx"
 import InvoiceDraftsModal from "@/components/InvoiceDraftsModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import DraggableDocument from "@/components/DraggableDocument.jsx";
+import PeriodLockedBadge from "@/components/PeriodLockedBadge.jsx";
+import { isPeriodLocked } from "@/utils/module4.js";
 import PrescriptionUploader from "@/components/PrescriptionUploader.jsx";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
+import { licenceInfoForCustomer } from "@/components/distribution/licenceStatus.js";
+import { useDistributionContext } from "@/components/distribution/useDistribution.js";
 import { printUrlViaIframe, setDocumentPrintUrl, clearDocumentPrintUrl } from "@/utils/printHelper.js";
 
 // Helper to determine text color based on background brightness
@@ -114,6 +118,15 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
 // Get theme colors
   const { theme, isDark } = useTheme();
   const { isPharmacy } = useSaleSystem();
+  const distribution = useDistributionContext();
+  const isDistributionInvoice = isWholesale && distribution.hasDistribution;
+  const customerLicenceInfo = licenceInfoForCustomer(inv?.customer, {
+    doctorLabel: distribution.doctorLabel,
+  });
+  const showCustomerLicenceLine =
+    isDistributionInvoice &&
+    distribution.printLicenceNtn &&
+    Boolean(customerLicenceInfo.number || inv?.customer?.tax_number);
 
   // Memoize theme colors for performance
   const themeColors = useMemo(() => {
@@ -419,7 +432,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
       if (k === "b" || e.code === "KeyB") { e.preventDefault(); navigate(-1); }
       // Alt+P = global product search; print is Ctrl+P only.
       if (k === "e" || e.code === "KeyE") {
-        if (!can.update) return;
+        if (!can.update || isPeriodLocked(inv)) return;
         e.preventDefault();
         navigate(`/sale-invoices/${id}/edit`);
       }
@@ -570,7 +583,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-lg font-extrabold tracking-wide text-white leading-none">
-                  {isWholesale ? "Wholesale Invoice" : "Sale Invoice"}
+                  {isDistributionInvoice ? "Distribution Invoice" : isWholesale ? "Wholesale Invoice" : "Sale Invoice"}
                 </h2>
                 <span
                   className="px-2 py-0.5 rounded-md text-[9px] font-bold tracking-widest text-white"
@@ -584,6 +597,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                 >
                   #{fmt(inv.posted_number)}
                 </span>
+                <PeriodLockedBadge record={inv} />
                 {inv?.status === "reversed" && (
                   <span className="px-2 py-0.5 rounded-md text-[9px] font-extrabold tracking-widest text-white bg-rose-600 uppercase shadow-xs border border-rose-400">
                     REVERSED
@@ -734,7 +748,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
               )}
             </Guard>
             <Guard when={can.delete}>
-              {inv?.status !== "reversed" && (
+              {inv?.status !== "reversed" && !isPeriodLocked(inv) && (
                 <button
                   type="button"
                   onClick={() => setVoidModalOpen(true)}
@@ -747,7 +761,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
               )}
             </Guard>
             <Guard when={can.update}>
-              {inv?.status !== "reversed" ? (
+              {inv?.status !== "reversed" && !isPeriodLocked(inv) ? (
                 <button
                   type="button"
                   onClick={() => navigate(`/sale-invoices/${id}/edit`)}
@@ -760,14 +774,14 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
               ) : (
                 <span
                   className="px-3 py-2 text-[11px] font-bold rounded-xl opacity-40 cursor-not-allowed bg-gray-200 dark:bg-slate-700 text-gray-500 flex items-center gap-1"
-                  title="Reversed invoices cannot be edited"
+                  title={isPeriodLocked(inv) ? "Period locked — ask a manager to unlock before editing" : "Reversed invoices cannot be edited"}
                 >
                   <EditIcon className="w-4 h-4" aria-hidden="true" />
                   <span>Edit</span>
                 </span>
               )}
             </Guard>
-            <Guard when={can.delete}>
+            <Guard when={can.delete && !isPeriodLocked(inv)}>
               <button
                 type="button"
                 onClick={openDeleteModal}
@@ -1045,6 +1059,18 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                           {(inv.customer?.phone || inv.customer?.address) && (
                             <span className="text-[10px] font-mono opacity-80">
                               {[inv.customer?.phone, inv.customer?.address]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </span>
+                          )}
+                          {showCustomerLicenceLine && (
+                            <span className="block text-[10px] font-mono opacity-80" data-distribution-print-licence>
+                              {[
+                                customerLicenceInfo.number
+                                  ? `${customerLicenceInfo.label} No: ${customerLicenceInfo.number}`
+                                  : null,
+                                inv.customer?.tax_number ? `NTN: ${inv.customer.tax_number}` : null,
+                              ]
                                 .filter(Boolean)
                                 .join(" · ")}
                             </span>
@@ -1396,6 +1422,20 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                             }`}
                           >
                             {it.product?.name ?? it.product_id}
+                            {(inv.scheme_tags || [])
+                              .filter((tag) => tag.invoice_item_id
+                                ? Number(tag.invoice_item_id) === Number(it.id)
+                                : Number(tag.product_id) === Number(it.product_id))
+                              .map((tag) => (
+                                <span
+                                  key={tag.id}
+                                  data-scheme-tag
+                                  className="ml-1.5 inline-flex items-center rounded-full bg-cyan-50 px-2 py-0.5 text-[10px] font-semibold text-[#0e7490] dark:bg-cyan-950/50 dark:text-cyan-300"
+                                  title={tag.scheme_name || tag.label}
+                                >
+                                  {tag.scheme_number ? `${tag.scheme_number} · ` : ""}{tag.label}
+                                </span>
+                              ))}
                           </td>
                           <td
                             data-label="Pack Size"

@@ -43,7 +43,9 @@ export const clampPaperSizeMm = (v) => {
 export const clampPrintWidthMm = (v, paperMm = 80) => {
   const n = num(v, 0);
   if (n === 0) return 0; // Auto
-  return round1(clamp(n, 68, 32, Math.max(34, (num(paperMm, 80) || 80) - 2)));
+  // Max = head span - 2mm base left margin (80->70, 58->48): wider
+  // can only push Amount past the printhead.
+  return round1(clamp(n, 68, 32, Math.max(34, (num(paperMm, 80) || 80) - 10)));
 };
 export const clampMoveMm = (v) => round1(clamp(v, 0, -10, 10));
 export const clampRightGapMm = (v) => round1(clamp(v, 0, 0, 12));
@@ -206,14 +208,14 @@ export function pickDetectedPrinter(printers, preferredName = "") {
  */
 export function oneTapFix(rollMm = 80) {
   const roll = clampPaperSizeMm(rollMm) || 80;
-  const printWidthMm = fallbackPrintableMm(roll);
-  const rightGapMm = round1(Math.max(0, printWidthMm - safeContentMm(roll)));
+  // Left-origin head: safe content at the fixed 2mm left margin,
+  // right edge 70mm on 80mm / 48mm on 58mm, inside the head.
   return {
     print_paper_size_mm: roll,
-    print_paper_width_mm: printWidthMm,
-    print_left_offset_mm: roll >= 72 ? -3 : -2,
+    print_paper_width_mm: safeContentMm(roll),
+    print_left_offset_mm: 0,
     print_margin_left_mm: 0,
-    print_margin_right_mm: rightGapMm,
+    print_margin_right_mm: 0,
     print_font_scale: 96,
   };
 }
@@ -259,21 +261,18 @@ export function effectiveGeometrySummary(input = {}) {
   else paperMm = 80;
 
   const wanted = f.printWidthMm > 0 ? f.printWidthMm : safeContentMm(paperMm);
-  const printWidthMm = round1(Math.max(32, Math.min(wanted, paperMm - 2)));
   const marginLeftMm = clamp(f.marginLeftMm, 0, 0, 40);
   const rightGapMm = clamp(f.rightGapMm, 0, 0, 40);
-  const contentMm = round1(Math.max(30, printWidthMm - marginLeftMm - rightGapMm));
   const moveMm = clampMoveMm(f.moveMm);
-  const leftMm = round1(Math.max(0, Math.min(
-    paperMm - contentMm,
-    (paperMm - printWidthMm) / 2 + marginLeftMm + moveMm,
-  )));
-  const rightEdgeMm = round1(leftMm + contentMm);
   const headMm = headPrintableMm(paperMm);
-  // The head span is nominally centred on the roll (80mm roll: inks
-  // roughly 4–76mm). The move-left/right calibration exists because a
-  // real driver/head is often shifted from that nominal centre.
-  const headRightMm = round1((paperMm + headMm) / 2);
+  // Left-origin head (server mirror): fixed 2mm base left margin,
+  // width never moves the left edge, content clamped inside head.
+  const leftMm = round1(Math.max(0, 2 + marginLeftMm + moveMm));
+  const contentMm = round1(Math.max(30, Math.min(
+    wanted - marginLeftMm - rightGapMm, headMm - leftMm)));
+  const printWidthMm = round1(contentMm + marginLeftMm + rightGapMm);
+  const rightEdgeMm = round1(leftMm + contentMm);
+  const headRightMm = headMm;
   const safeMm = safeContentMm(paperMm);
   const warnings = [];
   if (contentMm > safeMm) {

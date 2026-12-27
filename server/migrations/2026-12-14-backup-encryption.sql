@@ -14,6 +14,6 @@ CREATE TABLE IF NOT EXISTS backup_encryption (
   recovery_created_at TEXT NULL,
   confirmed_at TEXT NULL,
   last_encrypted_backup_at TEXT NULL,
-  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
-  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP
 );

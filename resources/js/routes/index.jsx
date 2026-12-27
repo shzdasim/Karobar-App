@@ -7,6 +7,8 @@ import AuthGuard from "../components/AuthGuard.jsx";
 import SaleSystemGuard from "../components/SaleSystemGuard.jsx";
 import PageSkeleton from "../components/PageSkeleton.jsx";
 import { registerRoutePreloader, preloadRoute } from "../utils/routePreload.js";
+import { useSaleSystem } from "../context/SaleSystemContext.jsx";
+import { usePermissions } from "../api/usePermissions.js";
 
 export { preloadRoute };
 
@@ -183,6 +185,65 @@ const LiveBilling = registerLazy(() => import("../pages/LiveBilling.jsx"), ["/li
 const SqliteImportPage = registerLazy(() => import("../pages/SqliteImportPage.jsx"), ["/sqlite-import"]);
 const SetupWizard = registerLazy(() => import("../pages/SetupWizard.jsx"), ["/setup"]);
 const BackgroundTasksPage = registerLazy(() => import("../pages/BackgroundTasks/Index.jsx"), ["/background-tasks"]);
+// Distribution Module 1 masters (paid add-on, mode + entitlement gated).
+const DistributionTowns = registerLazy(() => import("../pages/Distribution/Towns.jsx"), ["/distribution/towns"]);
+const DistributionSalesmen = registerLazy(() => import("../pages/Distribution/Salesmen.jsx"), ["/distribution/salesmen"]);
+const DistributionCompanies = registerLazy(() => import("../pages/Distribution/Companies.jsx"), ["/distribution/companies"]);
+// Distribution Module 2: claims / recovery / group reports (guarded),
+// day-cash book + dead stock (both modes, API permission-gated).
+const DistributionClaims = registerLazy(() => import("../pages/Distribution/Module2.jsx").then((m) => ({ default: m.ClaimsPage })), ["/distribution/claims"]);
+const DistributionSupply = registerLazy(() => import("../pages/Distribution/Module3.jsx").then((m) => ({ default: m.SupplyPage })), ["/distribution/supply"]);
+const DistributionSchemes = registerLazy(() => import("../pages/Distribution/Module3.jsx").then((m) => ({ default: m.SchemesPage })), ["/distribution/schemes"]);
+const DistributionRecovery = registerLazy(() => import("../pages/Distribution/Module2.jsx").then((m) => ({ default: m.RecoveryPage })), ["/distribution/recovery"]);
+const DistributionGroupReports = registerLazy(() => import("../pages/Distribution/Module2.jsx").then((m) => ({ default: m.GroupReportsPage })), ["/distribution/reports"]);
+const DistributionBooks = registerLazy(() => import("../pages/Distribution/Module2.jsx").then((m) => ({ default: m.DayCashBookPage })), ["/distribution/books"]);
+const DistributionDeadStock = registerLazy(() => import("../pages/Distribution/Module2.jsx").then((m) => ({ default: m.DeadStockPage })), ["/distribution/dead-stock"]);
+// Distribution Module 4: period close + Urdu printing (both modes,
+// API permission-gated like books/dead-stock), Excel pack (guarded).
+const DistributionPeriodClose = registerLazy(() => import("../pages/Distribution/Module4.jsx").then((m) => ({ default: m.PeriodClosePage })), ["/distribution/period-close"]);
+const DistributionExcelPack = registerLazy(() => import("../pages/Distribution/Module4.jsx").then((m) => ({ default: m.ExcelPackPage })), ["/distribution/excel-pack"]);
+const DistributionUrduPrinting = registerLazy(() => import("../pages/Distribution/Module4.jsx").then((m) => ({ default: m.UrduPrintingPage })), ["/distribution/urdu-printing"]);
+// Distribution Module 5: start-empty trial, setup wizard, help
+// EN/Urdu, go-live checklist. Help is readable without the add-on
+// (support first question); the rest sit behind DistributionGuard.
+const DistributionStartEmpty = registerLazy(() => import("../pages/Distribution/Module5.jsx").then((m) => ({ default: m.StartEmptyPage })), ["/distribution/start-empty"]);
+const DistributionSetup = registerLazy(() => import("../pages/Distribution/Module5.jsx").then((m) => ({ default: m.SetupWizardPage })), ["/distribution/setup"]);
+const DistributionHelp = registerLazy(() => import("../pages/Distribution/Module5.jsx").then((m) => ({ default: m.HelpTrainingPage })), ["/distribution/help"]);
+const DistributionGoLive = registerLazy(() => import("../pages/Distribution/Module5.jsx").then((m) => ({ default: m.GoLivePage })), ["/distribution/go-live"]);
+// Phone Upload hub + Upload Inbox (Tools).
+const PhoneUploadPage = registerLazy(() => import("../pages/PhoneUpload/PhoneUpload.jsx"), ["/phone-upload"]);
+const UploadInboxPage = registerLazy(() => import("../pages/PhoneUpload/UploadInbox.jsx"), ["/phone-upload/inbox"]);
+
+// Distribution screens exist only with the paid add-on on the licence
+// AND a distribution business mode, for users with distribution.view.
+// Retail mode / no add-on lands on Settings -> Business Mode, which
+// explains it plainly (no locked teaser); no permission goes home.
+function DistributionGuard({ children, perm = "distribution.view" }) {
+  const { loading: modeLoading, hasDistribution } = useSaleSystem();
+  const { loading: permsLoading, has } = usePermissions();
+  if (modeLoading || permsLoading) return <PageSkeleton />;
+  if (!hasDistribution) return <Navigate to="/settings?tab=business-mode" replace />;
+  // Fix A-06: the SPECIFIC page permission is required —
+  // distribution.view alone no longer opens claims/recovery/supply/
+  // schemes/reports/excel pages (sidebar already required it).
+  if (!has(perm)) return <Navigate to="/dashboard" replace />;
+  return children;
+}
+
+// Fix A-07/A-01: permission guard for both-mode distribution pages
+// (books/dead-stock/period-close/urdu-printing/help are designed
+// retail-available, so guard by their own permissions — matching
+// the API requirePerm lists — not by add-on entitlement) and for
+// sensitive shell pages (settings/users/roles/backups). Full
+// shellOnly map enforcement is NOT switched on: hub pages aggregate
+// many tabs and legacy aliases would lock out legitimate roles;
+// API requirePerm remains the data gate everywhere else.
+function PermGuard({ children, permAny }) {
+  const { loading: permsLoading, has } = usePermissions();
+  if (permsLoading) return <PageSkeleton />;
+  if (!permAny.some((p) => has(p))) return <Navigate to="/dashboard" replace />;
+  return children;
+}
 
 function RouteFallback() {
   return <PageSkeleton fullScreen />;
@@ -283,8 +344,8 @@ export default function AppRoutes() {
           <Route path="/batches" element={<BatchesHub />} />
           <Route path="/purchasing" element={<PurchasingHub />} />
           <Route path="/stock-operations" element={<StockOperationsHub />} />
-          <Route path="/access-control" element={<AccessControlHub />} />
-          <Route path="/data-management" element={<DataManagementHub />} />
+          <Route path="/access-control" element={<PermGuard permAny={["user.view", "user.manage", "role.view", "permission.view"]}><AccessControlHub /></PermGuard>} />
+          <Route path="/data-management" element={<PermGuard permAny={["backup.view", "sqlite-import.manage", "setting.view"]}><DataManagementHub /></PermGuard>} />
 
           {/* Suppliers & Customers */}
           <Route path="/suppliers" element={<LegacyRedirect to="/catalog-masters?tab=suppliers" />} />
@@ -442,8 +503,31 @@ export default function AppRoutes() {
           <Route path="/batch-expiry" element={<LegacyRedirect to="/batches?tab=batch-expiry" />} />
           <Route path="/product-batches" element={<LegacyRedirect to="/batches?tab=product-batches" />} />
 
+          {/* Distribution Module 1 masters */}
+          <Route path="/distribution/towns" element={<DistributionGuard><DistributionTowns /></DistributionGuard>} />
+          <Route path="/distribution/salesmen" element={<DistributionGuard><DistributionSalesmen /></DistributionGuard>} />
+          <Route path="/distribution/companies" element={<DistributionGuard><DistributionCompanies /></DistributionGuard>} />
+          <Route path="/distribution/supply" element={<DistributionGuard perm="gatepass.view"><DistributionSupply /></DistributionGuard>} />
+          <Route path="/distribution/schemes" element={<DistributionGuard perm="schemes.view"><DistributionSchemes /></DistributionGuard>} />
+          <Route path="/distribution/claims" element={<DistributionGuard perm="claims.view"><DistributionClaims /></DistributionGuard>} />
+          <Route path="/distribution/recovery" element={<DistributionGuard perm="recovery.view"><DistributionRecovery /></DistributionGuard>} />
+          <Route path="/distribution/reports" element={<DistributionGuard perm="distribution.reports.view"><DistributionGroupReports /></DistributionGuard>} />
+          <Route path="/distribution/books" element={<PermGuard permAny={["books.view", "books.close", "account.view"]}><DistributionBooks /></PermGuard>} />
+          <Route path="/distribution/dead-stock" element={<PermGuard permAny={["dead-stock.view", "dead-stock.action", "product.view"]}><DistributionDeadStock /></PermGuard>} />
+          <Route path="/distribution/period-close" element={<PermGuard permAny={["period.view", "period.close", "period.unlock", "books.view", "distribution.view"]}><DistributionPeriodClose /></PermGuard>} />
+          <Route path="/distribution/excel-pack" element={<DistributionGuard perm="excel_pack.view"><DistributionExcelPack /></DistributionGuard>} />
+          <Route path="/distribution/urdu-printing" element={<PermGuard permAny={["urdu_print.view", "sale-invoice.view", "period.view", "setting.view"]}><DistributionUrduPrinting /></PermGuard>} />
+          <Route path="/distribution/start-empty" element={<DistributionGuard><DistributionStartEmpty /></DistributionGuard>} />
+          <Route path="/distribution/setup" element={<DistributionGuard><DistributionSetup /></DistributionGuard>} />
+          <Route path="/distribution/go-live" element={<DistributionGuard><DistributionGoLive /></DistributionGuard>} />
+          <Route path="/distribution/help" element={<PermGuard permAny={["sale-invoice.view", "distribution.view", "setting.view"]}><DistributionHelp /></PermGuard>} />
+
+          {/* Phone Upload hub (Tools) */}
+          <Route path="/phone-upload" element={<PhoneUploadPage />} />
+          <Route path="/phone-upload/inbox" element={<UploadInboxPage />} />
+
           {/* Settings & Backups */}
-          <Route path="/settings" element={<Setting />} />
+          <Route path="/settings" element={<PermGuard permAny={["setting.view", "setting.update"]}><Setting /></PermGuard>} />
           <Route path="/ai-assistant" element={<AiAssistant />} />
           <Route path="/backups" element={<LegacyRedirect to="/data-management?tab=backups" />} />
 
@@ -477,11 +561,11 @@ export default function AppRoutes() {
 
           {/* Users & Roles */}
           <Route path="/users" element={<LegacyRedirect to="/access-control?tab=users" />} />
-          <Route path="/users/create" element={<CreateUser />} />
-          <Route path="/users/:id/edit" element={<EditUser />} />
+          <Route path="/users/create" element={<PermGuard permAny={["user.create", "user.manage"]}><CreateUser /></PermGuard>} />
+          <Route path="/users/:id/edit" element={<PermGuard permAny={["user.update", "user.manage"]}><EditUser /></PermGuard>} />
           <Route path="/roles" element={<LegacyRedirect to="/access-control?tab=roles" />} />
-          <Route path="/roles/create" element={<CreateRole />} />
-          <Route path="/roles/:id/edit" element={<EditRole />} />
+          <Route path="/roles/create" element={<PermGuard permAny={["role.create"]}><CreateRole /></PermGuard>} />
+          <Route path="/roles/:id/edit" element={<PermGuard permAny={["role.update"]}><EditRole /></PermGuard>} />
         </Route>
 
         {/* License Activation - requires auth but not license */}

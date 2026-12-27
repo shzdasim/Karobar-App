@@ -33,12 +33,16 @@ export function resolvePrintGeometry(setting, opts = {}) {
     else if (["minimal", "compact"].includes(template)) paperWidthMm = 58;
     else if (requestedWidthMm > 0 && requestedWidthMm <= 52) paperWidthMm = 58;
     else paperWidthMm = 80;
-    const wanted = requestedWidthMm > 0 ? requestedWidthMm : (paperWidthMm === 58 ? 48 : 68);
+    const wanted = requestedWidthMm > 0 ? requestedWidthMm : paperWidthMm - 12;
     printableWidthMm = Math.max(32, Math.min(wanted, paperWidthMm - 2));
     if (wanted > paperWidthMm - 2) warnings.push(`printable width ${wanted}mm exceeds ${paperWidthMm}mm paper; clamped to ${printableWidthMm}mm`);
-    contentWidthMm = Math.max(30, printableWidthMm - margins.left - margins.right);
-    leftOffsetMm = Math.max(0, Math.min(paperWidthMm - contentWidthMm,
-      (paperWidthMm - printableWidthMm) / 2 + margins.left + offsetMm));
+    // Left-origin head mirror of server: fixed 2mm base left margin,
+    // width never moves left edge, right edge clamped inside head.
+    leftOffsetMm = Math.max(0, 2 + margins.left + offsetMm);
+    contentWidthMm = Math.max(30, Math.min(
+      printableWidthMm - margins.left - margins.right,
+      (paperWidthMm - 8) - leftOffsetMm));
+    printableWidthMm = contentWidthMm + margins.left + margins.right;
   } else {
     paperWidthMm = 210;
     printableWidthMm = requestedWidthMm >= 120 ? Math.min(requestedWidthMm, 200) : 190;
