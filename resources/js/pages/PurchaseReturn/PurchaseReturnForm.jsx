@@ -1,11 +1,14 @@
 import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import { ensureRowVisible, ensureRowVisibleSoon } from "@/utils/invoiceRowVisibility.js";
+import { sameStringArray } from "@/utils/invoiceRowCore.js";
+import useVirtualRows from "@/hooks/useVirtualRows.js";
 import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 import { invoiceBaseline, invoiceFormDirty } from "@/utils/dirtyFormGuardCore.js";
 import { useInvoiceErrors, InvoiceErrorSummary, InvoiceRowError } from "../../components/InvoiceErrors";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 // PurchaseReturnForm.jsx
-import { useState, useEffect, useRef, useMemo } from "react";
+import { memo, useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import { IconTrash as TrashIcon, IconPlus as PlusIcon, IconArrowBackUp as ArrowUturnLeftIcon } from "@tabler/icons-react";
@@ -40,6 +43,262 @@ const getContrastText = (hexColor) => {
 const getButtonTextColor = (primaryColor, primaryHoverColor) => {
   return getContrastText(primaryHoverColor || primaryColor);
 };
+
+
+/* Perf (200-300 row returns): memoised purchase-return row. The row JSX
+ * is the previous inline map body verbatim (same DOM/classes/focus/
+ * batch drop-up behaviour); only the data it closed over became props.
+ * Untouched rows keep item identity (handleItemChange copies the array
+ * and replaces one row; recalcFooter preserves the items array), the
+ * parent passes stable callbacks (latest-ref delegates), precomputed
+ * usedBatches (one O(n) pass), the index-aligned rowBatches[i] list,
+ * and plain booleans for the row-error rings / batch autofocus target
+ * (rowErrors objects are mutated in place, so object identity would be
+ * stale). A qty/price/disc keystroke re-renders only the edited row.
+ * The comparator treats recreated-but-equal small arrays (rowMessages,
+ * usedBatches) as unchanged; products identity is compared strictly so
+ * a changed picker list still reaches every row's ProductSearchInput.
+ * The product value stays the primitive item.product_id exactly as
+ * before, so no productsById lookup is needed in this row. */
+const EMPTY_BATCH_LIST = [];
+
+/* usedBatches for every row in one O(n) pass (was an O(n) filter/map
+ * per row per render = O(n^2) per keystroke). Local equivalent of
+ * invoiceRowCore.computeUsedBatchesByRow: purchase-return rows key
+ * their batch as item.batch, not batch_number. Semantics identical to
+ * the old inline expression, including empty-product rows grouping
+ * together and unbatched rows keying as "__unbatched__". */
+function computeUsedBatchesByRowPurchase(items) {
+  const byProduct = new Map();
+  (items || []).forEach((row, idx) => {
+    const key = row.batch ? String(row.batch).trim() : (row.is_unbatched ? "__unbatched__" : "");
+    if (!key) return;
+    const pid = String(row.product_id ?? "");
+    if (!byProduct.has(pid)) byProduct.set(pid, []);
+    byProduct.get(pid).push({ idx, key });
+  });
+  return (items || []).map((row, i) =>
+    (byProduct.get(String(row.product_id ?? "")) || [])
+      .filter((entry) => entry.idx !== i)
+      .map((entry) => entry.key)
+  );
+}
+
+function purchaseReturnRowPropsEqual(prev, next) {
+  return (
+    prev.item === next.item &&
+    prev.i === next.i &&
+    prev.rowId === next.rowId &&
+    prev.hasPurchaseInvoice === next.hasPurchaseInvoice &&
+    prev.productError === next.productError &&
+    prev.batchError === next.batchError &&
+    prev.isBatchFocusTarget === next.isBatchFocusTarget &&
+    prev.products === next.products &&
+    prev.rowBatches === next.rowBatches &&
+    prev.productSearchRefs === next.productSearchRefs &&
+    prev.packQuantityRefs === next.packQuantityRefs &&
+    prev.packPurchasePriceRefs === next.packPurchasePriceRefs &&
+    prev.itemDiscountRefs === next.itemDiscountRefs &&
+    prev.onRemoveItem === next.onRemoveItem &&
+    prev.onProductSelect === next.onProductSelect &&
+    prev.onBatchSelect === next.onBatchSelect &&
+    prev.onItemChange === next.onItemChange &&
+    prev.onAddItem === next.onAddItem &&
+    prev.onRefreshProducts === next.onRefreshProducts &&
+    prev.onProductKeyDown === next.onProductKeyDown &&
+    prev.onKeyDown === next.onKeyDown &&
+    prev.onFocusField === next.onFocusField &&
+    sameStringArray(prev.rowMessages, next.rowMessages) &&
+    sameStringArray(prev.usedBatches, next.usedBatches)
+  );
+}
+
+const PurchaseReturnRow = memo(function PurchaseReturnRow({
+  item, i, rowId, rowMessages, hasPurchaseInvoice, productError, batchError,
+  isBatchFocusTarget, products, rowBatches, usedBatches,
+  productSearchRefs, packQuantityRefs, packPurchasePriceRefs, itemDiscountRefs,
+  onRemoveItem, onProductSelect, onBatchSelect, onItemChange, onAddItem,
+  onRefreshProducts, onProductKeyDown, onKeyDown, onFocusField,
+}) {
+  return (
+                <tr id={rowId} data-vrow={i} data-row-index={i} aria-invalid={rowMessages.length > 0 || undefined} className={`invoice-repeater-row text-center ${i % 2 === 0 ? "bg-white dark:bg-slate-700/30" : "bg-gray-50 dark:bg-slate-700/50"} ${rowMessages.length ? "invoice-row-invalid" : ""}`}>
+                  {/* Remove */}
+                  <td className="invoice-cell-index-actions border">
+                    <div className="flex items-center justify-between lg:justify-center gap-1.5">
+                      <span className="lg:hidden text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Item #{i + 1}</span>
+                      <button
+                        type="button"
+                        onClick={() => onRemoveItem(i)} aria-label="Remove item" title="Remove item"
+                        className="products-row-action products-row-delete"
+                      >
+                        <TrashIcon aria-hidden="true" />
+                      </button>
+                    </div>
+                  </td>
+
+                  {/* Product Search */}
+                  <td colSpan={1} data-label="Product *" className="invoice-cell-product border text-left w-[28%] min-w-[220px]">
+                    <div
+                      ref={(el) => (productSearchRefs.current[i] = el)}
+                      onFocusCapture={() => { if (!hasPurchaseInvoice) onRefreshProducts(""); }}
+                      className={productError ? "ring-2 ring-red-500 rounded-sm" : ""}
+                    >
+                      <ProductSearchInput
+                        value={item.product_id}
+                        onChange={(val) => onProductSelect(i, val)}
+                        onKeyDown={(e) => onProductKeyDown(e, i)}
+                        products={products}
+                        onRefreshProducts={onRefreshProducts}
+                      />
+                    </div>
+                  </td>
+
+                  {/* Pack Size */}
+                  <td data-label="Pack Size" className="border w-11">
+                    <input
+                      type="number"
+                      readOnly
+                      value={item.pack_size || ""}
+                      className="border bg-gray-100 dark:bg-slate-600 w-full h-6 text-[11px] px-1 appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none text-gray-900 dark:text-gray-100"
+                    />
+                  </td>
+
+                  {/* Batch */}
+                  <td data-label="Batch" className="border w-[74px]">
+                    <div className={batchError ? "ring-2 ring-red-500 rounded-sm" : ""}>
+                      <BatchSearchInput
+                        ref={(el) => {
+                          if (el && isBatchFocusTarget) {
+                            setTimeout(() => el.focus(), 50);
+                          }
+                        }}
+                        mode="purchase"
+                        value={
+                          item.batch
+                            ? item.batch
+                            : item.is_unbatched
+                            ? "[Unassigned Stock]"
+                            : ""
+                        }
+                        batches={rowBatches}
+                        usedBatches={usedBatches}
+                        onChange={(val, batchObj) => onBatchSelect(i, val, batchObj)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && (item.batch || item.is_unbatched)) {
+                            e.preventDefault();
+                            onFocusField("pack_quantity", i);
+                          }
+                        }}
+                      />
+                    </div>
+                  </td>
+
+                  {/* Expiry */}
+                  <td data-label="Expiry" className="border w-[74px]">
+                    <input
+                      type="text"
+                      readOnly
+                      size={1}
+                      title={item.expiry ? String(item.expiry).trim().slice(0, 10) : undefined}
+                      value={item.expiry ? String(item.expiry).trim().slice(0, 10).replace(/^(\d{4})-(\d{2})(?:-\d{2})?$/, "$2/$1") : ""}
+                      className="border bg-gray-100 dark:bg-slate-600 w-full min-w-0 h-6 text-[10.5px] px-0.5 text-center font-mono text-gray-900 dark:text-gray-100"
+                    />
+                  </td>
+
+                  {/* Available Units */}
+                  <td data-label={hasPurchaseInvoice ? "Returnable" : "Available (Units)"} className="border w-16">
+                    <input
+                      type="number"
+                      readOnly
+                      value={item.available_units || 0}
+                      className="border bg-gray-100 dark:bg-slate-600 w-full h-6 text-[11px] px-1 text-gray-900 dark:text-gray-100"
+                    />
+                  </td>
+
+                  {/* Return Pack Qty */}
+                  <td data-label="Return Pack Qty" className="border">
+                    <input
+                      ref={(el) => (packQuantityRefs.current[i] = el)}
+                      type="text"
+                      value={item.return_pack_quantity === 0 ? "" : item.return_pack_quantity}
+                      onChange={(e) => onItemChange(i, "return_pack_quantity", e.target.value)}
+                      onKeyDown={(e) => onKeyDown(e, "pack_quantity", i)}
+                      className="border w-full h-6 text-[11px] px-1 appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
+                    onFocus={(e) => e.target.select()}
+                    />
+                  </td>
+
+                  {/* Return Unit Qty */}
+                  <td data-label="Return Unit Qty" className="border">
+                    <input
+                      type="text"
+                      value={item.return_unit_quantity === 0 ? "" : item.return_unit_quantity}
+                      onChange={(e) => onItemChange(i, "return_unit_quantity", e.target.value)}
+                      className="border w-full h-6 text-[11px] px-1 appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
+                    onFocus={(e) => e.target.select()}
+                    />
+                  </td>
+
+                  {/* Pack Purchase Price */}
+                  <td data-label="Pack Cost" className="border">
+                    <input
+                      ref={(el) => (packPurchasePriceRefs.current[i] = el)}
+                      type="text"
+                      value={item.pack_purchase_price === 0 ? "" : item.pack_purchase_price}
+                      onChange={(e) => onItemChange(i, "pack_purchase_price", e.target.value)}
+                      onKeyDown={(e) => onKeyDown(e, "pack_purchase_price", i)}
+                      className="border w-full h-6 text-[11px] px-1 appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
+                    onFocus={(e) => e.target.select()}
+                    />
+                  </td>
+
+                  {/* Unit Purchase Price */}
+                  <td data-label="Unit Cost" className="border">
+                    <input
+                      type="text"
+                      value={item.unit_purchase_price === 0 ? "" : item.unit_purchase_price}
+                      onChange={(e) => onItemChange(i, "unit_purchase_price", e.target.value)}
+                      className="border w-full h-6 text-[11px] px-1 appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
+                    onFocus={(e) => e.target.select()}
+                    />
+                  </td>
+
+                  {/* Item Discount Percentage */}
+                  <td data-label="Disc %" className="border">
+                    <input
+                      ref={(el) => (itemDiscountRefs.current[i] = el)}
+                      type="text"
+                      value={item.item_discount_percentage === 0 ? "" : item.item_discount_percentage}
+                      onChange={(e) => onItemChange(i, "item_discount_percentage", e.target.value)}
+                      onKeyDown={(e) => onKeyDown(e, "item_discount", i)}
+                      className="border w-full h-6 text-[11px] px-1 appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
+                    onFocus={(e) => e.target.select()}
+                    />
+                  </td>
+
+                  {/* Sub Total */}
+                  <td data-label="Sub Total" className="invoice-cell-subtotal border">
+                    <input
+                      type="number"
+                      readOnly
+                      value={(Number(item.sub_total) || 0).toFixed(2)}
+                      className="border bg-gray-100 dark:bg-slate-600 w-full h-6 text-[11px] px-1 appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none text-gray-900 dark:text-gray-100"
+                    />
+                  </td>
+
+                  {/* Add */}
+                  <td className="invoice-cell-add border">
+                    <button
+                      type="button"
+                      onClick={onAddItem} aria-label="Add item" title="Add item"
+                      className="products-row-action products-row-add"
+                    >
+                      <PlusIcon aria-hidden="true" />
+                    </button>
+                  </td>
+                </tr>
+  );
+}, purchaseReturnRowPropsEqual);
 
 export default function PurchaseReturnForm({ returnId, initialData, onSuccess }) {
   // ===== defaults =====
@@ -138,9 +397,16 @@ export default function PurchaseReturnForm({ returnId, initialData, onSuccess })
   const supplierSelectRef = useRef(null);
   const purchaseInvoiceRef = useRef(null);
   const productSearchRefs = useRef([]);
+  const itemsScrollRef = useRef(null);
   const packQuantityRefs = useRef([]);
   const packPurchasePriceRefs = useRef([]);
   const itemDiscountRefs = useRef([]);
+  const itemsTbodyRef = useRef(null);
+  const lastErrorEntriesRef = useRef([]);
+  // Windowed grid for 200-300 row returns; the items div is the inner
+  // scroll container on desktop and the hook falls back to page scroll
+  // when it does not overflow (small screens).
+  const virtualRows = useVirtualRows({ count: form.items.length, containerRef: itemsScrollRef, tbodyRef: itemsTbodyRef, estimatedRowHeight: 42 });
 
   // OPEN RETURN: cache of product → list of batches fetched from server
   const productBatchCache = useRef(new Map()); // Map<string(productId), Array<{batch_number, expiry, available_units, pack_size?}>
@@ -342,23 +608,40 @@ export default function PurchaseReturnForm({ returnId, initialData, onSuccess })
 
   const focusProductSearch = (row) => {
     setTimeout(() => {
-      productSearchRefs.current[row]?.querySelector("input")?.focus?.();
-      setCurrentField("product");
-      setCurrentRowIndex(row);
+      // Mount the target row first when focus jumps outside the
+      // virtual window (or the row was just added), then focus it.
+      const shifted = virtualRows.ensureIndex(row);
+      const focus = () => {
+        productSearchRefs.current[row]?.querySelector("input")?.focus?.();
+        const rowEl = productSearchRefs.current[row]?.closest?.("tr");
+        if (rowEl) ensureRowVisibleSoon(itemsScrollRef.current, rowEl, { footerSelector: ".purchase-entry-footer" });
+        setCurrentField("product");
+        setCurrentRowIndex(row);
+      };
+      if (shifted) setTimeout(focus, 60);
+      else focus();
     }, 50);
   };
   const focusOnField = (key, row) => {
     setTimeout(() => {
-      if (key === "pack_quantity" && packQuantityRefs.current[row]) packQuantityRefs.current[row].focus();
-      else if (key === "pack_purchase_price" && packPurchasePriceRefs.current[row]) packPurchasePriceRefs.current[row].focus();
-      else if (key === "item_discount" && itemDiscountRefs.current[row]) itemDiscountRefs.current[row].focus();
-      setCurrentField(key);
-      setCurrentRowIndex(row);
+      const shifted = virtualRows.ensureIndex(row);
+      const focus = () => {
+        if (key === "pack_quantity" && packQuantityRefs.current[row]) packQuantityRefs.current[row].focus();
+        else if (key === "pack_purchase_price" && packPurchasePriceRefs.current[row]) packPurchasePriceRefs.current[row].focus();
+        else if (key === "item_discount" && itemDiscountRefs.current[row]) itemDiscountRefs.current[row].focus();
+        setCurrentField(key);
+        setCurrentRowIndex(row);
+        const rowEl = (packQuantityRefs.current[row] || packPurchasePriceRefs.current[row])?.closest?.("tr");
+        if (rowEl) ensureRowVisibleSoon(itemsScrollRef.current, rowEl, { footerSelector: ".purchase-entry-footer" });
+      };
+      if (shifted) setTimeout(focus, 60);
+      else focus();
     }, 50);
   };
 
   // Helper: advance focus to first product field
   const advanceToFirstProduct = () => {
+    virtualRows.ensureIndex(0);
     setTimeout(() => {
       const el = productSearchRefs.current?.[0]?.querySelector?.("input");
       if (el) {
@@ -838,6 +1121,7 @@ const handleSelectChange = async (field, value) => {
       });
 
       // After selecting an invoice, go to the first Product search
+      virtualRows.ensureIndex(0);
       setTimeout(() => {
         const el = productSearchRefs.current?.[0]?.querySelector?.("input");
         if (el) {
@@ -1239,10 +1523,15 @@ const handleSelectChange = async (field, value) => {
 
   const handleItemChange = (rowIndex, field, rawVal) => {
     const value = rawVal === "" ? "" : Number(rawVal);
-    const newItems = [...form.items];
-    newItems[rowIndex] = recalcItem({ ...newItems[rowIndex], [field]: value }, field);
-    const newForm = recalcFooter({ ...form, items: newItems }, "items");
-    setForm(newForm);
+    // Fully functional: queued keystrokes can never overwrite each
+    // other from a stale form.items snapshot; totals recalc exactly
+    // as before from the latest prev form.
+    setForm((prev) => {
+      if (!prev.items[rowIndex]) return prev;
+      const items = [...prev.items];
+      items[rowIndex] = recalcItem({ ...items[rowIndex], [field]: value }, field);
+      return recalcFooter({ ...prev, items }, "items");
+    });
   };
 
   const handleProductKeyDown = (e, rowIndex) => {
@@ -1300,16 +1589,35 @@ const handleSelectChange = async (field, value) => {
 
   const addItem = () => {
     const newItem = { ...defaultItem, id: Date.now() + Math.random() };
+    const newIndex = form.items.length;
     setForm((prev) => ({ ...prev, items: [...prev.items, newItem] }));
-    setCurrentRowIndex(form.items.length);
+    setCurrentRowIndex(newIndex);
+    setTimeout(() => {
+      // Mount the new last row in the virtual window first (count has
+      // updated by now), then keep it fully visible above the sticky
+      // footer, exactly as before.
+      const shifted = virtualRows.ensureIndex(newIndex);
+      const showLastRow = () => {
+        const c = itemsScrollRef.current;
+        const rows = c?.querySelectorAll("tbody tr[data-vrow]");
+        if (rows?.length) ensureRowVisibleSoon(c, rows[rows.length - 1], { footerSelector: ".purchase-entry-footer" });
+      };
+      if (shifted) setTimeout(showLastRow, 60);
+      else showLastRow();
+    }, 60);
   };
 
   const removeItem = (index) => {
     if (form.items.length <= 1) return;
-    const newItems = form.items.filter((_, i) => i !== index);
-    const newForm = recalcFooter({ ...form, items: newItems }, "items");
-    setForm(newForm);
+    setForm((prev) => recalcFooter({ ...prev, items: prev.items.filter((_, i) => i !== index) }, "items"));
     setRowErrors((prev) => {
+      const next = prev.slice();
+      next.splice(index, 1);
+      return next;
+    });
+    // Keep rowBatches index-aligned with items (was left shifted, so
+    // rows below a deleted row showed the wrong batch list).
+    setRowBatches((prev) => {
       const next = prev.slice();
       next.splice(index, 1);
       return next;
@@ -1344,6 +1652,7 @@ const handleSelectChange = async (field, value) => {
               invoiceErrors.showMessage(`Duplicate batch "${it.batch}" for "${pName}" on rows ${firstRow + 1} and ${i + 1}. Each batch can only be selected once per return.`);
             }
             setRowError(i, "batch");
+            virtualRows.ensureIndex(i);
             setCurrentField("batch"); setCurrentRowIndex(i);
             return;
           }
@@ -1364,6 +1673,7 @@ const handleSelectChange = async (field, value) => {
           if (!it.batch && !isUnbatched) {
             invoiceErrors.showMessage(`Row ${i + 1}: Please pick a batch or unassigned stock for this product.`);
             setRowError(i, "batch");
+            virtualRows.ensureIndex(i);
             setCurrentField("batch"); setCurrentRowIndex(i);
             return;
           }
@@ -1381,6 +1691,7 @@ const handleSelectChange = async (field, value) => {
         if (toNum(available) <= 0) {
           invoiceErrors.showMessage(`Row ${i + 1}: "${productNameById(it.product_id)}" has Avail.Q (Units) of 0.`);
           if (productHasBatches(it.product_id)) {
+            virtualRows.ensureIndex(i);
             setCurrentField("batch"); setCurrentRowIndex(i);
           } else {
             focusProductSearch(i);
@@ -1705,12 +2016,52 @@ const handleSelectChange = async (field, value) => {
   }, [returnId, form.purchase_invoice_id, invoiceItems]);
 
 
+  /* Perf: stable row callbacks. The handlers close over the latest
+   * form/products state, so the memoised rows receive useCallback
+   * delegates that always call the current render's handler via a ref
+   * — identical behaviour, stable identity. */
+  const rowHandlersRef = useRef({});
+  rowHandlersRef.current = {
+    removeItem, handleProductSelect, handleBatchSelect, handleItemChange,
+    addItem, refreshProducts, handleProductKeyDown, handleKeyDown, focusOnField,
+  };
+  const onRemoveItem = useCallback((i) => rowHandlersRef.current.removeItem(i), []);
+  const onProductSelect = useCallback((i, val) => rowHandlersRef.current.handleProductSelect(i, val), []);
+  const onBatchSelect = useCallback((i, val, obj) => rowHandlersRef.current.handleBatchSelect(i, val, obj), []);
+  const onItemChange = useCallback((i, field, value) => rowHandlersRef.current.handleItemChange(i, field, value), []);
+  const onAddItem = useCallback(() => rowHandlersRef.current.addItem(), []);
+  const onRefreshProducts = useCallback((q) => rowHandlersRef.current.refreshProducts(q), []);
+  const onProductKeyDown = useCallback((e, i) => rowHandlersRef.current.handleProductKeyDown(e, i), []);
+  const onKeyDown = useCallback((e, field, i) => rowHandlersRef.current.handleKeyDown(e, field, i), []);
+  const onFocusField = useCallback((key, i) => rowHandlersRef.current.focusOnField(key, i), []);
+  const usedBatchesByRow = useMemo(() => computeUsedBatchesByRowPurchase(form.items), [form.items]);
+  // Error-summary / auto error focus must mount a far row before the
+  // shared focusRow looks it up by id (virtualized rows are unmounted).
+  const invoiceErrorsForSummary = {
+    ...invoiceErrors,
+    focusRow: (index, field = "") => {
+      if (virtualRows.ensureIndex(index)) setTimeout(() => invoiceErrors.focusRow(index, field), 80);
+      else invoiceErrors.focusRow(index, field);
+    },
+  };
+  useEffect(() => {
+    const entries = invoiceErrors.entries;
+    const prevKeys = lastErrorEntriesRef.current;
+    const keys = entries.map((e) => `${e.row}:${e.field}:${e.message}`);
+    lastErrorEntriesRef.current = keys;
+    const fresh = entries.find((e, idx) => e.row !== null && !prevKeys.includes(keys[idx]));
+    if (fresh && virtualRows.ensureIndex(fresh.row)) {
+      setTimeout(() => invoiceErrors.focusRow(fresh.row, fresh.field), 80);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [invoiceErrors.entries]);
+
 // ===== render =====
   return (
     <div className="relative w-full h-full">
       <form className={`purchase-entry purchase-return-form h-auto lg:h-[calc(100dvh-130px)] flex flex-col ${isDark ? "bg-slate-900" : "bg-white"}`} autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false}>
         <DraftRecoveryBanner guard={guard} />
-        <InvoiceErrorSummary errors={invoiceErrors} />
+        <InvoiceErrorSummary errors={invoiceErrorsForSummary} />
 {/* ================= HEADER ================= */}
         <div className="purchase-entry-header sticky top-0 z-20">
           {/* Branded Banner */}
@@ -1837,7 +2188,7 @@ const handleSelectChange = async (field, value) => {
 
             {/* Remarks */}
             <div className="mt-2">
-              <label className="block text-[9px] font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1">Remarks</label>
+              <label className="block text-[9px] font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1">Remarks (reason required if no invoice selected)</label>
               <input
                 name="remarks"
                 type="text"
@@ -1850,7 +2201,7 @@ const handleSelectChange = async (field, value) => {
         </div>
 
         {/* ================= ITEMS ================= */}
-        <div className="purchase-entry-items flex-1 min-h-0 overflow-auto p-1">
+        <div ref={itemsScrollRef} className="purchase-entry-items flex-1 min-h-0 overflow-auto p-1">
           <h2 className="text-xs font-bold mb-1 text-gray-900 dark:text-gray-100">Items (↑↓ arrows to navigate rows)</h2>
 
           <table className="invoice-repeater-table w-full lg:table-fixed border-collapse text-[11px]">
@@ -1893,188 +2244,38 @@ const handleSelectChange = async (field, value) => {
               </tr>
             </thead>
 
-            <tbody>
-              {form.items.map((item, i) => (
-                <tr key={item.id} id={invoiceErrors.rowId(i)} aria-invalid={invoiceErrors.rowMessages(i).length > 0 || undefined} className={`invoice-repeater-row text-center odd:bg-white even:bg-gray-50 dark:odd:bg-slate-700/30 dark:even:bg-slate-700/50 ${invoiceErrors.rowMessages(i).length ? "invoice-row-invalid" : ""}`}>
-                  {/* Remove */}
-                  <td className="invoice-cell-index-actions border">
-                    <div className="flex items-center justify-between lg:justify-center gap-1.5">
-                      <span className="lg:hidden text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Item #{i + 1}</span>
-                      <button
-                        type="button"
-                        onClick={() => removeItem(i)} aria-label="Remove item" title="Remove item"
-                        className="products-row-action products-row-delete"
-                      >
-                        <TrashIcon aria-hidden="true" />
-                      </button>
-                    </div>
-                  </td>
-
-                  {/* Product Search */}
-                  <td colSpan={1} data-label="Product *" className="invoice-cell-product border text-left w-[28%] min-w-[220px]">
-                    <div
-                      ref={(el) => (productSearchRefs.current[i] = el)}
-                      onFocusCapture={() => { if (!form.purchase_invoice_id) refreshProducts(""); }}
-                      className={rowErrors[i]?.product ? "ring-2 ring-red-500 rounded-sm" : ""}
-                    >
-                      <ProductSearchInput
-                        value={item.product_id}
-                        onChange={(val) => handleProductSelect(i, val)}
-                        onKeyDown={(e) => handleProductKeyDown(e, i)}
-                        products={products}
-                        onRefreshProducts={refreshProducts}
-                      />
-                    </div>
-                  </td>
-
-                  {/* Pack Size */}
-                  <td data-label="Pack Size" className="border w-11">
-                    <input
-                      type="number"
-                      readOnly
-                      value={item.pack_size || ""}
-                      className="border bg-gray-100 dark:bg-slate-600 w-full h-6 text-[11px] px-1 appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none text-gray-900 dark:text-gray-100"
-                    />
-                  </td>
-
-                  {/* Batch */}
-                  <td data-label="Batch" className="border w-[74px]">
-                    <div className={rowErrors[i]?.batch ? "ring-2 ring-red-500 rounded-sm" : ""}>
-                      <BatchSearchInput
-                        ref={(el) => {
-                          if (el && currentField === "batch" && currentRowIndex === i) {
-                            setTimeout(() => el.focus(), 50);
-                          }
-                        }}
-                        mode="purchase"
-                        value={
-                          item.batch
-                            ? item.batch
-                            : item.is_unbatched
-                            ? "[Unassigned Stock]"
-                            : ""
-                        }
-                        batches={rowBatches[i] || []}
-                        usedBatches={form.items
-                          .filter((it, idx) => idx !== i && eqPid(it.product_id, item.product_id))
-                          .map((it) => (it.batch ? String(it.batch).trim() : (it.is_unbatched ? "__unbatched__" : "")))
-                          .filter(Boolean)}
-                        onChange={(val, batchObj) => handleBatchSelect(i, val, batchObj)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && (item.batch || item.is_unbatched)) {
-                            e.preventDefault();
-                            focusOnField("pack_quantity", i);
-                          }
-                        }}
-                      />
-                    </div>
-                  </td>
-
-                  {/* Expiry */}
-                  <td data-label="Expiry" className="border w-[74px]">
-                    <input
-                      type="text"
-                      readOnly
-                      size={1}
-                      title={item.expiry ? String(item.expiry).trim().slice(0, 10) : undefined}
-                      value={item.expiry ? String(item.expiry).trim().slice(0, 10).replace(/^(\d{4})-(\d{2})(?:-\d{2})?$/, "$2/$1") : ""}
-                      className="border bg-gray-100 dark:bg-slate-600 w-full min-w-0 h-6 text-[10.5px] px-0.5 text-center font-mono text-gray-900 dark:text-gray-100"
-                    />
-                  </td>
-
-                  {/* Available Units */}
-                  <td data-label={form.purchase_invoice_id ? "Returnable" : "Available (Units)"} className="border w-16">
-                    <input
-                      type="number"
-                      readOnly
-                      value={item.available_units || 0}
-                      className="border bg-gray-100 dark:bg-slate-600 w-full h-6 text-[11px] px-1 text-gray-900 dark:text-gray-100"
-                    />
-                  </td>
-
-                  {/* Return Pack Qty */}
-                  <td data-label="Return Pack Qty" className="border">
-                    <input
-                      ref={(el) => (packQuantityRefs.current[i] = el)}
-                      type="text"
-                      value={item.return_pack_quantity === 0 ? "" : item.return_pack_quantity}
-                      onChange={(e) => handleItemChange(i, "return_pack_quantity", e.target.value)}
-                      onKeyDown={(e) => handleKeyDown(e, "pack_quantity", i)}
-                      className="border w-full h-6 text-[11px] px-1 appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
-                    onFocus={(e) => e.target.select()}
-                    />
-                  </td>
-
-                  {/* Return Unit Qty */}
-                  <td data-label="Return Unit Qty" className="border">
-                    <input
-                      type="text"
-                      value={item.return_unit_quantity === 0 ? "" : item.return_unit_quantity}
-                      onChange={(e) => handleItemChange(i, "return_unit_quantity", e.target.value)}
-                      className="border w-full h-6 text-[11px] px-1 appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
-                    onFocus={(e) => e.target.select()}
-                    />
-                  </td>
-
-                  {/* Pack Purchase Price */}
-                  <td data-label="Pack Cost" className="border">
-                    <input
-                      ref={(el) => (packPurchasePriceRefs.current[i] = el)}
-                      type="text"
-                      value={item.pack_purchase_price === 0 ? "" : item.pack_purchase_price}
-                      onChange={(e) => handleItemChange(i, "pack_purchase_price", e.target.value)}
-                      onKeyDown={(e) => handleKeyDown(e, "pack_purchase_price", i)}
-                      className="border w-full h-6 text-[11px] px-1 appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
-                    onFocus={(e) => e.target.select()}
-                    />
-                  </td>
-
-                  {/* Unit Purchase Price */}
-                  <td data-label="Unit Cost" className="border">
-                    <input
-                      type="text"
-                      value={item.unit_purchase_price === 0 ? "" : item.unit_purchase_price}
-                      onChange={(e) => handleItemChange(i, "unit_purchase_price", e.target.value)}
-                      className="border w-full h-6 text-[11px] px-1 appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
-                    onFocus={(e) => e.target.select()}
-                    />
-                  </td>
-
-                  {/* Item Discount Percentage */}
-                  <td data-label="Disc %" className="border">
-                    <input
-                      ref={(el) => (itemDiscountRefs.current[i] = el)}
-                      type="text"
-                      value={item.item_discount_percentage === 0 ? "" : item.item_discount_percentage}
-                      onChange={(e) => handleItemChange(i, "item_discount_percentage", e.target.value)}
-                      onKeyDown={(e) => handleKeyDown(e, "item_discount", i)}
-                      className="border w-full h-6 text-[11px] px-1 appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
-                    onFocus={(e) => e.target.select()}
-                    />
-                  </td>
-
-                  {/* Sub Total */}
-                  <td data-label="Sub Total" className="invoice-cell-subtotal border">
-                    <input
-                      type="number"
-                      readOnly
-                      value={(Number(item.sub_total) || 0).toFixed(2)}
-                      className="border bg-gray-100 dark:bg-slate-600 w-full h-6 text-[11px] px-1 appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none text-gray-900 dark:text-gray-100"
-                    />
-                  </td>
-
-                  {/* Add */}
-                  <td className="invoice-cell-add border">
-                    <button
-                      type="button"
-                      onClick={addItem} aria-label="Add item" title="Add item"
-                      className="products-row-action products-row-add"
-                    >
-                      <PlusIcon aria-hidden="true" />
-                    </button>
-                  </td>
-                </tr>
-              ))}
+            <tbody ref={itemsTbodyRef} onFocusCapture={(e) => { const tr = e.target.closest?.("tr[data-row-index]"); if (tr) virtualRows.noteFocus(Number(tr.dataset.rowIndex)); }}>
+              {virtualRows.win.topSpacer > 0 && (<tr aria-hidden="true"><td colSpan={13} style={{ height: virtualRows.win.topSpacer, padding: 0, border: 0 }} /></tr>)}
+              {form.items.slice(virtualRows.win.start, virtualRows.win.end).map((item, sliceIdx) => { const i = virtualRows.win.start + sliceIdx; return (
+                <PurchaseReturnRow
+                  key={item.id}
+                  item={item}
+                  i={i}
+                  rowId={invoiceErrors.rowId(i)}
+                  rowMessages={invoiceErrors.rowMessages(i)}
+                  hasPurchaseInvoice={!!form.purchase_invoice_id}
+                  productError={!!rowErrors[i]?.product}
+                  batchError={!!rowErrors[i]?.batch}
+                  isBatchFocusTarget={currentField === "batch" && currentRowIndex === i}
+                  products={products}
+                  rowBatches={rowBatches[i] || EMPTY_BATCH_LIST}
+                  usedBatches={usedBatchesByRow[i] || EMPTY_BATCH_LIST}
+                  productSearchRefs={productSearchRefs}
+                  packQuantityRefs={packQuantityRefs}
+                  packPurchasePriceRefs={packPurchasePriceRefs}
+                  itemDiscountRefs={itemDiscountRefs}
+                  onRemoveItem={onRemoveItem}
+                  onProductSelect={onProductSelect}
+                  onBatchSelect={onBatchSelect}
+                  onItemChange={onItemChange}
+                  onAddItem={onAddItem}
+                  onRefreshProducts={onRefreshProducts}
+                  onProductKeyDown={onProductKeyDown}
+                  onKeyDown={onKeyDown}
+                  onFocusField={onFocusField}
+                />
+              ); })}
+              {virtualRows.win.bottomSpacer > 0 && (<tr aria-hidden="true"><td colSpan={13} style={{ height: virtualRows.win.bottomSpacer, padding: 0, border: 0 }} /></tr>)}
             </tbody>
           </table>
         </div>

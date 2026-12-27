@@ -10,6 +10,8 @@ import VoidInvoiceModal from "@/components/VoidInvoiceModal.jsx";
 import ConvertSaleToHomeUseModal from "@/components/ConvertSaleToHomeUseModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import DraggableDocument from "@/components/DraggableDocument.jsx";
+import PeriodLockedBadge from "@/components/PeriodLockedBadge.jsx";
+import { isPeriodLocked } from "@/utils/module4.js";
 import RowActionsMenu from "@/components/RowActionsMenu.jsx";
 import { DeleteIcon, EditIcon, HistoryIcon, HomeIssueIcon, PrintIcon, ReceiptsIcon, ShareIcon, ViewIcon, VoidIcon } from "@/components/ActionIcons.jsx";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
@@ -802,6 +804,7 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
                             Debit
                           </span>
                         )}
+                        <PeriodLockedBadge record={invoice} />
                         {invoice.status === 'reversed' && (
                           <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-400 border border-rose-200 dark:border-rose-800">
                             Reversed
@@ -868,7 +871,7 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
                             >
                               <ViewIcon className="w-4 h-4"  aria-hidden="true" />
                             </Link>
-                            {can.update && (invoice.status !== 'reversed' ? (
+                            {can.update && (invoice.status !== 'reversed' && !isPeriodLocked(invoice) ? (
                               <Link
                                 to={`/sale-invoices/${invoice.id}/edit`}
                                 className="products-row-action"
@@ -881,8 +884,8 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
                                 type="button"
                                 disabled
                                 className="products-row-action opacity-40 cursor-not-allowed"
-                                title="Reversed invoices cannot be edited"
-                                aria-label="Cannot edit reversed invoice"
+                                title={isPeriodLocked(invoice) ? "Period locked — ask a manager to unlock before editing" : "Reversed invoices cannot be edited"}
+                                aria-label={isPeriodLocked(invoice) ? "Cannot edit period-locked invoice" : "Cannot edit reversed invoice"}
                               >
                                 <EditIcon className="w-4 h-4"  aria-hidden="true" />
                               </button>
@@ -912,14 +915,14 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
                             onClick: () => handleOpenHistory(invoice),
                             ariaLabel: "View invoice change history",
                           },
-                          can.homeUseConvert && invoice.status !== 'reversed' && {
+                          can.homeUseConvert && invoice.status !== 'reversed' && !isPeriodLocked(invoice) && {
                             key: "home-use",
                             label: "Make Personal / Home Use",
                             icon: <HomeIssueIcon className="w-4 h-4" aria-hidden="true" />,
                             onClick: () => setConvertingInvoice(invoice),
                             ariaLabel: "Make this bill Personal / Home Use",
                           },
-                          can.delete && invoice.status !== 'reversed' && {
+                          can.delete && invoice.status !== 'reversed' && !isPeriodLocked(invoice) && {
                             key: "void",
                             label: "Void / reverse",
                             icon: <VoidIcon className="w-4 h-4" aria-hidden="true" />,

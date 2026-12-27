@@ -2,6 +2,7 @@ import { useInvoiceErrors, InvoiceErrorSummary, InvoiceRowError } from "../../co
 import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
+import { ensureRowVisible, ensureRowVisibleSoon } from "@/utils/invoiceRowVisibility.js";
 // /src/pages/sales/SaleInvoiceRetailForm.jsx - Retail Sale Invoice Form (hardcoded retail mode)
 import { lazy, Suspense, memo, useCallback, useEffect, useRef, useState, useMemo } from "react";
 import { useNavigate, Link } from "react-router-dom";
@@ -26,6 +27,7 @@ import { mergeProducts, productIndex, createProductSearchCache } from "@/utils/p
 import { applyOriginalAddBack, refreshRowsCurrentQuantity, isBatchListFresh } from "@/utils/batchStockFresh.js";
 import { focusSoon } from "@/utils/focusSoon.js";
 import { mappedRowBatches, computeUsedBatchesByRow, retailRowPropsEqual } from "@/utils/invoiceRowCore.js";
+import useVirtualRows from "@/hooks/useVirtualRows.js";
 
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
@@ -161,7 +163,7 @@ export const RetailInvoiceRow = memo(function RetailInvoiceRow({
   onRefreshProducts, onKeyNav, onFocusRow, onSubstitute,
 }) {
   return (
-                  <tr id={rowId} aria-invalid={rowMessages.length > 0 || undefined} className={`invoice-repeater-row ${rowMessages.length ? "invoice-row-invalid" : ""} border-b ${isDark ? "border-slate-700/80" : "border-gray-100"}`}>
+                  <tr id={rowId} data-vrow={i} data-row-index={i} aria-invalid={rowMessages.length > 0 || undefined} className={`invoice-repeater-row ${rowMessages.length ? "invoice-row-invalid" : ""} border-b ${isDark ? "border-slate-700/80" : "border-gray-100"}`}>
                     <td className="invoice-cell-del text-center">
                       <button
                         type="button"
@@ -630,6 +632,8 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
 
   // scroll container ref for the items table
   const itemsScrollRef = useRef(null);
+  const itemsTbodyRef = useRef(null);
+  const virtualRows = useVirtualRows({ count: form.items.length, containerRef: itemsScrollRef, tbodyRef: itemsTbodyRef, estimatedRowHeight: 40 });
 
   /* -------- effects -------- */
   useEffect(() => {
@@ -1622,6 +1626,14 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
 
       return next;
     });
+    // New last row must be fully visible (above sticky footer).
+    virtualRows.ensureIndex(form.items.length);
+    setTimeout(() => {
+      const c = itemsScrollRef.current;
+      const rows = c?.querySelectorAll("tbody tr");
+      if (rows?.length) ensureRowVisibleSoon(c, rows[rows.length - 1], {});
+    }, 60);
+
   };
 
   const removeRow = (i) => {
@@ -2374,23 +2386,8 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
   const scrollTargetIntoItemsView = (node) => {
     const container = itemsScrollRef.current;
     if (!container || !node) return;
-
     const target = node.closest?.("tr") || node;
-
-    const head = container.querySelector("thead");
-    const headH = head ? head.getBoundingClientRect().height : 0;
-
-    const targetTop = target.offsetTop;
-    const targetBottom = targetTop + target.offsetHeight;
-
-    const viewTop = container.scrollTop;
-    const viewBottom = viewTop + container.clientHeight;
-
-    if (targetTop < viewTop + headH + 4) {
-      container.scrollTop = Math.max(targetTop - headH - 4, 0);
-    } else if (targetBottom > viewBottom - 4) {
-      container.scrollTop = targetBottom - container.clientHeight + 4;
-    }
+    ensureRowVisible(container, target, {});
   };
 
   // --- keyboard nav (Retail: product -> batch -> quantity -> disc) ---
@@ -2823,8 +2820,9 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
                   <th className="w-7 text-center">+</th>
                 </tr>
               </thead>
-              <tbody className="[&>tr>td]:py-1.5 [&>tr>td]:px-1">
-                {form.items.map((it, i) => (
+              <tbody ref={itemsTbodyRef} className="[&>tr>td]:py-1.5 [&>tr>td]:px-1" onFocusCapture={(e) => { const tr = e.target.closest?.("tr[data-row-index]"); if (tr) virtualRows.noteFocus(Number(tr.dataset.rowIndex)); }}>
+                {virtualRows.win.topSpacer > 0 && (<tr aria-hidden="true"><td colSpan={12} style={{ height: virtualRows.win.topSpacer, padding: 0, border: 0 }} /></tr>)}
+                {form.items.slice(virtualRows.win.start, virtualRows.win.end).map((it, sliceIdx) => { const i = virtualRows.win.start + sliceIdx; return (
                   <RetailInvoiceRow
                     key={it.id}
                     it={it}
@@ -2851,7 +2849,8 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
                     onFocusRow={onFocusRow}
                     onSubstitute={onSubstitute}
                   />
-                ))}
+                ); })}
+                {virtualRows.win.bottomSpacer > 0 && (<tr aria-hidden="true"><td colSpan={12} style={{ height: virtualRows.win.bottomSpacer, padding: 0, border: 0 }} /></tr>)}
               </tbody>
             </table>
           </div>
