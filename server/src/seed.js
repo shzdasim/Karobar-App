@@ -42,6 +42,46 @@ const PERMISSIONS = [
   "customer.delete",
   "customer.update",
   "customer.view",
+  "distribution.view",
+  "distribution.manage",
+  "distribution.documents.view",
+  "distribution.documents.manage",
+  "phone_upload.view",
+  "phone_upload.manage",
+  "claims.view",
+  "claims.create",
+  "claims.approve",
+  "claims.settle",
+  "recovery.view",
+  "recovery.collect",
+  "distribution.reports.view",
+  "distribution.reports.export",
+  "books.view",
+  "books.close",
+  "dead-stock.view",
+  "dead-stock.action",
+  "gatepass.view",
+  "gatepass.create",
+  "gatepass.pack",
+  "gatepass.issue",
+  "gatepass.close",
+  "gatepass.collect",
+  "gatepass.cancel",
+  "schemes.view",
+  "schemes.declare",
+  "schemes.approve",
+  "schemes.manual-override",
+  "rates.declare",
+  "late_discount.view",
+  "late_discount.create",
+  "late_discount.approve",
+  "period.view",
+  "period.close",
+  "period.unlock",
+  "excel_pack.view",
+  "excel_pack.generate",
+  "excel_pack.share",
+  "urdu_print.view",
   "doctor.create",
   "doctor.delete",
   "doctor.update",
@@ -168,7 +208,6 @@ const PERMISSIONS = [
   "stocktake.finalize",
   "stocktake.update",
   "stocktake.view",
-  "system.view",
   "server.view",
   "server.manage",
   "sqlite-import.manage",
@@ -222,6 +261,14 @@ const PERMISSIONS = [
   "stock-adjustment.update",
   "supplier.import",
   "supplier.view",
+  "supplier.create",
+  "supplier.update",
+  "brand.import",
+  "category.import",
+  "customer.import",
+  "product.import",
+  "storage-location.create",
+  "expense-category.create",
   "whatsapp.view"
 ];
 
@@ -297,18 +344,26 @@ async function main() {
     } else {
       const [r] = await conn.query("SELECT id FROM users WHERE email = 'admin@example.com'");
       adminId = r[0].id;
-      // Ensure the password is the known bcrypt hash (in case an old hash exists)
-      await conn.query("UPDATE users SET password = ? WHERE id = ?", [hash, adminId]);
+      // Fix (seed re-run hazard): NEVER reset an existing admin's
+      // password. Re-running seed/setup on a live shop must keep the
+      // owner's password exactly as it is.
     }
     await conn.query(
       "INSERT IGNORE INTO model_has_roles (role_id, model_type, model_id) VALUES (?, 'App\\Models\\User', ?)",
       [adminRoleId, adminId]
     );
 
-    // Default settings row (id 1)
-    await conn.query(
-      "INSERT IGNORE INTO settings (id) VALUES (1)"
-    );
+    // Default settings row (id 1). Fresh installs carry an explicit
+    // business_mode with grandfathered = 0 so Distribution stays a paid
+    // add-on; legacy rows (business_mode NULL) derive + grandfather on
+    // first read. Guarded: an unmigrated settings table has no columns.
+    try {
+      await conn.query(
+        "INSERT IGNORE INTO settings (id, business_mode, distribution_grandfathered) VALUES (1, 'both', 0)"
+      );
+    } catch (_) {
+      await conn.query("INSERT IGNORE INTO settings (id) VALUES (1)");
+    }
 
     // Default theme (active)
     const [t] = await conn.query("SELECT id FROM theme_settings WHERE is_active = 1 LIMIT 1");
@@ -325,7 +380,7 @@ async function main() {
     }
 
     await conn.commit();
-    console.log('seed done: admin user id=' + adminId + ', role id=' + adminRoleId + ', permissions=' + PERMISSIONS.length);
+    console.log('seed done: admin user id=' + adminId + ', role id=' + adminRoleId + ', permissions=' + new Set(PERMISSIONS).size);
   } catch (e) {
     await conn.rollback();
     throw e;

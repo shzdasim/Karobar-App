@@ -395,6 +395,10 @@ async function resolveShareContext(type, params) {
           channel: inv.sale_type || 'retail',
           partyLabel: 'Customer', partyName: ctx.recipient_name,
           partyPhone: ctx.recipient_phone, partyAddress: inv.c_address || inv.patient_address || '',
+          partyLicenceLine: (inv.sale_type === 'wholesale' && Number((ctx.setting || {}).distribution_print_licence_ntn ?? 1) !== 0)
+            ? [inv.customer_licence_no ? `Drug Licence No: ${inv.customer_licence_no}` : '',
+               inv.customer_ntn ? `NTN: ${inv.customer_ntn}` : ''].filter(Boolean).join(' \u2022 ')
+            : '',
           statusText: inv.status === 'reversed' ? 'REVERSED' : '',
           meta: [
             ['Date', dateOnly(inv.date)],
