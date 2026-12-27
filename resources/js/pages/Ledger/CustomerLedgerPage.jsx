@@ -12,6 +12,7 @@ import RecordPaymentModal from "@/components/RecordPaymentModal.jsx";
 import PaymentHistoryModal from "@/components/PaymentHistoryModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import DraggableDocument from "@/components/DraggableDocument.jsx";
+import PeriodLockedBadge from "@/components/PeriodLockedBadge.jsx";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
@@ -1286,6 +1287,7 @@ return (
                               {r.entry_type}
                             </span>
                             <span className="text-[10px] text-gray-400">{fmtDate(r.entry_date)}</span>
+                            <PeriodLockedBadge record={r} />
                             {pending && (
                               <span className="text-[10px] font-semibold text-amber-600 dark:text-amber-400">unsaved</span>
                             )}

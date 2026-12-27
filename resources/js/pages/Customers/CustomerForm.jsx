@@ -13,6 +13,8 @@ import { getReactSelectStyles } from "@/components/ExpiryReturnPolicyFields.jsx"
 import ProductSearchInput from "@/components/ProductSearchInput.jsx";
 import { useTheme } from "@/context/ThemeContext";
 import { ATL_STATUSES } from "@/utils/advanceTax.js";
+import DistributionCustomerSection from "@/components/distribution/DistributionCustomerSection.jsx";
+import { useDistributionContext, useDistributionMasters } from "@/components/distribution/useDistribution.js";
 import {
   ALLERGEN_TYPES,
   ALLERGY_SEVERITIES,
@@ -46,6 +48,23 @@ const REFILL_CYCLE_OPTIONS = [
   { value: "monthly", label: "Monthly (Every 30 Days)", days: 30 },
   { value: "custom", label: "Custom Interval (Days)", days: null },
 ];
+
+const DISTRIBUTION_FIELDS = [
+  "distribution_customer_type", "proprietor_name", "landmark", "mobile",
+  "contact_person", "contact_mobile", "town_id", "area_id", "area_name",
+  "distribution_salesman_id", "supply_day", "price_list",
+  "drug_licence_no", "drug_licence_category", "drug_licence_expiry",
+  "registration_no", "registration_expiry", "strn", "cnic", "specialisation",
+];
+
+function distributionFormValues(initialData) {
+  const out = {};
+  for (const field of DISTRIBUTION_FIELDS) {
+    const v = initialData?.[field];
+    out[field] = v === null || v === undefined ? "" : String(v).slice(0, field.endsWith("_expiry") ? 10 : undefined);
+  }
+  return out;
+}
 
 function computeDefaultNextDate(cycle, customDays = 30) {
   const d = new Date();
@@ -137,12 +156,20 @@ export default function CustomerForm({
   const { isDark, theme } = useTheme();
   const formArrowRef = useFormArrowNavigation();
   const primaryColor = theme?.primary_color || "#3b82f6";
+  const distribution = useDistributionContext();
+  const { towns: distributionTowns, salesmen: distributionSalesmen } =
+    useDistributionMasters(distribution.hasDistribution);
+  const [pendingDocuments, setPendingDocuments] = useState({});
 
   const [form, setForm] = useState({
     name: initialData?.name || "",
     phone: initialData?.phone || "",
     email: initialData?.email || "",
     address: initialData?.address || "",
+    // Module 4 Urdu printing (optional; empty = English on Urdu bill)
+    urdu_name: initialData?.urdu_name || "",
+    urdu_address: initialData?.urdu_address || "",
+    print_language: initialData?.print_language || "",
     date_of_birth: (initialData?.date_of_birth || "").slice(0, 10),
     pregnancy_status: initialData?.pregnancy_status || "",
     tax_status: initialData?.tax_status || "unregistered",
@@ -166,6 +193,7 @@ export default function CustomerForm({
       initialData?.next_refill_date || computeDefaultNextDate("monthly"),
     reminder_language: initialData?.reminder_language || "english",
     regular_notes: initialData?.regular_notes || "",
+    ...distributionFormValues(initialData),
   });
 
   const [regularItems, setRegularItems] = useState(() =>
@@ -295,6 +323,9 @@ export default function CustomerForm({
         phone: initialData.phone || "",
         email: initialData.email || "",
         address: initialData.address || "",
+        urdu_name: initialData.urdu_name || "",
+        urdu_address: initialData.urdu_address || "",
+        print_language: initialData.print_language || "",
         date_of_birth: (initialData.date_of_birth || "").slice(0, 10),
         pregnancy_status: initialData.pregnancy_status || "",
         tax_status: initialData.tax_status || "unregistered",
@@ -319,6 +350,7 @@ export default function CustomerForm({
           computeDefaultNextDate(initialData.refill_cycle || "monthly"),
         reminder_language: initialData.reminder_language || "english",
         regular_notes: initialData.regular_notes || "",
+        ...distributionFormValues(initialData),
       });
 
       setRegularItems(
@@ -658,7 +690,29 @@ export default function CustomerForm({
       reminder_language: form.reminder_language || "english",
       regular_notes: form.regular_notes || null,
       regular_items: form.is_regular ? filledItems : [],
+      urdu_name: String(form.urdu_name || "").trim() || null,
+      urdu_address: String(form.urdu_address || "").trim() || null,
+      print_language: ["english", "urdu", "both"].includes(form.print_language)
+        ? form.print_language : null,
     };
+
+    if (distribution.hasDistribution) {
+      for (const field of DISTRIBUTION_FIELDS) {
+        const v = form[field];
+        payload[field] =
+          field === "town_id" || field === "area_id" || field === "distribution_salesman_id"
+            ? v === "" || v === null || v === undefined
+              ? null
+              : Number(v)
+            : String(v ?? "").trim() || null;
+      }
+      if (Object.keys(pendingDocuments).length) {
+        payload.pending_documents = pendingDocuments;
+      }
+    } else {
+      // Retail mode: payload exactly as before Module 1.
+      for (const field of DISTRIBUTION_FIELDS) delete payload[field];
+    }
 
     guard.allowLeave(); onSubmit?.(payload);
   };
@@ -773,6 +827,49 @@ export default function CustomerForm({
                 onKeyDown={(e) => focusNext(e, taxStatusSelectRef)}
                 className="w-full h-[38px]"
               />
+            </div>
+
+            <div>
+              <label htmlFor="customer-urdu-name" className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                Urdu Name (optional, for Urdu bill)
+              </label>
+              <GlassInput
+                id="customer-urdu-name" name="urdu_name" type="text" dir="rtl"
+                placeholder="اردو نام — خالی چھوڑیں تو انگریزی نام چھپے گا"
+                value={form.urdu_name}
+                onChange={(e) => setForm((p) => ({ ...p, urdu_name: e.target.value }))}
+                className="w-full h-[38px]"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="customer-urdu-address" className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                Urdu Address (optional)
+              </label>
+              <GlassInput
+                id="customer-urdu-address" name="urdu_address" type="text" dir="rtl"
+                placeholder="اردو پتہ"
+                value={form.urdu_address}
+                onChange={(e) => setForm((p) => ({ ...p, urdu_address: e.target.value }))}
+                className="w-full h-[38px]"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="customer-print-language" className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                Print Language for this Customer
+              </label>
+              <select
+                id="customer-print-language" name="print_language"
+                className="g-input w-full h-[38px] py-2 text-sm"
+                value={form.print_language || ""}
+                onChange={(e) => setForm((p) => ({ ...p, print_language: e.target.value }))}
+              >
+                <option value="">Shop default</option>
+                <option value="english">English</option>
+                <option value="urdu">اردو (Urdu)</option>
+                <option value="both">Both (English + اردو)</option>
+              </select>
             </div>
 
             <div>
@@ -1078,6 +1175,21 @@ export default function CustomerForm({
           </div>
         </fieldset>
 
+        {distribution.hasDistribution && (
+          <DistributionCustomerSection
+            form={form}
+            setForm={setForm}
+            customerId={initialData?.id || null}
+            customerTypes={distribution.customerTypes}
+            doctorLabel={distribution.doctorLabel}
+            warnDays={distribution.warnDays}
+            towns={distributionTowns}
+            salesmen={distributionSalesmen}
+            pendingDocuments={pendingDocuments}
+            onPendingDocumentsChange={setPendingDocuments}
+          />
+        )}
+
         {/* =============================================================== */}
         {/* SECTION 1B: CLINICAL PROFILE (ALLERGIES / AGE / PREGNANCY)    */}
         {/* =============================================================== */}
@@ -1324,7 +1436,7 @@ export default function CustomerForm({
             </label>
           </div>
 
-          {form.is_regular && (
+          {!!form.is_regular && (
             <div className="space-y-5 pt-2 border-t border-emerald-200/60 dark:border-slate-700">
               {/* Refill Frequency Radio Buttons (< 6 options -> visible radio group) */}
               <div>

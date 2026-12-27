@@ -69,7 +69,8 @@ export default function CreatePurchaseInvoice() {
           (remount so both tax-ON and legacy-OFF forms pick it up);
           the human still reviews and presses Save — never auto-posts. */}
       {purchaseOcrEnabled && !orderId && (
-        <PurchaseOcrPanel onApply={(data) => { setInitialData(data); setFormKey((k) => k + 1); }} />
+        <PurchaseOcrPanel onApply={(data) => { setInitialData(data); setFormKey((k) => k + 1); }}
+          initialResult={location.state?.phoneUploadOcrResult || null} />
       )}
       <PurchaseInvoiceForm key={`${orderId || "new"}-${formKey}`} initialData={initialData} onSubmit={handleSubmit} />
     </div>

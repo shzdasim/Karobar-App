@@ -59,7 +59,7 @@ export default function EditCustomer() {
     }
     try {
       setSaving(true);
-      const { allergies = [], ...customerPayload } = payload;
+      const { allergies = [], pending_documents: _pendingDocuments, ...customerPayload } = payload;
       await axios.put(`/api/customers/${id}`, customerPayload);
       try {
         await axios.put(`/api/customers/${id}/allergies`, { allergies });
@@ -124,7 +124,7 @@ export default function EditCustomer() {
               <span>View Details</span>
             </Link>
 
-            {customer?.is_regular && (
+            {!!customer?.is_regular && (
               <button
                 type="button"
                 onClick={() => setReminderOpen(true)}

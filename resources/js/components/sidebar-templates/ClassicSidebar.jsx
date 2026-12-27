@@ -1,7 +1,7 @@
 // resources/js/components/sidebar-templates/ClassicSidebar.jsx
 import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { IconHome as HomeIcon, IconChevronLeft as ChevronLeftIcon, IconChevronRight as ChevronRightIcon, IconChevronDown as ChevronDownIcon, IconBuildingStore as BuildingStorefrontIcon, IconUsers as UsersIcon, IconLayoutGrid as Squares2X2Icon, IconTag as TagIcon, IconShieldCheck as ShieldCheckIcon, IconRefresh as ArrowPathIcon, IconBox as CubeIcon, IconClipboardList as ClipboardDocumentListIcon, IconArrowBackUp as ArrowUturnLeftIcon, IconFileInvoice as DocumentCurrencyDollarIcon, IconArrowBackUp as ArrowUturnDownIcon, IconClipboardCheck as ClipboardDocumentCheckIcon, IconArrowsExchange as ArrowsRightLeftIcon, IconCash as BanknotesIcon, IconFlask as BeakerIcon, IconChartBar as ChartBarIcon, IconSettings as Cog6ToothIcon, IconUsersGroup as UserGroupIcon, IconKey as KeyIcon, IconShoppingCart as ShoppingCartIcon, IconUserPlus as UserPlusIcon, IconTruck as TruckIcon, IconCoin as CurrencyDollarIcon, IconClipboard as ClipboardDocumentIcon, IconFileText as DocumentTextIcon, IconCalculator as CalculatorIcon, IconClipboardList as ReportIcon, IconClock as ClockIcon, IconHandStop as HandRaisedIcon, IconServer as ServerIcon, IconQrcode as QrCodeIcon, IconMessages as ChatBubbleLeftRightIcon, IconBuildingBank as BuildingLibraryIcon, IconShieldExclamation as ShieldExclamationIcon, IconSearch as MagnifyingGlassIcon, IconX as XMarkIcon, IconPlus as PlusIcon, IconStar as StarOutlineIcon, IconBolt as BoltIcon, IconMapPin as MapPinIcon, IconArrowsMaximize as ArrowsPointingOutIcon, IconArrowsMinimize as ArrowsPointingInIcon, IconLock as LockClosedIcon, IconLockOpen as LockOpenIcon, IconBook as BookOpenIcon, IconPrinter as PrinterIcon, IconUpload as ArrowUpTrayIcon, IconShoppingBag as ShoppingBagIcon, IconStar as StarSolidIcon, IconSparkles as SparklesIcon } from "@tabler/icons-react";
+import { IconHome as HomeIcon, IconChevronLeft as ChevronLeftIcon, IconChevronRight as ChevronRightIcon, IconChevronDown as ChevronDownIcon, IconBuildingStore as BuildingStorefrontIcon, IconUsers as UsersIcon, IconLayoutGrid as Squares2X2Icon, IconTag as TagIcon, IconShieldCheck as ShieldCheckIcon, IconRefresh as ArrowPathIcon, IconBox as CubeIcon, IconClipboardList as ClipboardDocumentListIcon, IconArrowBackUp as ArrowUturnLeftIcon, IconFileInvoice as DocumentCurrencyDollarIcon, IconArrowBackUp as ArrowUturnDownIcon, IconClipboardCheck as ClipboardDocumentCheckIcon, IconArrowsExchange as ArrowsRightLeftIcon, IconCash as BanknotesIcon, IconFlask as BeakerIcon, IconChartBar as ChartBarIcon, IconSettings as Cog6ToothIcon, IconUsersGroup as UserGroupIcon, IconKey as KeyIcon, IconShoppingCart as ShoppingCartIcon, IconUserPlus as UserPlusIcon, IconTruck as TruckIcon, IconCoin as CurrencyDollarIcon, IconClipboard as ClipboardDocumentIcon, IconFileText as DocumentTextIcon, IconCalculator as CalculatorIcon, IconClipboardList as ReportIcon, IconClock as ClockIcon, IconHandStop as HandRaisedIcon, IconServer as ServerIcon, IconQrcode as QrCodeIcon, IconMessages as ChatBubbleLeftRightIcon, IconBuildingBank as BuildingLibraryIcon, IconShieldExclamation as ShieldExclamationIcon, IconSearch as MagnifyingGlassIcon, IconX as XMarkIcon, IconPlus as PlusIcon, IconStar as StarOutlineIcon, IconBolt as BoltIcon, IconMapPin as MapPinIcon, IconArrowsMaximize as ArrowsPointingOutIcon, IconArrowsMinimize as ArrowsPointingInIcon, IconLock as LockClosedIcon, IconLockOpen as LockOpenIcon, IconBook as BookOpenIcon, IconPrinter as PrinterIcon, IconUpload as ArrowUpTrayIcon, IconShoppingBag as ShoppingBagIcon, IconStar as StarSolidIcon, IconSparkles as SparklesIcon, IconRoute as RouteIcon, IconBuilding as BuildingIcon, IconDeviceMobile as DeviceMobileIcon, IconInbox as InboxIcon, IconTools as ToolsIcon, IconPackageOff as PackageOffIcon, IconFileInvoice as FileInvoiceIcon, IconFileSpreadsheet as FileSpreadsheetIcon, IconLanguage as LanguageIcon } from "@tabler/icons-react";
 import { usePermissions } from "@/api/usePermissions";
 import { useCustomerAppOrders } from "@/hooks/useCustomerAppOrders.js";
 import { useTheme } from "@/context/ThemeContext";
@@ -14,6 +14,7 @@ import {
   resolveNavPath,
 } from "@/utils/navigation.js";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
+import { distributionNavSections } from "@/utils/distribution.js";
 import { SidebarNavSkeleton } from "@/components/PageSkeleton.jsx";
 import { focusElement, rovingNextIndex } from "@/utils/keyboardNav.js";
 
@@ -27,6 +28,8 @@ const SECTION_CONFIG = {
   sales: { key: "secondary" },
   purchases: { key: "tertiary" },
   inventory: { key: "primary" },
+  distribution: { key: "secondary" },
+  tools: { key: "tertiary" },
   customers: { key: "secondary" },
   field: { key: "tertiary" },
   finance: { key: "secondary" },
@@ -68,6 +71,21 @@ const NAV_ICONS = {
   cog: Cog6ToothIcon,
   server: ServerIcon,
   sparkles: SparklesIcon,
+  mapPin: MapPinIcon,
+  route: RouteIcon,
+  building: BuildingIcon,
+  deviceMobile: DeviceMobileIcon,
+  inbox: InboxIcon,
+  tools: ToolsIcon,
+  book: BookOpenIcon,
+  packageOff: PackageOffIcon,
+  fileInvoice: FileInvoiceIcon,
+  cash: BanknotesIcon,
+  lock: LockClosedIcon,
+  language: LanguageIcon,
+  fileSpreadsheet: FileSpreadsheetIcon,
+  checklist: ClipboardDocumentCheckIcon,
+  help: BookOpenIcon,
 };
 const navIcon = (name, cls = "w-5 h-5") => {
   const Icon = NAV_ICONS[name] || CubeIcon;
@@ -96,15 +114,67 @@ export default function ClassicSidebar({
   const navigate = useNavigate();
   const { theme } = useTheme();
   const { loading: permsLoading, has } = usePermissions();
-  const { hasWholesale } = useSaleSystem();
   // Customer App desk: open-order badge + new-order alert. The nav
   // entry itself is always visible with permission (Sales);
   // ordering OFF only zeroes the badge/alerts. The hook owns the one
   // 30s poll, like Topbar owns the WhatsApp poll.
   const { openCount: onlineOrdersOpen } = useCustomerAppOrders();
+  const saleSystemCtx = useSaleSystem();
+  const { hasWholesale, hasDistribution, businessModeLabel, addonStatus, trial } = saleSystemCtx;
   const [expiryAlertCount, setExpiryAlertCount] = useState(
     () => Number(window.__karobarExpiryAlertCount || 0)
   );
+  // Phone Upload waiting badge: one light poll, only for users who
+  // can see the inbox (server returns 0 for everyone else).
+  const [phoneUploadWaiting, setPhoneUploadWaiting] = useState(0);
+  // Module 2 claims badge: draft + approved-not-settled waiting count.
+  // Server returns 403 in Retail / without permission -> badge stays 0.
+  const [claimsWaiting, setClaimsWaiting] = useState(0);
+  // Module 3 gatepass badge: booked/packed/issued/out waiting count.
+  // Server returns 403 in Retail / without permission -> badge stays 0.
+  const [gatepassWaiting, setGatepassWaiting] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    const load = () => {
+      import("axios").then(({ default: axios }) =>
+        axios.get("/api/distribution/gatepasses/pending-count")
+          .then(({ data }) => {
+            if (alive) setGatepassWaiting(Number(data?.pending_count || 0));
+          })
+          .catch(() => { if (alive) setGatepassWaiting(0); }));
+    };
+    load();
+    const id = setInterval(load, 60000);
+    return () => { alive = false; clearInterval(id); };
+  }, []);
+  useEffect(() => {
+    let alive = true;
+    const load = () => {
+      import("axios").then(({ default: axios }) =>
+        axios.get("/api/distribution/claims/summary")
+          .then(({ data }) => {
+            if (alive) setClaimsWaiting(
+              Number(data?.totals?.draft_count || 0) +
+              Number(data?.totals?.approved_not_settled_count || 0));
+          })
+          .catch(() => { if (alive) setClaimsWaiting(0); }));
+    };
+    load();
+    const id = setInterval(load, 60000);
+    return () => { alive = false; clearInterval(id); };
+  }, []);
+  useEffect(() => {
+    let alive = true;
+    const load = () => {
+      import("axios").then(({ default: axios }) =>
+        axios.get("/api/phone-upload/waiting-count")
+          .then(({ data }) => { if (alive) setPhoneUploadWaiting(Number(data?.waiting_count || 0)); })
+          .catch(() => {}));
+    };
+    load();
+    const id = setInterval(load, 30000);
+    return () => { alive = false; clearInterval(id); };
+  }, []);
 
   // Favorites state persisted in localStorage
   const [favorites, setFavorites] = useState(() => {
@@ -120,11 +190,11 @@ export default function ClassicSidebar({
   const [expandedSections, setExpandedSections] = useState(() => {
     try {
       const saved = localStorage.getItem(EXPANDED_SECTIONS_STORAGE_KEY);
-      if (saved) return JSON.parse(saved);
+      if (saved) { const parsed = JSON.parse(saved); return { distribution: true, ...parsed }; }
     } catch {
       /* ignore */
     }
-    return { favorites: true, ...NAV_DEFAULT_EXPANDED };
+    return { favorites: true, distribution: true, ...NAV_DEFAULT_EXPANDED };
   });
 
   // Track which collapsed panels have finished their exit transition so we can set `hidden`
@@ -159,9 +229,12 @@ export default function ClassicSidebar({
   // Menu definition lives in utils/navigation.js — shared with the
   // Glass dock More menu so grouping never drifts. Here we only
   // attach this shell's icon elements.
+  // Distribution Module 1: retail / no add-on returns NAV_SECTIONS
+  // untouched; Distribution or Both (add-on entitled only) reshapes
+  // labels and adds the DISTRIBUTION section (utils/distribution.js).
   const rawSections = useMemo(
     () =>
-      NAV_SECTIONS.map((section) => ({
+      distributionNavSections(NAV_SECTIONS, saleSystemCtx).map((section) => ({
         key: section.key,
         name: section.name,
         icon: navIcon(section.icon, "w-4 h-4"),
@@ -170,7 +243,8 @@ export default function ClassicSidebar({
           icon: navIcon(item.icon),
         })),
       })),
-    []
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [saleSystemCtx.businessMode, saleSystemCtx.distributionEntitled]
   );
 
   // Tab-aware: split hub entries (e.g. Customers vs Doctors on
@@ -489,6 +563,24 @@ export default function ClassicSidebar({
             )}
           </div>
 
+          {!effectiveCollapsed && hasDistribution && (
+            <Link
+              to="/settings?tab=business-mode"
+              data-business-mode-chip
+              title="Business Mode — change in Settings (Ctrl+Alt+M)"
+              className="mt-2.5 block rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-slate-500/8 dark:bg-slate-800/70 px-2.5 py-2 text-xs leading-snug text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600"
+            >
+              <span className="block font-semibold">Business Mode</span>
+              <span className="font-bold text-[#0e7490] dark:text-cyan-300">{businessModeLabel}</span>
+              <span> · {addonStatus === "trial"
+                ? `Free trial${trial?.day ? ` (day ${trial.day} of ${trial.of_days || 30})` : ""}`
+                : addonStatus === "grace" ? "Add-on grace period"
+                : addonStatus === "read_only" ? "Add-on read-only"
+                : addonStatus === "grandfathered" ? "Included for your shop"
+                : "Add-on active"}</span>
+            </Link>
+          )}
+
           {/* Quick Filter Input & Expand/Collapse All */}
           {!effectiveCollapsed && (
             <div className="mt-2.5 flex items-center gap-1.5">
@@ -804,6 +896,24 @@ export default function ClassicSidebar({
                                         title={`${onlineOrdersOpen} customer order(s) awaiting action`}
                                       >
                                         {onlineOrdersOpen > 99 ? "99+" : onlineOrdersOpen}
+                                      </span>
+                                    )}
+                                  {item.badge === "gatepass" &&
+                                    gatepassWaiting > 0 && (
+                                      <span data-gatepass-badge className="workspace-nav-badge ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-white shrink-0">
+                                        {gatepassWaiting}
+                                      </span>
+                                    )}
+                                  {item.badge === "claims" &&
+                                    claimsWaiting > 0 && (
+                                      <span data-claims-badge className="workspace-nav-badge ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-white shrink-0">
+                                        {claimsWaiting}
+                                      </span>
+                                    )}
+                                  {item.badge === "phoneUpload" &&
+                                    phoneUploadWaiting > 0 && (
+                                      <span data-phone-upload-badge className="workspace-nav-badge ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-white shrink-0">
+                                        {phoneUploadWaiting}
                                       </span>
                                     )}
                                 </span>

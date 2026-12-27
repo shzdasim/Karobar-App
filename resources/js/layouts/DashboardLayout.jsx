@@ -189,6 +189,11 @@ export default function DashboardLayout({ children }) {
     "/user-demands": "User Demands",
     "/user-demands/create": "Request Product",
     "/settings": "Settings",
+    "/distribution/towns": "Towns & Areas",
+    "/distribution/salesmen": "Salesmen & Routes",
+    "/distribution/companies": "Companies (Principals)",
+    "/phone-upload": "Phone Upload",
+    "/phone-upload/inbox": "Upload Inbox",
     "/reports": "Reports",
     "/users": "Users",
     "/users/create": "Add User",
@@ -265,6 +270,20 @@ export default function DashboardLayout({ children }) {
   useEffect(() => {
     document.title = `${pageTitle} - ${appName || "Karobar-App"}`;
   }, [pageTitle, appName]);
+
+  // Ctrl+Alt+M opens Settings -> Business Mode from anywhere
+  // (Distribution Module 1 design). Ctrl+Alt is the app-wide safe
+  // chord; plain Ctrl+M / Alt+M are left alone.
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.ctrlKey && e.altKey && !e.metaKey && e.key?.toLowerCase() === "m") {
+        e.preventDefault();
+        navigate("/settings?tab=business-mode");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [navigate]);
 
   // Close mobile sidebar and floating dock on route change
   useEffect(() => {

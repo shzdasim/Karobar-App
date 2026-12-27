@@ -33,7 +33,36 @@ export default function CreateCustomer() {
     }
     try {
       setSaving(true);
-      await axios.post("/api/customers", payload);
+      const { pending_documents: pendingDocuments = {}, allergies = [], ...customerPayload } = payload;
+      const { data } = await axios.post("/api/customers", customerPayload);
+      const newId = data?.id ?? data?.customer?.id;
+      if (newId && allergies.length) {
+        try {
+          await axios.put(`/api/customers/${newId}/allergies`, { allergies });
+        } catch {
+          toast.error(
+            "Customer created, but the allergy profile could not be saved — open Edit Customer to save it again."
+          );
+        }
+      }
+      // Optional distribution documents staged on the create form upload
+      // now that the customer exists; a failure never undoes the customer.
+      if (newId && Object.keys(pendingDocuments).length) {
+        for (const [slot, file] of Object.entries(pendingDocuments)) {
+          try {
+            const body = new FormData();
+            body.append("file", file);
+            body.append("slot", slot);
+            await axios.post(`/api/customers/${newId}/documents`, body, {
+              headers: { "Content-Type": "multipart/form-data" },
+            });
+          } catch {
+            toast.error(
+              "Customer created, but a document could not be uploaded — open Edit Customer to upload it again."
+            );
+          }
+        }
+      }
       toast.success("Customer created");
       navigate("/customers");
     } catch (err) {
