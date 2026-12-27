@@ -1,7 +1,13 @@
 'use strict';
-// QR phone capture for purchase-invoice OCR.
+// QR phone capture sessions (purchase-invoice OCR + customer
+// document upload, Distribution Module 1). One session store, two
+// targets: the default invoice target (multi-page, OCR finish) and
+// a customer-document target {type:'customer-document', customerId,
+// slot} (single file, document limits, stored on finish — see
+// routes/documentCapture.js). Security is identical for both.
 // Desktop (logged in) creates a short-lived session -> QR encodes
 // https://<LAN-IP>:<capture-port>/api/purchase-ocr/capture/<token>
+// (document target: /api/document-capture/<token>)
 // (HTTPS because iPhone Safari HTTPS-Only refuses plain HTTP LAN
 // URLs; see services/purchaseOcr/captureHttps.js) -> phone browser
 // (no app, no login) opens it, desktop approves the phone (6-digit
@@ -52,6 +58,8 @@ function pickLanIp(interfaces) {
 
 function createSession({
   userId = null, supplierId = null, port = 3444, scheme = 'https', now = Date.now(),
+  target = null, capturePath = '/api/purchase-ocr/capture',
+  maxPages = MAX_PAGES, maxPageBytes = MAX_PAGE_BYTES, allowedMimes = null,
 } = {}) {
   sweep(now);
   const id = crypto.randomUUID();
@@ -63,7 +71,11 @@ function createSession({
     code,
     userId,
     supplierId,
-    status: 'waiting', // waiting|phone_connected|approved|receiving|ocr|done|error|cancelled|expired
+    target, // null = invoice OCR; {type:'customer-document',customerId,slot}
+    maxPages,
+    maxPageBytes,
+    allowedMimes, // null = any sniffed type (invoice); document = jpg/png/pdf
+    status: 'waiting', // waiting|phone_connected|approved|receiving|ocr|saving|done|error|cancelled|expired
     pages: [], // {name,mime,buffer,sha256}
     totalBytes: 0,
     phoneKey: null, // cookie value of the one approved/pending phone
@@ -79,7 +91,7 @@ function createSession({
   sessions.set(id, session);
   byTokenHash.set(session.tokenHash, id);
   const host = pickLanIp();
-  const url = host ? `${scheme}://${host}:${port}/api/purchase-ocr/capture/${token}` : null;
+  const url = host ? `${scheme}://${host}:${port}${capturePath}/${token}` : null;
   return { session, token, url, host, addresses: lanAddresses() };
 }
 
@@ -89,7 +101,7 @@ function sweep(now = Date.now()) {
     // NEVER expire mid-read (2026-12-24: 2 photos, ~5 min OCR,
     // desktop said "Phone capture ended" while phone said Done).
     // The 5-minute window only limits joining/uploading.
-    if (s.status === 'ocr') continue;
+    if (s.status === 'ocr' || s.status === 'saving') continue;
     if (['done', 'error'].includes(s.status)) {
       if (now > (s.finishedAt || s.expiresAt) + RESULT_RETENTION_MS) {
         sessions.delete(s.id);
@@ -113,7 +125,7 @@ function sweep(now = Date.now()) {
 // restarts the join/upload window, so a slow photo session is not
 // cut off at 5 minutes from QR creation.
 function touch(session, now = Date.now()) {
-  if (session && !['ocr', 'done', 'error', 'expired', 'cancelled'].includes(session.status)) {
+  if (session && !['ocr', 'saving', 'done', 'error', 'expired', 'cancelled'].includes(session.status)) {
     session.expiresAt = Math.max(session.expiresAt, now + SESSION_TTL_MS);
   }
 }
@@ -127,12 +139,37 @@ function beginOcr(session, now = Date.now()) {
 }
 
 function finishOcr(session, { result = null, error = null } = {}, now = Date.now()) {
+  finishSession(session, { result, error }, now);
+}
+
+// Document target: storing the file owns the session like OCR does —
+// it must never expire mid-save.
+function beginSaving(session) {
+  session.status = 'saving';
+  session.error = null;
+}
+
+// Terminal state. killToken (document target) removes the token the
+// moment the document is stored/failed: the QR is strictly one-time,
+// a reused token gets 410. Desktop still polls by session id. The
+// invoice target keeps its token for the phone result poll.
+function finishSession(session, { result = null, error = null, killToken = false } = {}, now = Date.now()) {
   session.result = result;
   session.error = error;
   session.status = error ? 'error' : 'done';
   session.finishedAt = now;
   session.progress = null;
   session.pages = [];
+  session.totalBytes = 0;
+  if (killToken) byTokenHash.delete(session.tokenHash);
+}
+
+// Document retake before Send: drop the held file so the new photo
+// replaces it (still one file, still the approved phone only).
+function clearPages(session) {
+  session.pages = [];
+  session.totalBytes = 0;
+  if (session.status === 'receiving') session.status = 'approved';
 }
 
 function getById(id, now = Date.now()) {
@@ -155,6 +192,7 @@ function publicStatus(session) {
     pages_received: session.pages.length,
     pages_total: session.pagesTotal || session.pages.length,
     progress: session.progress,
+    target: session.target || null,
     ocr_started_at: session.ocrStartedAt ? new Date(session.ocrStartedAt).toISOString() : null,
     expires_at: new Date(session.expiresAt).toISOString(),
     error: session.error,
@@ -206,7 +244,7 @@ function sniffType(buffer) {
 }
 
 function addPage(session, phoneKey, { name = 'invoice-photo.jpg', buffer } = {}) {
-  if (!session || ['expired', 'cancelled', 'done', 'error', 'ocr'].includes(session.status)) {
+  if (!session || ['expired', 'cancelled', 'done', 'error', 'ocr', 'saving'].includes(session.status)) {
     return { ok: false, status: 410, message: 'This QR code is no longer accepting photos.' };
   }
   if (session.phoneKey !== phoneKey) {
@@ -218,11 +256,16 @@ function addPage(session, phoneKey, { name = 'invoice-photo.jpg', buffer } = {})
   if (!Buffer.isBuffer(buffer) || !buffer.length) {
     return { ok: false, status: 422, message: 'Photo is empty. Please take it again.' };
   }
-  if (buffer.length > MAX_PAGE_BYTES) {
-    return { ok: false, status: 422, message: 'Photo is larger than 15MB.' };
+  const maxPageBytes = session.maxPageBytes || MAX_PAGE_BYTES;
+  if (buffer.length > maxPageBytes) {
+    return { ok: false, status: 422,
+      message: `Photo is larger than ${Math.round(maxPageBytes / (1024 * 1024))}MB.` };
   }
-  if (session.pages.length >= MAX_PAGES) {
-    return { ok: false, status: 422, message: `Maximum ${MAX_PAGES} pages per invoice.` };
+  const maxPages = session.maxPages || MAX_PAGES;
+  if (session.pages.length >= maxPages) {
+    return { ok: false, status: 422,
+      message: maxPages === 1 ? 'Only one document photo is accepted.'
+        : `Maximum ${maxPages} pages per invoice.` };
   }
   if (session.totalBytes + buffer.length > MAX_TOTAL_BYTES) {
     return { ok: false, status: 422, message: 'Photos are too large together. Send fewer pages.' };
@@ -234,6 +277,9 @@ function addPage(session, phoneKey, { name = 'invoice-photo.jpg', buffer } = {})
         /^(heic|heix|hevc|mif1|mif2|msf1|heim|heis|hevm|hevs)$/.test(brand)) {
       return { ok: false, status: 422, message: 'This is an iPhone HEIC photo and could not be converted. Please choose the photo again, or set iPhone Camera format to Most Compatible.' };
     }
+    return { ok: false, status: 422, message: 'Only JPG/PNG photos or PDF are accepted.' };
+  }
+  if (session.allowedMimes && !session.allowedMimes.includes(mime)) {
     return { ok: false, status: 422, message: 'Only JPG/PNG photos or PDF are accepted.' };
   }
   const safeName = String(name).replace(/[^\w.\- ]+/g, '_').slice(0, 80) || 'invoice-photo.jpg';
@@ -253,9 +299,8 @@ module.exports = {
   SESSION_TTL_MS, MAX_PAGES, MAX_PAGE_BYTES,
   lanAddresses, pickLanIp, createSession, getById, getByToken,
   publicStatus, phoneConnect, approve, cancel, addPage, sniffType,
-  touch, beginOcr, finishOcr, RESULT_RETENTION_MS,
+  touch, beginOcr, finishOcr, beginSaving, finishSession, clearPages, RESULT_RETENTION_MS,
   _sessions: sessions,
 };
 
 // Retrigger release build (runner infra).
-// Retrigger City release build (runner infra).

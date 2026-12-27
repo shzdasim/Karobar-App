@@ -108,9 +108,21 @@ async function ensureCaptureHttps(handler, ipAddresses = [], { port = CAPTURE_HT
   }
 }
 
+// Start (or reuse) the capture HTTPS listener for the current LAN
+// IPs, serving the shared phone-capture app (invoice + document
+// routes, whitelist inside it). Returns {port, certs, addresses};
+// throws when the port cannot bind (caller falls back to HTTP QR).
+async function ensureCaptureListener(handler) {
+  const capture = require('./captureSessions');
+  const addresses = capture.lanAddresses();
+  const out = await ensureCaptureHttps(handler, addresses.map((a) => a.ip));
+  return { ...out, addresses };
+}
+
 module.exports = {
   CAPTURE_HTTPS_PORT,
   ensureCaptureHttps,
+  ensureCaptureListener,
   stopCaptureHttps,
   captureHttpsStatus,
 };

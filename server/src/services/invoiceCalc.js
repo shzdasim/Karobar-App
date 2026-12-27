@@ -339,7 +339,9 @@ async function calculateAndValidateSale(data, user, discountOverride = false) {
       if (!(unitCost > 0)) continue;
       const billShare = netBase > 0 ? billDiscAmt * (ci.sub_total / netBase) : 0;
       const lineNet = r2(ci.sub_total - billShare);
-      const outUnits = ci.quantity + ci.bonus;
+      // Module 3: scheme bonus units are company-funded (claimable), so
+      // they do not count against the below-purchase guard; manual bonus does.
+      const outUnits = ci.quantity + ci.bonus - Math.min(ci.bonus, Number(ci._scheme_bonus_units) || 0);
       const lineCost = r2(outUnits * unitCost);
       if (lineNet < lineCost - 0.01) {
         const product = products.get(ci.product_id);

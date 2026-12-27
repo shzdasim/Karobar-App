@@ -120,6 +120,57 @@ const EXCLUDED = [
   [null, rx('^/api/image-finder(/.*)?$'), 'metadata', 'product/brand image finder: human-approved image metadata, no money/stock change'],
   // Notifications / preferences / demands.
   [null, rx('^/api/(notifications|preferences|user-demands)(/.*)?$'), 'metadata', 'UI state/demands'],
+  // Distribution Module 1 master data + customer documents.
+  [null, rx(`^/api/distribution/(towns|areas|salesmen|companies)(/${ID})?$`), 'master-data', 'distribution reference data CRUD; no money/stock'],
+  [null, rx(`^/api/customers/${ID}/documents(/${ID})?$`), 'metadata', 'customer licence/NTN document slots; no money/stock'],
+  // Distribution Module 2: claims are drafts until settle/apply/cancel
+  // (covered); saved reports + claim documents are metadata; dead-stock
+  // actions create drafts/exports only.
+  [null, rx('^/api/distribution/claims(/expiry-generate)?$'), 'draft', 'claim draft create/generate; money posts at covered settle'],
+  ['PUT', rx(`^/api/distribution/claims/${ID}$`), 'draft', 'claim draft absolute update; money posts at covered settle'],
+  [null, rx(`^/api/distribution/claims/${ID}/(send|internal-approve|approve|reject)$`), 'draft', 'claim workflow transitions; no ledger/money movement'],
+  [null, rx(`^/api/distribution/claims/${ID}/documents(/${ID})?$`), 'metadata', 'claim document attachments; no money/stock'],
+  [null, rx(`^/api/distribution/reports/saved(/${ID})?$`), 'metadata', 'saved report definitions'],
+  ['POST', rx('^/api/distribution/dead-stock/action$'), 'draft', 'dead-stock drafts/export; money/stock only via later covered posts'],
+  // Distribution Module 3: gatepass pack/out + backorder cancel move
+  // no stock (deducted on invoice) and no money; create/freight/issue/
+  // close/cancel can post freight/collection/returns and are covered.
+  [null, rx(`^/api/distribution/gatepasses/${ID}/(pack|out)$`), 'draft', 'gatepass packing/dispatch workflow; stock deducted on invoice, never here'],
+  ['POST', rx(`^/api/distribution/backorders/${ID}/cancel$`), 'draft', 'backorder workflow cancel; no money/stock'],
+  [null, rx(`^/api/distribution/schemes(/${ID})?$`), 'master-data', 'scheme declarations; applied at covered sale create'],
+  [null, rx(`^/api/distribution/schemes/${ID}/(approve|reject)$`), 'master-data', 'scheme declaration workflow; applied at covered sale create'],
+  ['POST', rx('^/api/distribution/schemes/report/raise-claim$'), 'draft', 'raises a draft company claim; money posts at covered settle'],
+  ['POST', rx(`^/api/distribution/late-discounts/${ID}/reject$`), 'draft', 'late-discount reject; no credit posted'],
+  ['POST', rx(`^/api/distribution/late-discounts/${ID}/raise-claim$`), 'draft', 'raises a draft company claim; customer credit already posted once'],
+  // Distribution Module 4: period/year close+unlock are admin locks
+  // (permission/PIN guarded, audited); excel pack is generate/share.
+  [null, rx('^/api/distribution/(periods/[^/]+/(close|unlock)|years/\\d+/close)$'), 'admin', 'period/year lock admin; no money movement itself'],
+  [null, rx('^/api/distribution/excel-pack/(preview|download)$'), 'admin', 'principal excel pack generate; log row only'],
+  [null, rx('^/api/distribution/excel-pack/share/(email|whatsapp)$'), 'messaging', 'principal excel pack sharing'],
+  // Distribution Module 5: trial/setup are licence admin.
+  [null, rx('^/api/distribution/module5/(trial/start|setup)$'), 'admin', 'distribution add-on trial/setup admin'],
+  // Phone Upload hub: pairing is identity plane (QR + 6-digit code +
+  // desktop approve, manager-only, audited); uploads land in the
+  // inbox and move no money — invoice approval opens OCR review,
+  // documents fill slots; the purchase invoice post itself is covered.
+  [null, rx('^/api/phone-upload/phone/pair$'), 'identity-admin', 'phone pairing request; code + desktop approve, rate-limited'],
+  [null, rx(`^/api/phone-upload/(pairing/(new-qr|${ID}/(approve|reject))|phones/${ID})$`), 'identity-admin', 'phone pairing admin; manager-only, audited'],
+  [null, rx(`^/api/phone-upload/phone/uploads(/${ID}/(files|finish))?$`), 'own-mechanism', 'paired-phone upload to inbox; approval-gated, no money'],
+  ['POST', rx('^/api/phone-upload/intent$'), 'metadata', 'phone section pre-fill shortcut'],
+  [null, rx(`^/api/phone-upload/inbox/${ID}/(approve|reject)$`), 'own-mechanism', 'inbox approve opens OCR review / fills document slot; invoice post covered'],
+  // Document capture (customer licence/NTN QR sessions): token-gated
+  // upload + desktop approve into a document slot; no money/stock.
+  [null, rx('^/api/document-capture/[^/]+/(upload|finish)$'), 'own-mechanism', 'token-gated document capture upload'],
+  [null, rx(`^/api/customers/${ID}/documents/capture-session(/${ID}/approve)?$`), 'own-mechanism', 'document capture session + desktop approve into slot'],
+  ['DELETE', rx(`^/api/customers/${ID}/documents/capture-session/${ID}$`), 'own-mechanism', 'document capture session cancel'],
+  // Purchase OCR: scan/capture produce a review draft only — money
+  // and stock move at the covered purchase-invoice post. Alias/learn
+  // are supplier-name metadata; model download/warmup/setup are admin.
+  [null, rx('^/api/purchase-ocr/(capture/[^/]+/(upload|finish)|capture-session|scan|scan-jobs|prefill)$'), 'draft', 'OCR scan/capture review draft; purchase post covered'],
+  [null, rx(`^/api/purchase-ocr/(capture-session/${ID}/approve|scan-jobs/${ID}/(pages|start))$`), 'draft', 'OCR capture approve / scan-job workflow; purchase post covered'],
+  [null, rx(`^/api/purchase-ocr/(capture-session|scan-jobs)/${ID}$`), 'draft', 'OCR session/job cancel'],
+  [null, rx('^/api/purchase-ocr/(alias|learn)$'), 'metadata', 'supplier alias/template learning; no money/stock'],
+  [null, rx('^/api/purchase-ocr/(smart-download|smart-model|capture-setup-info|warmup)$'), 'admin', 'OCR model/setup admin; no money/stock'],
 ];
 
 function classifyRoute(method, concretePath) {
@@ -138,7 +189,7 @@ function classifyRoute(method, concretePath) {
 function enumerateRoutes(rootDir = path.join(__dirname, '..', '..', '..')) {
   const indexSrc = fs.readFileSync(path.join(rootDir, 'server/src/index.js'), 'utf8');
   const mounts = [];
-  for (const m of indexSrc.matchAll(/app\.use\('([^']+)',\s*require\('\.\/routes\/([A-Za-z]+)'\)\)/g)) {
+  for (const m of indexSrc.matchAll(/app\.use\('([^']+)',\s*require\('\.\/routes\/([A-Za-z0-9]+)'\)\)/g)) {
     mounts.push({ prefix: m[1], file: m[2] });
   }
   const routes = [];
@@ -163,6 +214,18 @@ function enumerateRoutes(rootDir = path.join(__dirname, '..', '..', '..')) {
     if (file === 'terminals') {
       for (const action of ['authorize', 'block', 'unblock', 'revoke']) {
         push('POST', `/api/terminals/:id/${action}`, file);
+      }
+    }
+    if (file === 'distributionModule2') {
+      // Template-literal loop routes: claims send/internal-approve/approve/reject.
+      for (const action of ['send', 'internal-approve', 'approve', 'reject']) {
+        push('POST', `/api/distribution/claims/:id/${action}`, file);
+      }
+    }
+    if (file === 'distributionModule3') {
+      // Template-literal loop routes: schemes approve/reject.
+      for (const action of ['approve', 'reject']) {
+        push('POST', `/api/distribution/schemes/:id/${action}`, file);
       }
     }
     if (file === 'imageFinder') {

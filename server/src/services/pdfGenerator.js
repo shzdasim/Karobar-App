@@ -321,6 +321,7 @@ function buildSharePdfBuffer(meta, ctx) {
         doc.font('Helvetica-Bold').fontSize(small).fillColor('#000000');
         if (printDoc.partyPhone) doc.text(`Ph: ${printDoc.partyPhone}`, { width: pageW });
         if (!isMinimal && printDoc.partyAddress) drawText(String(printDoc.partyAddress), margin, doc.y, pageW, { fontSize: small });
+        if (printDoc.partyLicenceLine) drawText(String(printDoc.partyLicenceLine), margin, doc.y, pageW, { fontSize: small });
         doc.fillColor('#000000');
       }
       if (printDoc.statusText) {

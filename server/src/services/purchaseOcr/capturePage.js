@@ -3,11 +3,22 @@
 // LAN may have no internet), big plain English labels, native
 // camera via <input capture="environment">. Served over HTTPS from
 // the shop computer (iPhone Safari refuses plain HTTP LAN pages).
-function capturePageHtml({ code }) {
+// kind 'invoice' (default, multi-page OCR) or 'document' (single
+// customer licence/NTN document, stored on Send — no OCR). Same
+// page, same native camera; only wording, endpoint base and the
+// finish behaviour differ.
+function capturePageHtml({ code, kind = 'invoice', label = '' }) {
+  const doc = kind === 'document';
+  const base = doc ? '/api/document-capture/' : '/api/purchase-ocr/capture/';
+  const safeLabel = String(label || 'Document').replace(/[<>&"]/g, '');
+  const title = doc ? `Send ${safeLabel} Photo` : 'Send Invoice Photo';
+  const sub = doc
+    ? `Send the ${safeLabel.toLowerCase()} photo to the shop computer. It will be saved on the customer record.`
+    : 'Send the supplier invoice photo to the shop computer.';
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Send Invoice Photo — Karobar</title>
+<title>${title} — Karobar</title>
 <style>
 body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;padding:20px;background:#f0fdfa;color:#134e4a}
 h1{font-size:22px;margin:0 0 4px}.sub{color:#3f6212;margin:0 0 16px}
@@ -20,32 +31,34 @@ button:disabled{opacity:.45}
 #thumbs img{width:72px;height:72px;object-fit:cover;border-radius:10px;border:2px solid #99f6e4}
 input[type=file]{display:none}
 </style></head><body>
-<h1>Send Invoice Photo</h1>
-<p class="sub">Send the supplier invoice photo to the shop computer.</p>
+<h1>${title}</h1>
+<p class="sub">${sub}</p>
 <p>Check this code on the computer:</p>
 <div class="code" id="code">${code}</div>
 <p id="status">Waiting for approval on the computer…</p>
 <div id="thumbs"></div>
 <button id="cameraBtn" disabled>Take Photo</button>
 <button id="galleryBtn" class="secondary" disabled>Choose from Gallery or PDF</button>
-<button id="sendBtn" disabled>Send</button>
+<button id="sendBtn" disabled>${doc ? 'Send Document' : 'Send'}</button>
 <input id="camera" type="file" accept="image/*" capture="environment">
-<input id="gallery" type="file" accept="image/*,.pdf,application/pdf" multiple>
+<input id="gallery" type="file" accept="image/*,.pdf,application/pdf"${doc ? '' : ' multiple'}>
 <p style="margin-top:20px;font-size:14px"><a href="/api/purchase-ocr/capture-setup" target="_blank" rel="noopener" style="color:#0f766e">Remove the security warning next time (one-time setup)</a></p>
 <script>
 var token = location.pathname.split('/').pop();
+var BASE = '${base}';
+var DOC = ${doc ? 'true' : 'false'};
 var pages = 0, approved = false;
 var statusEl = document.getElementById('status');
 function setStatus(t){ statusEl.textContent = t; }
 function poll(){
-  fetch('/api/purchase-ocr/capture/' + token + '/status', {credentials:'same-origin'})
+  fetch(BASE + token + '/status', {credentials:'same-origin'})
     .then(readJson)
     .then(function(d){
       if (d.approved && !approved) {
         approved = true;
         document.getElementById('cameraBtn').disabled = false;
         document.getElementById('galleryBtn').disabled = false;
-        setStatus('Approved. Take a photo of the invoice now.');
+        setStatus(DOC ? 'Approved. Take a clear photo of the document now.' : 'Approved. Take a photo of the invoice now.');
       }
       if (!approved) setTimeout(poll, 1500);
     })
@@ -107,8 +120,10 @@ function prepare(file){
 function upload(file){
   setStatus('Sending photo…');
   return prepare(file).then(function(body){
-    var name = (file.name || 'invoice-photo').replace(/\.(heic|heif)$/i, '.jpg');
-    return fetch('/api/purchase-ocr/capture/' + token + '/upload?name=' + encodeURIComponent(name), {
+    var name = (file.name || (DOC ? 'document-photo' : 'invoice-photo')).replace(/\.(heic|heif)$/i, '.jpg');
+    if (DOC && body && body.type === 'image/jpeg') name = name.replace(/\.[^.]+$/, '') + '.jpg';
+    if (DOC && body && body.type === 'image/png') name = name.replace(/\.[^.]+$/, '') + '.png';
+    return fetch(BASE + token + '/upload?name=' + encodeURIComponent(name), {
       method:'POST', credentials:'same-origin',
       headers:{'Content-Type':'application/octet-stream'}, body:body
     }).then(readJson);
@@ -120,7 +135,8 @@ function upload(file){
       document.getElementById('thumbs').appendChild(img);
     }
     document.getElementById('sendBtn').disabled = pages === 0;
-    setStatus('Page ' + pages + ' received. Add more pages, or press Send.');
+    setStatus(DOC ? 'Photo received. Press Send Document, or take the photo again to replace it.'
+      : 'Page ' + pages + ' received. Add more pages, or press Send.');
   }).catch(function(e){ setStatus(e.message + ' Please try again.'); });
 }
 function onPick(input){
@@ -131,7 +147,7 @@ function onPick(input){
 document.getElementById('camera').onchange = function(){ onPick(this); };
 document.getElementById('gallery').onchange = function(){ onPick(this); };
 function pollResult(){
-  fetch('/api/purchase-ocr/capture/' + token + '/status', {credentials:'same-origin'})
+  fetch(BASE + token + '/status', {credentials:'same-origin'})
     .then(readJson)
     .then(function(d){
       if (d.status === 'done') { setStatus('Done. Please check the invoice on the computer.'); return; }
@@ -146,10 +162,20 @@ function pollResult(){
 }
 document.getElementById('sendBtn').onclick = function(){
   this.disabled = true;
-  setStatus('The computer is reading the invoice…');
-  fetch('/api/purchase-ocr/capture/' + token + '/finish', {method:'POST', credentials:'same-origin'})
+  setStatus(DOC ? 'Sending document…' : 'The computer is reading the invoice…');
+  fetch(BASE + token + '/finish', {method:'POST', credentials:'same-origin'})
     .then(function(r){ return r.json().then(function(d){ if(!r.ok) throw new Error(d.message || 'Failed'); return d; }); })
-    .then(function(){ pollResult(); })
+    .then(function(){
+      if (DOC) {
+        // Document finish is synchronous and the QR is one-time:
+        // no result poll (the token is already dead).
+        document.getElementById('cameraBtn').disabled = true;
+        document.getElementById('galleryBtn').disabled = true;
+        setStatus('Done. The document is saved on the customer record. You can close this page.');
+        return;
+      }
+      pollResult();
+    })
     .catch(function(e){ setStatus(e.message); document.getElementById('sendBtn').disabled = false; });
 };
 </script></body></html>`;
@@ -207,4 +233,8 @@ ol{padding-left:22px}li{margin:8px 0;font-size:16px}
 </body></html>`;
 }
 
-module.exports = { capturePageHtml, captureErrorHtml, captureSetupHtml };
+function documentCapturePageHtml({ code, label }) {
+  return capturePageHtml({ code, kind: 'document', label });
+}
+
+module.exports = { capturePageHtml, documentCapturePageHtml, captureErrorHtml, captureSetupHtml };
