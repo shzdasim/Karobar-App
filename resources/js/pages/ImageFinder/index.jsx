@@ -585,7 +585,7 @@ export function ImageFinderBatch({ embedded = false } = {}) {
           <button type="button" className={btnGhost} onClick={() => loadBatch({ resetExclude: true })} disabled={loading || Boolean(busy)}>
             Start over
           </button>
-          <Link to="/products?tab=settings" className={btnGhost}>
+          <Link to="/settings?tab=products" className={btnGhost}>
             <Cog6ToothIcon className="w-4 h-4" /> Settings
           </Link>
         </div>
@@ -611,7 +611,7 @@ export function ImageFinderBatch({ embedded = false } = {}) {
             before searching — the default no-API chain needs no key, no signup
             and no setup.
           </p>
-          <Link to="/products?tab=settings" className={`${btn} bg-amber-600 hover:bg-amber-700 text-white`}>
+          <Link to="/settings?tab=products" className={`${btn} bg-amber-600 hover:bg-amber-700 text-white`}>
             Open Image Finder settings
           </Link>
         </div>

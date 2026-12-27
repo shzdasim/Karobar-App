@@ -229,7 +229,7 @@ export default function ShareDocumentModal({
               <p>{error.message}</p>
               {error.settingsLink ? (
                 <a
-                  href="/whatsapp?tab=settings"
+                  href="/settings?tab=whatsapp"
                   className="mt-1 inline-block font-semibold text-emerald-700 underline hover:text-emerald-800 dark:text-emerald-300 dark:hover:text-emerald-200"
                 >
                   Open WhatsApp Settings

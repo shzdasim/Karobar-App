@@ -28,9 +28,10 @@ test('encryption card: two-step setup, recovery once, honest warnings', () => {
   ]) assert.ok(card.includes(label), label);
 });
 
-test('backups page: card in schedule tab, badge, restore secret gated', () => {
+test('backup encryption card in Settings Backup tab; restore secret gated on Backups page', () => {
   const page = read('resources/js/pages/Backups/Index.jsx');
-  assert.ok(page.includes('BackupEncryptionCard'));
+  assert.ok(!page.includes('BackupEncryptionCard'), 'configuration moved to Settings');
+  assert.ok(read('resources/js/components/settings/BackupScheduleSetting.jsx').includes('BackupEncryptionCard'));
   assert.ok(page.includes('Encrypted'));
   assert.ok(page.includes('backupToRestore.encrypted &&'));
   assert.ok(page.includes('Backup password or recovery key'));

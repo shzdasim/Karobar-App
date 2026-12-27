@@ -4,7 +4,7 @@ import axios from "axios";
 import Select from "react-select";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import toast from "react-hot-toast";
-import { IconCirclePlus as PlusCircleIcon, IconUpload as ArrowUpTrayIcon, IconLayoutGrid as Squares2X2Icon, IconRefresh as ArrowPathIcon, IconBox as CubeIcon, IconAlertTriangle as ExclamationTriangleIcon, IconX as XMarkIcon, IconPhoto as PhotoIcon, IconSettings as CogIcon } from "@tabler/icons-react";
+import { IconCirclePlus as PlusCircleIcon, IconUpload as ArrowUpTrayIcon, IconLayoutGrid as Squares2X2Icon, IconRefresh as ArrowPathIcon, IconBox as CubeIcon, IconAlertTriangle as ExclamationTriangleIcon, IconX as XMarkIcon, IconPhoto as PhotoIcon } from "@tabler/icons-react";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { hasShortcutModifier } from "@/utils/shortcutRegistry.js";
 
@@ -22,16 +22,15 @@ import RowActionsMenu from "@/components/RowActionsMenu.jsx";
 import { BarcodeIcon, DeleteIcon, EditIcon, HomeIssueIcon } from "@/components/ActionIcons.jsx";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import useRovingTabs from "@/hooks/useRovingTabs.js";
+import SettingsGearLink from "@/components/settings/SettingsGearLink.jsx";
 
 // Product Images tab: the existing Image Finder batch queue, embedded.
 // Lazy so the products list does not pay for it until the tab is opened.
 const ProductImagesBatch = lazy(() =>
   import("../ImageFinder/index.jsx").then((m) => ({ default: m.ImageFinderBatch }))
 );
-// Settings tab beside Products: pharmacy/Rx, stickers, refills, image finder.
-const ProductSettingsTab = lazy(() =>
-  import("@/components/settings/ModuleSettingsPanel.jsx")
-);
+// Product settings live in Settings -> Products & Pharmacy (gear
+// button in the tab bar); old ?tab=settings links redirect there.
 
 /** ---- helpers ---- */
 // Helper to determine text color based on background brightness
@@ -79,14 +78,17 @@ export default function ProductsIndex() {
   // search filters
   const [search, setSearch] = useState("");
 
-  // Tabs: Products | Product Images | Settings (?tab=images|settings;
-  // /image-finder redirects here)
+  // Tabs: Products | Product Images (?tab=images; /image-finder
+  // redirects here). Old ?tab=settings goes to Settings.
   const [searchParams] = useSearchParams();
-  const activeTab = ["images", "settings"].includes(searchParams.get("tab"))
-    ? searchParams.get("tab")
-    : "products";
+  const activeTab = searchParams.get("tab") === "images" ? "images" : "products";
   const isImagesTab = activeTab === "images";
-  const isSettingsTab = activeTab === "settings";
+  useEffect(() => {
+    if (searchParams.get("tab") === "settings") {
+      navigate("/settings?tab=products", { replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
 
   // Low-stock filter (enabled via /products?low_stock=1)
   const [lowStockOnly, setLowStockOnly] = useState(() => searchParams.get("low_stock") === "1");
@@ -400,7 +402,7 @@ useEffect(() => {
     || has("brand.view") || has("brand.update"));
   const switchTab = (tab) => {
     const sp = new URLSearchParams(searchParams);
-    if (tab === "images" || tab === "settings") sp.set("tab", tab);
+    if (tab === "images") sp.set("tab", tab);
     else sp.delete("tab");
     const qs = sp.toString();
     navigate(`/products${qs ? `?${qs}` : ""}`);
@@ -410,7 +412,6 @@ useEffect(() => {
       {[
         ["products", "Products", CubeIcon],
         ["images", "Product Images", PhotoIcon],
-        ["settings", "Settings", CogIcon],
       ].map(([value, label, Icon]) => (
         <button
           key={value}
@@ -429,6 +430,7 @@ useEffect(() => {
           <Icon className="w-4 h-4" /> {label}
         </button>
       ))}
+      <SettingsGearLink tab="products" label="Product Settings" />
       {isImagesTab && (
         <span className="text-xs font-semibold text-gray-500 dark:text-slate-400">
           Find missing product &amp; brand images in batches of 20 — nothing applies until you accept a batch.
@@ -438,16 +440,6 @@ useEffect(() => {
   );
 
   if (permsLoading) return <div className="p-6">Loading…</div>;
-  if (isSettingsTab) {
-    return (
-      <div className="products-page">
-        {tabsBar}
-        <Suspense fallback={<div className="p-6 text-sm font-semibold">Loading Product Settings…</div>}>
-          <ProductSettingsTab module="products" />
-        </Suspense>
-      </div>
-    );
-  }
   if (isImagesTab) {
     return (
       <div className="products-page">

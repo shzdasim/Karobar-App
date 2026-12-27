@@ -1,43 +1,98 @@
 import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
 import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 import { useEffect, useRef, useState, useMemo, lazy, Suspense } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
-
-// Perf Batch 5: no FilePond import in the shell — GeneralSetting (the
-// only tab rendering it) registers the same plugins itself.
-
 import { usePermissions } from "@/api/usePermissions.js";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import PageSkeleton from "@/components/PageSkeleton.jsx";
 import useRovingTabs from "@/hooks/useRovingTabs.js";
 import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
-import { GlassCard } from "@/components/Glass.jsx";
 import {
-  SETTINGS_FIELD_GROUPS,
   defaultSettingsForm,
   mapSettingsResponse,
   buildSettingsFormData,
 } from "@/components/settings/settingsForm.js";
+import {
+  settingsTabs,
+  buildSettingsSearchIndex,
+  searchSettings,
+  OLD_SETTINGS_HASHES,
+} from "@/components/settings/settingsCatalog.js";
+import {
+  IconDownload as ArrowDownOnSquareIcon, IconSettings as CogIcon,
+  IconPrinter as PrinterIcon, IconFileText as DocumentTextIcon,
+  IconMenu2 as Bars3Icon, IconShoppingCart as ShoppingCartIcon,
+  IconKey as KeyIcon, IconBook as BookOpenIcon,
+  IconSearch as MagnifyingGlassIcon, IconBuildingStore as StoreIcon,
+  IconTruckDelivery as TruckIcon, IconPill as PillIcon,
+  IconBrandWhatsapp as WhatsAppIcon, IconMapPin as MapPinIcon,
+  IconCalculator as CalculatorIcon, IconMail as MailIcon,
+  IconSparkles as SparklesIcon, IconServer as ServerIcon,
+} from "@tabler/icons-react";
 
-import { IconDownload as ArrowDownOnSquareIcon, IconSettings as CogIcon, IconPrinter as PrinterIcon, IconFileText as DocumentTextIcon, IconMenu2 as Bars3Icon, IconShoppingCart as ShoppingCartIcon, IconKey as KeyIcon, IconFlask as BeakerIcon, IconBook as BookOpenIcon, IconSearch as MagnifyingGlassIcon } from "@tabler/icons-react";
+// One comprehensive Settings page (Malik, 2026-12-27): every module
+// setting is back here, in top tabs as before, with a search bar that
+// finds any setting. Module pages keep operations + a gear button
+// deep-linking to their tab (/settings?tab=whatsapp). Old #hash links
+// and old module-tab URLs land on the right tab. Zero behaviour
+// change: same components, keys, defaults, save APIs and permissions
+// — each tab's Save posts only that tab's fields (settingsCatalog.js
+// is the field-by-field map; components with their own save, like
+// WhatsApp and Backup schedule, keep it and are excluded from the
+// page Save so nothing stale can clobber them).
+// Business Mode / Distribution Sales arrive with the paid Distribution
+// add-on module (Phase 1): they will slot in beside Sales — no tab is
+// shown for a module that does not exist yet.
+const INCLUDE_CITY_CUSTOMER_APP = false; // city-pharmacy branch: true
 
-// Setting tab components — lazy (Perf Batch 5): opening Settings parses
-// only the shell + the active tab, not all eleven tabs. Tab ids, hash
-// routing, search and roving-tab keyboard behaviour are unchanged.
 const GeneralSetting = lazy(() => import("@/components/settings/GeneralSetting.jsx"));
-const ThemeSetting = lazy(() => import("@/components/settings/ThemeSetting.jsx"));
-const UserManual = lazy(() => import("@/pages/UserManual.jsx"));
-const LicenseSetting = lazy(() => import("@/components/settings/LicenseSetting.jsx"));
+const SaleSystemSetting = lazy(() => import("@/components/settings/SaleSystemSetting.jsx"));
+const LoyaltySetting = lazy(() => import("@/components/settings/LoyaltySetting.jsx"));
+const InsuranceSetting = lazy(() => import("@/components/settings/InsuranceSetting.jsx"));
+const HomeUseSetting = lazy(() => import("@/components/settings/HomeUseSetting.jsx"));
+const PrinterSetting = lazy(() => import("@/components/settings/PrinterSetting.jsx"));
+const DocumentSharingSetting = lazy(() => import("@/components/settings/DocumentSharingSetting.jsx"));
+const PurchaseTaxFieldsSetting = lazy(() => import("@/components/settings/PurchaseTaxFieldsSetting.jsx"));
+const PurchaseOcrSetting = lazy(() => import("@/components/settings/PurchaseOcrSetting.jsx"));
+const PharmacyClinicalSetting = lazy(() => import("@/components/settings/PharmacyClinicalSetting.jsx"));
+const RefillSetting = lazy(() => import("@/components/settings/RefillSetting.jsx"));
+const ImageFinderSetting = lazy(() => import("@/components/settings/ImageFinderSetting.jsx"));
+const ExpiryWarningSetting = lazy(() => import("@/components/settings/ExpiryWarningSetting.jsx"));
+const WhatsAppSettingsTab = lazy(() => import("@/components/WhatsAppSettingsTab.jsx"));
+const TrackingSettings = lazy(() => import("@/pages/FieldForce/TrackingSettings.jsx"));
+const AdvanceTaxSetting = lazy(() => import("@/components/settings/AdvanceTaxSetting.jsx"));
+const ZakatSetting = lazy(() => import("@/components/settings/ZakatSetting.jsx"));
+const FbrSetting = lazy(() => import("@/components/settings/FbrSetting.jsx"));
 const SmtpSetting = lazy(() => import("@/components/settings/SmtpSetting.jsx"));
+const CubeAiSetting = lazy(() => import("@/components/settings/CubeAiSetting.jsx"));
+const OperatorPinSetting = lazy(() => import("@/components/settings/OperatorPinSetting.jsx"));
+const ServerDashboard = lazy(() => import("@/pages/ServerDashboard.jsx"));
+const BackupScheduleSetting = lazy(() => import("@/components/settings/BackupScheduleSetting.jsx"));
+const SqliteImportPage = lazy(() => import("@/pages/SqliteImportPage.jsx"));
+const ThemeSetting = lazy(() => import("@/components/settings/ThemeSetting.jsx"));
+const LicenseSetting = lazy(() => import("@/components/settings/LicenseSetting.jsx"));
+const UserManual = lazy(() => import("@/pages/UserManual.jsx"));
+// CITY-CUSTOMER-APP-IMPORT
 
-// Helper to determine text color based on background brightness
+const TAB_ICONS = {
+  general: StoreIcon, sales: ShoppingCartIcon, purchases: TruckIcon,
+  products: PillIcon, printing: PrinterIcon, whatsapp: WhatsAppIcon,
+  "customer-app": ShoppingCartIcon, bookers: MapPinIcon, tax: CalculatorIcon,
+  smtp: MailIcon, ai: SparklesIcon, security: KeyIcon, backup: ServerIcon,
+  navigation: Bars3Icon, license: DocumentTextIcon, "user-manual": BookOpenIcon,
+};
+
+// Tabs whose fields the page Save posts. WhatsApp / Backup / Bookers /
+// Customer App / License / Help save through their own components.
+const PAGE_SAVE_TABS = new Set([
+  "general", "sales", "purchases", "products", "printing",
+  "tax", "smtp", "ai", "security", "navigation",
+]);
+
 const getContrastText = (hexColor) => {
-  // WCAG 2.1 relative-luminance ink choice (shared contract: saturated
-  // fill + ink are one pair). The old YIQ 0.5 threshold put white text on
-  // saturated blue/green fills below AA (e.g. #5B7CFA, #F43F5E).
   const hex = String(hexColor || "#2563eb").replace("#", "");
   const lin = (i) => {
     const v = (parseInt(hex.substring(i, i + 2), 16) || 0) / 255;
@@ -45,362 +100,186 @@ const getContrastText = (hexColor) => {
   };
   const luminance = 0.2126 * lin(0) + 0.7152 * lin(2) + 0.0722 * lin(4);
   const onWhite = 1.05 / (luminance + 0.05);
-  const onDark = (luminance + 0.05) / 0.0559; // #111827 luminance + 0.05
+  const onDark = (luminance + 0.05) / 0.0559;
   return onWhite >= onDark ? "#ffffff" : "#111827";
 };
 
-// Settings tabs live in ONE horizontal bar on top (all screen sizes — no
-// sidebar). Order is deliberate: everyday shop setup first, then documents,
-// compliance/access, then system. Ids are the URL hashes and must never
-// change (old links like #printer, #license keep working via
-// resolveHashDestination below; #whatsapp redirects to the WhatsApp
-// page's Settings tab, where connection setup now lives alone).
-// `keywords` power the settings search.
-// Global Settings keeps ONLY shop-wide settings (Malik, 2026-12-24).
-// Module settings live in a Settings tab beside their module:
-//   Sale Invoices -> Settings (sale mode, loyalty, insurance, Home Use,
-//     printing & PDF sharing)
-//   Purchase Invoices -> Settings (purchase tax fields, invoice scanning)
-//   Products -> Settings (pharmacy/Rx, stickers, refills, image finder)
-//   Finance -> Tax & FBR (FBR, Advance Tax 236H, Zakat)
-//   Users -> Security (operator PIN)
-//   WhatsApp -> Settings (connection, business profile)
-//   Backups & Data -> Backup & Server; AI Assistant = sidebar page
-// Old hashes (#sale, #printer, #fbr, ...) redirect to the module tab,
-// and settings search below still finds every moved setting.
-const SETTING_GROUPS = [
-  {
-    groupLabel: "Shop",
-    items: [
-      { id: "general", label: "Business Profile", subtitle: "Business identity, contact & logo", icon: CogIcon,
-        keywords: "store shop name logo address phone contact drug licence license ntn strn bank qr profile identity" },
-      { id: "smtp", label: "Email (SMTP)", subtitle: "Send invoice PDFs by email", icon: DocumentTextIcon,
-        keywords: "email smtp mail send pdf invoice host port username password" },
-    ],
-  },
-  {
-    groupLabel: "System",
-    items: [
-      { id: "navigation", label: "Appearance", subtitle: "Navigation layout, colors & mode", icon: Bars3Icon,
-        keywords: "appearance theme dark light mode colour color navigation sidebar layout display" },
-      { id: "license", label: "License", subtitle: "Activation & machine binding", icon: DocumentTextIcon,
-        keywords: "license licence activation key machine binding plan expiry" },
-      { id: "user-manual", label: "Help", subtitle: "In-app documentation & guides", icon: BookOpenIcon,
-        keywords: "help manual guide training documentation how to tutorial" },
-    ],
-  },
-];
-
-// Settings that moved beside their module — search finds them here and
-// jumps to the module's Settings tab; old #hash links redirect there.
-const MOVED_SETTINGS = [
-  { id: "sale", label: "Sales & POS", where: "Sale Invoices → Settings", to: "/sale-invoices?tab=settings",
-    keywords: "sales pos retail wholesale currency rupee shop type industry billing counter loyalty points rewards redeem earn customer insurance tpa claim copay payer policy home personal use drawings family staff sample hu" },
-  { id: "printer", label: "Printing & PDF Sharing", where: "Sale Invoices → Settings", to: "/sale-invoices?tab=settings",
-    keywords: "print printer thermal receipt a4 template paper width margin calibration label pdf sharing share document send closing note" },
-  { id: "purchase", label: "Purchase Tax Fields & Invoice Scanning", where: "Purchase Invoices → Settings", to: "/purchase-invoices?tab=settings",
-    keywords: "purchase tax fields gst further fed wht ocr scan photo invoice scanning" },
-  { id: "pharmacy_clinical", label: "Pharmacy & Compliance", where: "Products → Settings", to: "/products?tab=settings",
-    keywords: "pharmacy rx prescription enforcement controlled doctor patient sticker dosage cold chain fridge interaction clinical compliance allergy allergies pregnancy refill reminder chronic repeat medicine image finder photo picture brand logo missing" },
-  { id: "fbr", label: "Tax & FBR", where: "Finance → Tax & FBR", to: "/finance?tab=tax-fbr",
-    keywords: "tax fbr fiscal fiscalization digital invoicing pos ntn strn hs code scenario sync 236h advance tax atl filer cpr withholding zakat" },
-  { id: "operator-pin", label: "Users & Security", where: "Users → Security", to: "/access-control?tab=security",
-    keywords: "users security operator pin staff password code discount void drawer permission" },
-  { id: "whatsapp", label: "WhatsApp", where: "WhatsApp → Settings", to: "/whatsapp?tab=settings",
-    keywords: "whatsapp connection qr business profile message" },
-  { id: "server-dashboard", label: "Backup & Server", where: "Backups & Data → Backup & Server", to: "/data-management?tab=server",
-    keywords: "backup restore database system server sessions diagnostics terminals storage import export pairing" },
-  { id: "cube", label: "AI Assistant", where: "AI Assistant (sidebar)", to: "/ai-assistant",
-    keywords: "ai assistant cube groq gemini provider model api key copilot" },
-];
-
-const ALL_TABS = SETTING_GROUPS.flatMap((g) => g.items);
-
-function resolveHashDestination(rawHash) {
-  const hash = String(rawHash || "")
-    .replace("#", "")
-    .trim()
-    .toLowerCase();
-  // Moved module settings: old links land on the module's Settings tab.
-  const moved = MOVED_SETTINGS.find((m) => m.id === hash);
-  if (moved) return { redirect: moved.to };
-  if (hash === "email") {
-    return { tab: "smtp" };
+function resolveRequestedTab(searchParams) {
+  const fromQuery = (searchParams.get("tab") || "").toLowerCase();
+  if (fromQuery) return OLD_SETTINGS_HASHES[fromQuery] || fromQuery;
+  if (typeof window !== "undefined" && window.location.hash) {
+    const hash = window.location.hash.replace("#", "").trim().toLowerCase();
+    if (hash) return OLD_SETTINGS_HASHES[hash] || hash;
   }
-  if (hash === "sharing" || hash === "pdf" || hash === "print-previews") {
-    return { redirect: "/sale-invoices?tab=settings" };
-  }
-  if (ALL_TABS.some((t) => t.id === hash)) {
-    return { tab: hash };
-  }
-  return null;
+  return "general";
 }
 
 export default function Setting() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { tabListProps, tabProps } = useRovingTabs();
   const formArrowRef = useFormArrowNavigation();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const { isDark, theme } = useTheme();
+  const { loading: permsLoading, canFor, has } = usePermissions();
 
-  const resolvedDest = resolveHashDestination(
-    typeof window !== "undefined" ? window.location.hash : ""
-  );
-  const initialDest =
-    resolvedDest && !resolvedDest.redirect
-      ? resolvedDest
-      : { tab: "general" };
+  const allTabs = useMemo(
+    () => settingsTabs({ includeCity: INCLUDE_CITY_CUSTOMER_APP }), []);
+  const visibleTabs = useMemo(() => {
+    if (permsLoading) return allTabs;
+    return allTabs.filter((t) => t.perms.some((p) => has(p)));
+  }, [allTabs, permsLoading, has]);
 
-  const [activeTab, setActiveTab] = useState(initialDest.tab);
-  
+  const [activeTab, setActiveTab] = useState(() => resolveRequestedTab(searchParams));
   const [settingsSearch, setSettingsSearch] = useState("");
+  const [searchCursor, setSearchCursor] = useState(0);
+  const [pendingHighlight, setPendingHighlight] = useState(null);
+  const searchInputRef = useRef(null);
+
+  const can = useMemo(
+    () => (typeof canFor === "function" ? canFor("setting") : { view: false, update: false }),
+    [canFor]
+  );
 
   const selectSettingsTab = (id, el) => {
     setActiveTab(id);
-    if (typeof window !== "undefined") {
-      window.history.replaceState(null, "", `#${id}`);
-    }
+    navigate(`/settings?tab=${id}`, { replace: true });
     el?.scrollIntoView?.({ behavior: "smooth", inline: "center", block: "nearest" });
   };
 
-  // Search filters the top tab bar by label, subtitle, group and keywords.
-  const searchQuery = settingsSearch.trim().toLowerCase();
-  const visibleSettingGroups = SETTING_GROUPS.map((group) => ({
-    ...group,
-    items: group.items.filter(
-      (item) =>
-        !searchQuery ||
-        `${item.label} ${item.subtitle} ${group.groupLabel} ${item.keywords || ""}`
-          .toLowerCase()
-          .includes(searchQuery)
-    ),
-  })).filter((group) => group.items.length > 0);
-  const firstSearchMatch = visibleSettingGroups[0]?.items[0] || null;
-  // Moved module settings also match search and jump to their module tab.
-  const movedSearchMatches = searchQuery
-    ? MOVED_SETTINGS.filter((m) =>
-        `${m.label} ${m.where} ${m.keywords}`.toLowerCase().includes(searchQuery)
-      )
-    : [];
-
-  const [form, setForm] = useState(defaultSettingsForm);
-
-  const [files, setFiles] = useState([]);
-
-  // Check for hash changes in URL
+  // Deep-link / old-hash changes while the page is open.
   useEffect(() => {
-    const syncFromHash = () => {
-      const dest = resolveHashDestination(window.location.hash);
-      if (dest?.redirect) {
-        window.location.replace(dest.redirect);
-        return;
-      }
-      if (dest) {
-        setActiveTab(dest.tab);
-      }
-    };
-    syncFromHash();
-    window.addEventListener("hashchange", syncFromHash);
-    return () => window.removeEventListener("hashchange", syncFromHash);
+    const requested = resolveRequestedTab(searchParams);
+    if (requested && requested !== activeTab && allTabs.some((t) => t.id === requested)) {
+      setActiveTab(requested);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
+
+  // Old hash on first load: rewrite to the clean ?tab= URL.
+  useEffect(() => {
+    const hash = window.location.hash.replace("#", "").trim().toLowerCase();
+    const tab = OLD_SETTINGS_HASHES[hash];
+    if (tab && allTabs.some((t) => t.id === tab)) {
+      navigate(`/settings?tab=${tab}`, { replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // License management state
+  useEffect(() => {
+    const syncFromHash = () => {
+      const hash = window.location.hash.replace("#", "").trim().toLowerCase();
+      const tab = OLD_SETTINGS_HASHES[hash];
+      if (tab && allTabs.some((t) => t.id === tab)) selectSettingsTab(tab);
+    };
+    window.addEventListener("hashchange", syncFromHash);
+    return () => window.removeEventListener("hashchange", syncFromHash);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allTabs]);
+
+  // Permission fallback: a tab the user cannot see never renders.
+  useEffect(() => {
+    if (permsLoading || !visibleTabs.length) return;
+    if (!visibleTabs.some((t) => t.id === activeTab)) {
+      setActiveTab(visibleTabs[0].id);
+    }
+  }, [permsLoading, visibleTabs, activeTab]);
+
+  // ---- Search: every setting, permission-filtered ----
+  const searchIndex = useMemo(() => {
+    const index = buildSettingsSearchIndex({ includeCity: INCLUDE_CITY_CUSTOMER_APP });
+    if (permsLoading) return index;
+    return index.filter((e) => e.perms.some((p) => has(p)));
+  }, [permsLoading, has]);
+  const searchResults = useMemo(
+    () => searchSettings(settingsSearch, searchIndex), [settingsSearch, searchIndex]);
+  const shownResults = searchResults.slice(0, 12);
+
+  const openSearchResult = (entry) => {
+    if (!entry) return;
+    setSettingsSearch("");
+    setSearchCursor(0);
+    setPendingHighlight(entry);
+    selectSettingsTab(entry.tab);
+  };
+
+  // Jump to the field: scroll it into view, outline it, focus it.
+  useEffect(() => {
+    if (!pendingHighlight || pendingHighlight.tab !== activeTab) return;
+    let cancelled = false;
+    const timers = [150, 500, 1100, 2000].map((ms) => setTimeout(() => {
+      if (cancelled) return;
+      const root = document.getElementById(`settings-panel-${activeTab}`);
+      if (!root) return;
+      let el = root.querySelector(`[name="${pendingHighlight.key}"]`)
+        || root.querySelector(`#setting-${pendingHighlight.key.replace(/_/g, "-")}`);
+      if (!el) {
+        const words = pendingHighlight.label.toLowerCase()
+          .replace(/\(.*?\)/g, "").split(/[^a-z0-9]+/).filter((w) => w.length > 2);
+        const candidates = root.querySelectorAll("label, h2, h3, .settings-block-title");
+        el = [...candidates].find((c) => {
+          const text = c.textContent.toLowerCase();
+          return words.length && words.every((w) => text.includes(w));
+        }) || null;
+        if (el && el.tagName === "LABEL") {
+          el = el.querySelector("input, select, textarea") || el;
+        }
+      }
+      if (!el) return;
+      cancelled = true;
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      const prevOutline = el.style.outline;
+      const prevOffset = el.style.outlineOffset;
+      el.style.outline = "3px solid var(--color-brand-primary, #0e7490)";
+      el.style.outlineOffset = "3px";
+      setTimeout(() => { el.style.outline = prevOutline; el.style.outlineOffset = prevOffset; }, 2600);
+      if (["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(el.tagName)) {
+        el.focus({ preventScroll: true });
+      }
+      setPendingHighlight(null);
+    }, ms));
+    return () => { cancelled = true; timers.forEach(clearTimeout); };
+  }, [pendingHighlight, activeTab]);
+
+  const [form, setForm] = useState(defaultSettingsForm);
+  const [files, setFiles] = useState([]);
+  const [cubeUsageSummary, setCubeUsageSummary] = useState(null);
   const [licenseStatus, setLicenseStatus] = useState(null);
   const [licenseLoading, setLicenseLoading] = useState(false);
-
-  // Refs for focus & enter navigation
   const storeNameRef = useRef(null);
   const phoneRef = useRef(null);
   const addressRef = useRef(null);
   const saveBtnRef = useRef(null);
 
-  const { loading: permsLoading, canFor } = usePermissions();
-  const can = useMemo(
-    () =>
-      typeof canFor === "function"
-        ? canFor("setting")
-        : {
-            view: false,
-            create: false,
-            update: false,
-            delete: false,
-            import: false,
-            export: false,
-          },
-    [canFor]
-  );
-
-  const themeColors = useMemo(() => {
-    if (!theme) {
-      return {
-        primary: "#3b82f6",
-        primaryHover: "#2563eb",
-        primaryLight: "#dbeafe",
-        secondary: "#8b5cf6",
-        secondaryHover: "#7c3aed",
-        secondaryLight: "#ede9fe",
-        emerald: "#10b981",
-        emeraldHover: "#059669",
-        emeraldLight: "#d1fae5",
-      };
-    }
-    return {
-      primary: theme.primary_color || "#3b82f6",
-      primaryHover: theme.primary_hover || "#2563eb",
-      primaryLight: theme.primary_light || "#dbeafe",
-      secondary: theme.secondary_color || "#8b5cf6",
-      secondaryHover: theme.secondary_hover || "#7c3aed",
-      secondaryLight: theme.secondary_light || "#ede9fe",
-      emerald: theme.success_color || "#10b981",
-      emeraldHover: "#059669",
-      emeraldLight: "#d1fae5",
-    };
-  }, [theme]);
-
+  const themeColors = useMemo(() => ({
+    primary: theme?.primary_color || "#3b82f6",
+    primaryHover: theme?.primary_hover || "#2563eb",
+    primaryLight: theme?.primary_light || "#dbeafe",
+    secondary: theme?.secondary_color || "#8b5cf6",
+    secondaryHover: theme?.secondary_hover || "#7c3aed",
+    secondaryLight: theme?.secondary_light || "#ede9fe",
+    emerald: theme?.success_color || "#10b981",
+    emeraldHover: "#059669",
+    emeraldLight: "#d1fae5",
+  }), [theme]);
   const primaryTextColor = useMemo(
     () => getContrastText(themeColors.primaryHover || themeColors.primary),
-    [themeColors.primary, themeColors.primaryHover]
-  );
-
-  const emeraldTextColor = useMemo(
-    () => getContrastText(themeColors.emeraldHover || themeColors.emerald),
-    [themeColors.emerald, themeColors.emeraldHover]
-  );
-
-  useEffect(() => {
-    if (permsLoading) return;
-    if (!can.view) {
-      setLoading(false);
-      return;
-    }
-    fetchSettings();
-    fetchLicenseStatus();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [permsLoading, can.view]);
-
-  useEffect(() => {
-    if (!loading && can.view && activeTab === "general") {
-      // General tab is a lazy chunk now — retry briefly until it mounts.
-      const timers = [120, 400, 1000].map((ms) =>
-        setTimeout(() => { if (!document.activeElement || document.activeElement === document.body) storeNameRef.current?.focus(); }, ms)
-      );
-      return () => timers.forEach(clearTimeout);
-    }
-  }, [loading, can.view, activeTab]);
-
-  // Alt+S to save
-  useEffect(() => {
-    const handleShortcut = (e) => {
-      if (isAltOrCtrlKey(e, "s")) {
-        e.preventDefault();
-        if (can.update) handleSave();
-        else toast.error("You do not have permission to update settings.");
-      }
-    };
-    window.addEventListener("keydown", handleShortcut);
-    return () => window.removeEventListener("keydown", handleShortcut);
-  }, [form, files, can.update]);
+    [themeColors.primary, themeColors.primaryHover]);
 
   const fetchSettings = async () => {
     try {
       setLoading(true);
       const { data } = await axios.get("/api/settings");
       setForm(mapSettingsResponse(data));
-
-      if (data.logo_url) {
-        setFiles([{ source: data.logo_url, options: { type: "remote" } }]);
-      } else {
-        setFiles([]);
-      }
+      if (data.cube_usage_summary) setCubeUsageSummary(data.cube_usage_summary);
+      setFiles(data.logo_url ? [{ source: data.logo_url, options: { type: "remote" } }] : []);
     } catch (err) {
-      const status = err?.response?.status;
-      if (status === 403)
-        toast.error("You do not have permission to view settings.");
-      else toast.error("Failed to load settings");
+      toast.error(err?.response?.status === 403
+        ? "You do not have permission to view settings."
+        : "Failed to load settings");
     } finally {
       setLoading(false);
-    }
-  };
-
-  const handleChange = (e) => {
-    const { name, value } = e.target;
-    setForm((s) => ({ ...s, [name]: value }));
-  };
-
-  const handleSave = async () => {
-    if (!can.update) {
-      toast.error("You do not have permission to update settings.");
-      return;
-    }
-    try {
-      setSaving(true);
-      const fd = buildSettingsFormData(form, SETTINGS_FIELD_GROUPS.global);
-      if (files.length > 0 && files[0].file) {
-        fd.append("logo", files[0].file);
-      } else if (form.remove_logo) {
-        fd.append("remove_logo", "1");
-      }
-
-      const { data } = await axios.post("/api/settings", fd, {
-        headers: { "Content-Type": "multipart/form-data" },
-      });
-
-      setForm((prev) => ({
-        ...prev,
-        share_paper_size: data?.share_paper_size || prev.share_paper_size || "a4",
-        share_show_logo:
-          data?.share_show_logo !== undefined && data?.share_show_logo !== null
-            ? Boolean(data.share_show_logo)
-            : prev.share_show_logo,
-        logo_url: data?.logo_url || null,
-        remove_logo: false,
-        note: data?.note ?? prev.note,
-        note_en:
-          data?.note_en !== null && data?.note_en !== undefined
-            ? data.note_en
-            : prev.note_en,
-        note_ur:
-          data?.note_ur !== null && data?.note_ur !== undefined
-            ? data.note_ur
-            : prev.note_ur,
-        whatsapp_message_en:
-          data?.whatsapp_message_en !== null &&
-          data?.whatsapp_message_en !== undefined
-            ? data.whatsapp_message_en
-            : prev.whatsapp_message_en,
-        whatsapp_message_ur:
-          data?.whatsapp_message_ur !== null &&
-          data?.whatsapp_message_ur !== undefined
-            ? data.whatsapp_message_ur
-            : prev.whatsapp_message_ur,
-      }));
-
-      toast.success("Settings saved successfully");
-      guard.markClean();
-
-      window.dispatchEvent(new CustomEvent("settingsChanged"));
-
-      if (data.logo_url) {
-        setFiles([{ source: data.logo_url, options: { type: "remote" } }]);
-      } else {
-        setFiles([]);
-      }
-    } catch (error) {
-      if (error.response?.status === 422) {
-        const errors = error.response.data.errors;
-        Object.values(errors).forEach((messages) =>
-          messages.forEach((msg) => toast.error(msg))
-        );
-      } else {
-        const msg =
-          error?.response?.data?.message ||
-          error?.response?.data?.error ||
-          "Failed to save settings";
-        toast.error(msg);
-      }
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -417,24 +296,106 @@ export default function Setting() {
     }
   };
 
+  useEffect(() => {
+    if (permsLoading) return;
+    if (!can.view) { setLoading(false); return; }
+    fetchSettings();
+    fetchLicenseStatus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [permsLoading, can.view]);
+
+  const handleChange = (e) => {
+    const { name, value } = e.target;
+    setForm((s) => ({ ...s, [name]: value }));
+  };
+
+  const activeTabMeta = visibleTabs.find((t) => t.id === activeTab) || visibleTabs[0] || allTabs[0];
+  const pageSaveFields = PAGE_SAVE_TABS.has(activeTabMeta.id) ? activeTabMeta.fields : null;
+
+  const handleSave = async () => {
+    if (!pageSaveFields) return;
+    if (!can.update) {
+      toast.error("You do not have permission to update settings.");
+      return;
+    }
+    try {
+      setSaving(true);
+      const fd = buildSettingsFormData(form, pageSaveFields);
+      if (activeTabMeta.id === "general") {
+        if (files.length > 0 && files[0].file) fd.append("logo", files[0].file);
+        else if (form.remove_logo) fd.append("remove_logo", "1");
+      }
+      const { data } = await axios.post("/api/settings", fd, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      setForm((prev) => ({
+        ...prev,
+        share_paper_size: data?.share_paper_size || prev.share_paper_size || "a4",
+        share_show_logo: data?.share_show_logo !== undefined && data?.share_show_logo !== null
+          ? Boolean(data.share_show_logo) : prev.share_show_logo,
+        logo_url: data?.logo_url || prev.logo_url || null,
+        remove_logo: false,
+        note: data?.note ?? prev.note,
+        note_en: data?.note_en ?? prev.note_en,
+        note_ur: data?.note_ur ?? prev.note_ur,
+        whatsapp_message_en: data?.whatsapp_message_en ?? prev.whatsapp_message_en,
+        whatsapp_message_ur: data?.whatsapp_message_ur ?? prev.whatsapp_message_ur,
+        fbr_bearer_token: "",
+        clear_fbr_bearer_token: false,
+      }));
+      if (data?.cube_usage_summary) setCubeUsageSummary(data.cube_usage_summary);
+      toast.success(`${activeTabMeta.label} settings saved successfully`);
+      guard.markClean();
+      window.dispatchEvent(new CustomEvent("settingsChanged"));
+      if (activeTabMeta.id === "general") {
+        setFiles(data.logo_url ? [{ source: data.logo_url, options: { type: "remote" } }] : []);
+      }
+    } catch (error) {
+      if (error.response?.status === 422 && error.response.data?.errors) {
+        Object.values(error.response.data.errors).forEach((messages) =>
+          messages.forEach((msg) => toast.error(msg)));
+      } else {
+        toast.error(error?.response?.data?.message
+          || error?.response?.data?.error || "Failed to save settings");
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+  const saveRef = useRef(null);
+  saveRef.current = handleSave;
+
+  // Alt+S/Ctrl+S saves the tab; Alt+F and Ctrl+F both focus settings
+  // search (Malik 2026-12-27; Settings page only, never Ctrl+Alt).
+  useEffect(() => {
+    const onKey = (e) => {
+      if (isAltOrCtrlKey(e, "f")) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      } else if (isAltOrCtrlKey(e, "s")) {
+        e.preventDefault();
+        saveRef.current?.();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const guard = useDirtyFormGuard({
     id: "settings",
     label: "Settings",
     value: form,
     setValue: (snap) => { if (snap) setForm((prev) => ({ ...prev, ...snap })); },
-    ready: !loading,
+    ready: !loading && can.view,
     snapshotFilter: (snap) => {
-      const { smtp_password, whatsapp_access_token, ...rest } = snap || {};
+      const { smtp_password, whatsapp_access_token, cube_groq_api_key, cube_gemini_api_key, ...rest } = snap || {};
       return rest;
     },
   });
 
-  const saveDisabled = !can.update || saving;
-
-  if (permsLoading || loading) {
-    return <PageSkeleton />;
-  }
-  if (!can.view) {
+  if (permsLoading || (can.view && loading)) return <PageSkeleton />;
+  if (!visibleTabs.length) {
     return (
       <div className="settings-page">
         <p className="settings-hint">You do not have permission to view settings.</p>
@@ -443,14 +404,34 @@ export default function Setting() {
   }
 
   const disableInputs = !can.update || saving;
-  const activeTabMeta =
-    ALL_TABS.find((t) => t.id === activeTab) || ALL_TABS[0];
-  const ActiveSectionIcon = activeTabMeta.icon;
+  const saveDisabled = !can.update || saving;
+  const ActiveSectionIcon = TAB_ICONS[activeTabMeta.id] || CogIcon;
+  const groups = [];
+  for (const tab of visibleTabs) {
+    let g = groups.find((x) => x.groupLabel === tab.group);
+    if (!g) { g = { groupLabel: tab.group, items: [] }; groups.push(g); }
+    g.items.push(tab);
+  }
+  const searchQuery = settingsSearch.trim();
+
+  const saveButton = pageSaveFields ? (
+    <button
+      ref={saveBtnRef}
+      type="button"
+      onClick={handleSave}
+      disabled={saveDisabled}
+      className="products-action products-action-primary theme-btn-primary"
+      title={can.update ? "Save (Alt+S)" : "You lack update permission"}
+      data-settings-save={activeTabMeta.id}
+    >
+      <ArrowDownOnSquareIcon className="w-4 h-4" />
+      <span>{saving ? "Saving…" : can.update ? "Save Settings" : "Save Disabled"}</span>
+    </button>
+  ) : null;
 
   return (
     <div className="settings-page">
       <DraftRecoveryBanner guard={guard} />
-      {/* ===== Top Workspace Header ===== */}
       <div className="settings-panel">
         <div className="settings-heading">
           <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
@@ -458,89 +439,97 @@ export default function Setting() {
               <CogIcon className="w-6 h-6" />
             </div>
             <div className="min-w-0">
-              <h1 className="settings-title">System Settings &amp; Preferences</h1>
+              <h1 className="settings-title">Settings</h1>
               <p className="settings-subtitle">
                 <CogIcon className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  Shop-wide settings only. Module settings live in the Settings tab beside each module — Sale, Purchase, Products, Finance, Users and WhatsApp.
-                </span>
+                <span>Every setting in one place. Pick a tab, or search below (Alt+F or Ctrl+F).</span>
               </p>
             </div>
           </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              ref={saveBtnRef}
-              type="button"
-              onClick={handleSave}
-              disabled={saveDisabled}
-              className="products-action products-action-primary theme-btn-primary"
-              title={can.update ? "Save (Alt+S)" : "You lack update permission"}
-            >
-              <ArrowDownOnSquareIcon className="w-4 h-4" />
-              <span>
-                {saving ? "Saving…" : can.update ? "Save Settings" : "Save Disabled"}
-              </span>
-            </button>
-          </div>
+          <div className="flex flex-wrap items-center gap-2.5">{saveButton}</div>
         </div>
       </div>
 
-      {/* ===== Settings tabs: ONE horizontal bar on top, all screen sizes.
-              No sidebar. Groups are labelled above their tabs and separated
-              by dividers; the bar scrolls sideways when it overflows. ===== */}
-      <div className="settings-panel" data-settings-top-tabs>
-        <div className="flex flex-wrap items-center gap-3 px-3 pt-3 sm:px-4">
-          <label className="relative flex-1 min-w-[220px] max-w-md">
+      {/* Search any setting + top tabs (one horizontal bar, as before) */}
+      <div className="settings-panel relative z-40" data-settings-top-tabs>
+        <div className="relative px-3 pt-3 sm:px-4">
+          <label className="relative block max-w-xl">
             <MagnifyingGlassIcon className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
             <input
+              ref={searchInputRef}
               type="search"
               value={settingsSearch}
-              onChange={(e) => setSettingsSearch(e.target.value)}
+              onChange={(e) => { setSettingsSearch(e.target.value); setSearchCursor(0); }}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && firstSearchMatch) {
+                if (e.key === "ArrowDown") {
                   e.preventDefault();
-                  selectSettingsTab(firstSearchMatch.id);
-                  setSettingsSearch("");
-                } else if (e.key === "Enter" && movedSearchMatches[0]) {
+                  setSearchCursor((c) => Math.min(c + 1, shownResults.length - 1));
+                } else if (e.key === "ArrowUp") {
                   e.preventDefault();
-                  navigate(movedSearchMatches[0].to);
+                  setSearchCursor((c) => Math.max(c - 1, 0));
+                } else if (e.key === "Enter" && shownResults[searchCursor]) {
+                  e.preventDefault();
+                  openSearchResult(shownResults[searchCursor]);
                 } else if (e.key === "Escape") {
                   setSettingsSearch("");
+                  setSearchCursor(0);
                 }
               }}
-              placeholder="Search settings… (e.g. Rx, PDF, backup, printer)"
+              placeholder="Search any setting… (e.g. printer, tax, WhatsApp, backup, discount)"
               aria-label="Search settings"
+              aria-expanded={Boolean(searchQuery)}
+              role="combobox"
+              aria-controls="settings-search-results"
               data-settings-search
               className="g-input w-full pr-3 py-2 rounded-xl text-sm"
               style={{ paddingLeft: 36 }}
             />
           </label>
           {searchQuery && (
-            <span className="text-xs text-gray-500 dark:text-slate-400" role="status">
-              {firstSearchMatch || movedSearchMatches[0]
-                ? "Press Enter to open the first match"
-                : `No settings match "${settingsSearch.trim()}"`}
-            </span>
+            <div
+              id="settings-search-results"
+              role="listbox"
+              aria-label="Matching settings"
+              data-settings-search-results
+              className="absolute left-3 sm:left-4 right-3 sm:right-auto z-50 mt-1 w-full max-w-xl overflow-hidden rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-lg"
+            >
+              {shownResults.length === 0 ? (
+                <p className="px-3 py-2.5 text-sm text-gray-500 dark:text-slate-400" role="status">
+                  No settings match “{searchQuery}”
+                </p>
+              ) : (
+                <>
+                  {shownResults.map((entry, i) => (
+                    <button
+                      key={`${entry.tab}:${entry.key}`}
+                      type="button"
+                      role="option"
+                      aria-selected={i === searchCursor}
+                      data-settings-search-result={entry.key}
+                      onMouseEnter={() => setSearchCursor(i)}
+                      onClick={() => openSearchResult(entry)}
+                      className={`flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm cursor-pointer ${
+                        i === searchCursor
+                          ? "bg-[var(--color-brand-primary-soft,#e0f2fe)] text-gray-900 dark:text-slate-100"
+                          : "text-gray-700 dark:text-slate-200"
+                      }`}
+                    >
+                      <span className="min-w-0 truncate">{entry.label}</span>
+                      <span className="shrink-0 text-xs text-gray-500 dark:text-slate-400">
+                        {entry.tabLabel}
+                      </span>
+                    </button>
+                  ))}
+                  <p className="px-3 py-1.5 text-[11px] text-gray-500 dark:text-slate-400 border-t border-gray-100 dark:border-slate-700" role="status">
+                    {searchResults.length} matching setting{searchResults.length === 1 ? "" : "s"}
+                    {searchResults.length > shownResults.length ? ` — showing first ${shownResults.length}, keep typing to narrow` : ""}
+                    {" · ↑↓ + Enter to open · Esc to clear"}
+                  </p>
+                </>
+              )}
+            </div>
           )}
         </div>
-        {movedSearchMatches.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 px-3 pt-3 sm:px-4" data-moved-settings-search>
-            {movedSearchMatches.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => navigate(m.to)}
-                className="karobar-tab cursor-pointer"
-                style={{ padding: "6px 10px", fontSize: 12.5 }}
-                title={`Open ${m.label} in ${m.where}`}
-              >
-                <span>{m.label}</span>
-                <span className="text-gray-500 dark:text-slate-400">→ {m.where}</span>
-              </button>
-            ))}
-          </div>
-        )}
         <div
           className="settings-tabs items-end"
           style={{ flexWrap: "nowrap", overflowX: "auto" }}
@@ -549,13 +538,11 @@ export default function Setting() {
           aria-label="Settings categories"
           {...tabListProps}
         >
-          {visibleSettingGroups.map((group, groupIndex) => (
+          {groups.map((group, groupIndex) => (
             <div
               key={group.groupLabel}
               className={`flex flex-col gap-1 shrink-0 ${
-                groupIndex > 0
-                  ? "border-l border-gray-200 dark:border-slate-700/80 pl-3 ml-1"
-                  : ""
+                groupIndex > 0 ? "border-l border-gray-200 dark:border-slate-700/80 pl-3 ml-1" : ""
               }`}
             >
               <div className="px-2 text-[10px] font-bold uppercase tracking-wider text-gray-400 dark:text-slate-500 whitespace-nowrap">
@@ -563,8 +550,8 @@ export default function Setting() {
               </div>
               <div className="flex flex-nowrap gap-1.5">
                 {group.items.map((item) => {
-                  const Icon = item.icon;
-                  const isActive = activeTab === item.id;
+                  const Icon = TAB_ICONS[item.id] || CogIcon;
+                  const isActive = activeTabMeta.id === item.id;
                   return (
                     <button
                       key={item.id}
@@ -576,17 +563,9 @@ export default function Setting() {
                       aria-controls={`settings-panel-${item.id}`}
                       {...tabProps(isActive)}
                       title={item.subtitle}
-                      onClick={(e) => {
-                        selectSettingsTab(item.id, e.currentTarget);
-                        setSettingsSearch("");
-                      }}
+                      onClick={(e) => selectSettingsTab(item.id, e.currentTarget)}
                       className={`karobar-tab settings-tab cursor-pointer ${isActive ? "is-active" : ""}`}
-                      style={{
-                        padding: "8px 10px",
-                        gap: 6,
-                        fontSize: 13,
-                        ...(isActive ? { boxShadow: "none" } : {}),
-                      }}
+                      style={{ padding: "8px 10px", gap: 6, fontSize: 13, ...(isActive ? { boxShadow: "none" } : {}) }}
                     >
                       <Icon className="w-4 h-4 shrink-0" />
                       <span>{item.label}</span>
@@ -599,114 +578,156 @@ export default function Setting() {
         </div>
       </div>
 
-      {/* ===== Full-width settings content ===== */}
       <div
         ref={formArrowRef}
-        id={`settings-panel-${activeTab}`}
+        id={`settings-panel-${activeTabMeta.id}`}
         role="tabpanel"
-        aria-labelledby={`settings-tab-${activeTab}`}
+        aria-labelledby={`settings-tab-${activeTabMeta.id}`}
         className="settings-main-col space-y-5 w-full min-w-0"
       >
-          {/* Active Section Header Bar */}
-          <div
-            className={`px-4 sm:px-5 py-3.5 rounded-2xl border flex items-center justify-between gap-3 sm:gap-4 min-w-0 ${
-              isDark
-                ? "bg-slate-800/70 border-slate-700/80 text-slate-100"
-                : "bg-white/90 border-gray-200/80 text-gray-900"
-            }`}
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <div
-                className="p-2 rounded-xl shrink-0"
-                style={{
-                  backgroundColor: isDark
-                    ? "rgba(59,130,246,0.16)"
-                    : themeColors.primaryLight,
-                  color: themeColors.primary,
-                }}
-              >
-                <ActiveSectionIcon className="w-5 h-5 shrink-0" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="text-sm sm:text-base font-bold leading-tight truncate">
-                  {activeTabMeta.label}
-                </h2>
-                <p className="text-xs text-gray-500 dark:text-slate-400 line-clamp-2 sm:truncate">
-                  {activeTabMeta.subtitle}
-                </p>
+        <div
+          className={`px-4 sm:px-5 py-3.5 rounded-2xl border flex items-center justify-between gap-3 sm:gap-4 min-w-0 ${
+            isDark
+              ? "bg-slate-800/70 border-slate-700/80 text-slate-100"
+              : "bg-white/90 border-gray-200/80 text-gray-900"
+          }`}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className="p-2 rounded-xl shrink-0"
+              style={{
+                backgroundColor: isDark ? "rgba(59,130,246,0.16)" : themeColors.primaryLight,
+                color: themeColors.primary,
+              }}
+            >
+              <ActiveSectionIcon className="w-5 h-5 shrink-0" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-bold leading-tight truncate">
+                {activeTabMeta.label}
+              </h2>
+              <p className="text-xs text-gray-500 dark:text-slate-400 line-clamp-2 sm:truncate">
+                {activeTabMeta.subtitle}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <Suspense fallback={<div className="p-6 text-sm text-slate-500">Loading…</div>}>
+          {activeTabMeta.id === "general" && (
+            <GeneralSetting
+              form={form} setForm={setForm} handleChange={handleChange}
+              disableInputs={disableInputs} files={files} setFiles={setFiles}
+              storeNameRef={storeNameRef} phoneRef={phoneRef} addressRef={addressRef}
+              themeColors={themeColors} primaryTextColor={primaryTextColor}
+            />
+          )}
+          {activeTabMeta.id === "sales" && (
+            <div className="space-y-4">
+              <SaleSystemSetting
+                form={form}
+                handleSaleSystemChange={(e) => setForm((s) => ({ ...s, sale_system: e.target.value }))}
+                handleShopTypeChange={(e) => setForm((s) => ({ ...s, shop_type: e.target.value }))}
+                handleChange={handleChange}
+                disableInputs={disableInputs}
+                themeColors={themeColors}
+              />
+              <LoyaltySetting form={form} setForm={setForm} disableInputs={disableInputs} />
+              <InsuranceSetting form={form} setForm={setForm} disableInputs={disableInputs} />
+              <HomeUseSetting form={form} setForm={setForm} disableInputs={disableInputs} />
+            </div>
+          )}
+          {activeTabMeta.id === "purchases" && (
+            <div className="space-y-4">
+              <PurchaseTaxFieldsSetting form={form} setForm={setForm} disableInputs={disableInputs} />
+              <PurchaseOcrSetting form={form} setForm={setForm} disableInputs={disableInputs} />
+            </div>
+          )}
+          {activeTabMeta.id === "products" && (
+            <div className="space-y-4">
+              <PharmacyClinicalSetting form={form} setForm={setForm} disableInputs={disableInputs} />
+              <RefillSetting form={form} setForm={setForm} disableInputs={disableInputs} />
+              <ExpiryWarningSetting disableInputs={disableInputs} />
+              <ImageFinderSetting disableInputs={disableInputs} />
+            </div>
+          )}
+          {activeTabMeta.id === "printing" && (
+            <div className="space-y-4">
+              <PrinterSetting
+                form={form} handleChange={handleChange}
+                disableInputs={disableInputs} saving={saving}
+                handleSave={handleSave} themeColors={themeColors}
+                emeraldTextColor="#ffffff"
+              />
+              <DocumentSharingSetting
+                form={form} setForm={setForm} handleChange={handleChange}
+                handleSave={handleSave} saving={saving}
+                disableInputs={disableInputs}
+                initialSubTab="pdf_design" onlySubTabs={["pdf_design"]}
+                files={files} setFiles={setFiles}
+              />
+            </div>
+          )}
+          {activeTabMeta.id === "whatsapp" && (
+            <div className="mx-auto w-full max-w-xl">
+              <WhatsAppSettingsTab
+                onNavigateTab={(tab) => navigate(tab === "tools" ? "/whatsapp?tab=tools" : "/whatsapp")}
+              />
+            </div>
+          )}
+          {/* CITY-CUSTOMER-APP-RENDER */}
+          {activeTabMeta.id === "bookers" && <TrackingSettings />}
+          {activeTabMeta.id === "tax" && (
+            <div className="space-y-4">
+              <AdvanceTaxSetting form={form} setForm={setForm} disableInputs={disableInputs} />
+              <ZakatSetting form={form} setForm={setForm} disableInputs={disableInputs} />
+              <FbrSetting form={form} setForm={setForm} handleChange={handleChange} disableInputs={disableInputs} />
+            </div>
+          )}
+          {activeTabMeta.id === "smtp" && (
+            <SmtpSetting form={form} setForm={setForm} handleChange={handleChange} disableInputs={disableInputs} />
+          )}
+          {activeTabMeta.id === "ai" && (
+            <CubeAiSetting
+              form={form} setForm={setForm} handleChange={handleChange}
+              disableInputs={disableInputs} usageSummary={cubeUsageSummary}
+            />
+          )}
+          {activeTabMeta.id === "security" && (
+            <OperatorPinSetting form={form} setForm={setForm} disableInputs={disableInputs} />
+          )}
+          {activeTabMeta.id === "backup" && (
+            <div className="space-y-6">
+              {has("backup.view") && <BackupScheduleSetting />}
+              {has("setting.view") && <ServerDashboard />}
+              {has("sqlite-import.manage") && <SqliteImportPage />}
+            </div>
+          )}
+          {activeTabMeta.id === "navigation" && (
+            <ThemeSetting form={form} setForm={setForm} disableInputs={disableInputs} />
+          )}
+          {activeTabMeta.id === "license" && (
+            <LicenseSetting
+              licenseStatus={licenseStatus} licenseLoading={licenseLoading}
+              fetchLicenseStatus={fetchLicenseStatus}
+              themeColors={themeColors} primaryTextColor={primaryTextColor}
+            />
+          )}
+          {activeTabMeta.id === "user-manual" && <UserManual />}
+        </Suspense>
+
+        {pageSaveFields && (
+          <div className="settings-panel">
+            <div className="settings-body">
+              <div className="settings-actions settings-actions-between">
+                <span className="settings-hint">
+                  Keyboard shortcut: <span className="people-shortcut">Alt+S</span> to save settings
+                </span>
+                {saveButton}
               </div>
             </div>
           </div>
-
-          <Suspense fallback={<div className="p-6 text-sm text-slate-500">Loading…</div>}>
-          {activeTab === "general" && (
-            <GeneralSetting
-              form={form}
-              setForm={setForm}
-              handleChange={handleChange}
-              disableInputs={disableInputs}
-              files={files}
-              setFiles={setFiles}
-              storeNameRef={storeNameRef}
-              phoneRef={phoneRef}
-              addressRef={addressRef}
-              themeColors={themeColors}
-              primaryTextColor={primaryTextColor}
-            />
-          )}
-
-          {activeTab === "smtp" && (
-            <SmtpSetting
-              form={form}
-              setForm={setForm}
-              handleChange={handleChange}
-              disableInputs={disableInputs}
-            />
-          )}
-
-          {activeTab === "navigation" && (
-            <ThemeSetting
-              form={form}
-              setForm={setForm}
-              disableInputs={disableInputs}
-            />
-          )}
-
-          {activeTab === "license" && (
-            <LicenseSetting
-              licenseStatus={licenseStatus}
-              licenseLoading={licenseLoading}
-              fetchLicenseStatus={fetchLicenseStatus}
-              themeColors={themeColors}
-              primaryTextColor={primaryTextColor}
-            />
-          )}
-
-          {activeTab === "user-manual" && <UserManual />}
-          </Suspense>
-
-          {/* Bottom Save Bar */}
-          {!["license", "server-dashboard", "user-manual"].includes(activeTab) && (
-            <div className="settings-panel">
-              <div className="settings-body">
-                <div className="settings-actions settings-actions-between">
-                  <span className="settings-hint">
-                    Keyboard shortcut: <span className="people-shortcut">Alt+S</span> to save settings
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleSave}
-                    disabled={saveDisabled}
-                    className="products-action products-action-primary theme-btn-primary"
-                    title={can.update ? "Save (Alt+S)" : "You lack update permission"}
-                  >
-                    <ArrowDownOnSquareIcon className="w-4 h-4" />
-                    <span>{saving ? "Saving…" : "Save Settings"}</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
+        )}
       </div>
     </div>
   );

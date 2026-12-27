@@ -253,7 +253,7 @@ test('no sidebar entry; Products tabs host the batch; /image-finder redirects', 
   assert.ok(!sidebar.includes('path: "/image-finder"'));
   const products = read('resources/js/pages/Products/index.jsx');
   for (const bit of ['data-products-tabs', 'data-products-tab={value}',
-                     '"Product Images"', '["images", "settings"].includes(searchParams.get("tab"))',
+                     '"Product Images"', 'searchParams.get("tab") === "images"', 'SettingsGearLink tab="products"',
                      'import("../ImageFinder/index.jsx")', 'm.ImageFinderBatch',
                      '<ProductImagesBatch embedded />']) {
     assert.ok(products.includes(bit), bit);
@@ -267,9 +267,9 @@ test('no sidebar entry; Products tabs host the batch; /image-finder redirects', 
                        'All (products + brands)', 'data-image-queue-toggle']) {
     assert.ok(page.includes(label), label);
   }
-  const setting = read('resources/js/components/settings/ModuleSettingsPanel.jsx');
+  const setting = read('resources/js/pages/Setting.jsx');
   assert.ok(setting.includes('ImageFinderSetting'));
-  assert.ok(read('resources/js/pages/Setting.jsx').includes('image finder photo picture'));
+  assert.ok(read('resources/js/components/settings/settingsCatalog.js').includes('image photo picture'));
   const card = read('resources/js/components/settings/ImageFinderSetting.jsx');
   assert.ok(card.includes('to="/products?tab=images"'), 'settings links to new home');
   assert.ok(!card.includes('to="/image-finder"'));

@@ -1,9 +1,11 @@
 import React, { Suspense, useMemo } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams, useNavigate } from 'react-router-dom';
+import SettingsGearLink from '@/components/settings/SettingsGearLink.jsx';
 import { usePermissions } from '@/api/usePermissions.js';
 import useRovingTabs from '@/hooks/useRovingTabs.js';
 
-export default function TabbedHub({ tabs = [], defaultTab, label = "Sections" }) {
+export default function TabbedHub({ tabs = [], defaultTab, label = "Sections", gearTab = null, gearLabel = "Settings", redirects = null }) {
+  const navigate = useNavigate();
   const { tabListProps, tabProps } = useRovingTabs();
   const [searchParams, setSearchParams] = useSearchParams();
   const { loading: permsLoading, has } = usePermissions();
@@ -14,6 +16,11 @@ export default function TabbedHub({ tabs = [], defaultTab, label = "Sections" })
   }, [permsLoading, has, tabs]);
 
   const requested = searchParams.get('tab') || defaultTab || visibleTabs[0]?.key;
+  // Old module Settings-tab URLs land on the one Settings page.
+  React.useEffect(() => {
+    const to = redirects && searchParams.get('tab') ? redirects[searchParams.get('tab')] : null;
+    if (to) navigate(to, { replace: true });
+  }, [searchParams, redirects, navigate]);
   const activeTab = useMemo(() => {
     return visibleTabs.find((t) => t.key === requested) || visibleTabs[0] || null;
   }, [visibleTabs, requested]);
@@ -62,6 +69,7 @@ export default function TabbedHub({ tabs = [], defaultTab, label = "Sections" })
             </button>
           );
         })}
+        {gearTab && <SettingsGearLink tab={gearTab} label={gearLabel} />}
       </div>
 
       <div

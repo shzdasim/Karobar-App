@@ -1,10 +1,9 @@
 import React, { Suspense, lazy, useMemo } from 'react';
-import { IconFileInvoice as DocumentCurrencyDollarIcon, IconBuildingStore as BuildingStorefrontIcon, IconSettings as CogIcon } from "@tabler/icons-react";
+import { IconFileInvoice as DocumentCurrencyDollarIcon, IconBuildingStore as BuildingStorefrontIcon } from "@tabler/icons-react";
 import TabbedHub from '@/components/TabbedHub.jsx';
 import { useSaleSystem } from '@/context/SaleSystemContext.jsx';
 
 const IndexSaleInvoice = lazy(() => import('../SaleInvoice/Index.jsx'));
-const SaleSettingsTab = lazy(() => import('@/components/settings/ModuleSettingsPanel.jsx'));
 
 const RetailTab = () => (
   <Suspense fallback={<div className="p-6 text-sm text-slate-500">Loading Sale Invoices...</div>}>
@@ -40,15 +39,8 @@ export default function SalesHub() {
         component: WholesaleTab,
       });
     }
-    list.push({
-      key: 'settings',
-      label: 'Settings',
-      icon: CogIcon,
-      perms: ['setting.view'],
-      component: () => <SaleSettingsTab module="sale" />,
-    });
     return list;
   }, [hasWholesale]);
 
-  return <TabbedHub tabs={tabs} defaultTab="retail" />;
+  return <TabbedHub tabs={tabs} defaultTab="retail" gearTab="sales" redirects={{ settings: '/settings?tab=sales' }} />;
 }

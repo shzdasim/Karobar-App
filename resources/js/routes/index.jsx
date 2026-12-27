@@ -318,7 +318,7 @@ export default function AppRoutes() {
           <Route path="/field-force/shops" element={<LegacyRedirect to="/bookers?tab=field-force&ff_tab=shops" />} />
           <Route path="/field-force/assignments" element={<LegacyRedirect to="/bookers?tab=field-force&ff_tab=assignments" />} />
           <Route path="/field-force/visits" element={<LegacyRedirect to="/bookers?tab=field-force&ff_tab=visits" />} />
-          <Route path="/field-force/settings" element={<LegacyRedirect to="/bookers?tab=field-force&ff_tab=settings" />} />
+          <Route path="/field-force/settings" element={<LegacyRedirect to="/settings?tab=bookers" />} />
           <Route path="/trade-schemes/create" element={<CreateTradeScheme />} />
           <Route path="/trade-schemes/:id/edit" element={<EditTradeScheme />} />
           <Route path="/products" element={<ProductsIndex />} />
@@ -326,11 +326,11 @@ export default function AppRoutes() {
           <Route path="/products/:id/edit" element={<EditProduct />} />
           <Route path="/background-tasks" element={<BackgroundTasksPage />} />
           <Route path="/image-finder" element={<LegacyRedirect to="/products?tab=images" />} />
-          <Route path="/user-manual" element={<LegacyRedirect to="/settings#user-manual" />} />
-          <Route path="/print-previews" element={<LegacyRedirect to="/sale-invoices?tab=settings" />} />
-          <Route path="/server-dashboard" element={<LegacyRedirect to="/data-management?tab=server" />} />
+          <Route path="/user-manual" element={<LegacyRedirect to="/settings?tab=user-manual" />} />
+          <Route path="/print-previews" element={<LegacyRedirect to="/settings?tab=printing" />} />
+          <Route path="/server-dashboard" element={<LegacyRedirect to="/settings?tab=backup" />} />
           <Route path="/live-billing" element={<LiveBilling />} />
-          <Route path="/sqlite-import" element={<LegacyRedirect to="/data-management?tab=sqlite-import" />} />
+          <Route path="/sqlite-import" element={<LegacyRedirect to="/settings?tab=backup" />} />
 
           {/* Purchase Invoices */}
           <Route path="/purchase-invoices" element={<PurchaseInvoicesIndex />} />

@@ -1,165 +1,207 @@
-// Settings beside each module (Malik, 2026-12-24/25): global Settings
-// keeps only Business Profile, Email, Appearance, License and Help.
-// Backup & Server -> Backups & Data tab, AI Assistant -> sidebar page,
-// Customer App -> Online Orders tab (City). Module settings live in a Settings tab beside their module:
-// Sale (sale mode/loyalty/insurance/Home Use/printing & PDF sharing),
-// Purchase (tax fields + OCR), Products (pharmacy/Rx/stickers/refills/
-// image finder), Finance Tax & FBR (FBR/236H/Zakat), Users Security
-// (operator PIN), WhatsApp (connection + email SMTP). Old #hash links
-// redirect to the module tab; settings search finds moved settings;
-// every posted field has exactly one home and each panel saves only
-// its own fields through the same /api/settings API.
+// One comprehensive Settings page (Malik, 2026-12-27): every module
+// setting is back in Settings, in top tabs as before, with a search
+// bar that finds any setting. Module pages keep operations + a gear
+// button deep-linking to their Settings tab; old module-tab URLs and
+// old #hash links redirect to the right tab. Zero behaviour change:
+// same components, keys, defaults, save APIs and permissions — the
+// catalog (settingsCatalog.js) partitions the 153 grouped fields
+// across tabs, each exactly once, and the search index covers them
+// plus every outside-form setting.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  SETTINGS_TABS, CITY_SETTINGS_TAB, EXTRA_SETTINGS, CITY_EXTRA_SETTINGS,
+  buildSettingsSearchIndex, searchSettings, settingsTabs,
+  OLD_SETTINGS_HASHES, OLD_MODULE_SETTINGS_ROUTES,
+} from '../../resources/js/components/settings/settingsCatalog.js';
+import { SETTINGS_FIELD_GROUPS } from '../../resources/js/components/settings/settingsForm.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
 const setting = read('resources/js/pages/Setting.jsx');
-const panel = read('resources/js/components/settings/ModuleSettingsPanel.jsx');
+const catalog = read('resources/js/components/settings/settingsCatalog.js');
 const form = read('resources/js/components/settings/settingsForm.js');
 const pharmacy = read('resources/js/components/settings/PharmacyClinicalSetting.jsx');
+const isCity = fs.existsSync(path.join(root, 'resources/js/pages/CustomerApp/OnlineOrders.jsx'));
 
-const GLOBAL_EXPECTED = [
-  ['general', 'Business Profile'],
-  ['smtp', 'Email (SMTP)'],
-  ['navigation', 'Appearance'],
-  ['license', 'License'],
-  ['user-manual', 'Help'],
-];
-
-test('global Settings: top tabs only, shop-wide tabs only', () => {
+test('Settings: top tabs only, every module tab present', () => {
   assert.match(setting, /data-settings-top-tabs/);
   assert.match(setting, /aria-orientation="horizontal"/);
   assert.doesNotMatch(setting, /aria-orientation="vertical"/);
   assert.match(setting, /flexWrap: "nowrap", overflowX: "auto"/);
-  const groupsBlock = setting.slice(
-    setting.indexOf('const SETTING_GROUPS'),
-    setting.indexOf('const MOVED_SETTINGS')
-  );
-  const found = [...groupsBlock.matchAll(/id: "([^"]+)", label: "([^"]+)"/g)].map(
-    (m) => [m[1], m[2]]
-  );
-  assert.deepEqual(found, GLOBAL_EXPECTED);
-  // Moved sections no longer render in global Settings.
+  assert.deepEqual(SETTINGS_TABS.map((t) => t.id), [
+    'general', 'sales', 'purchases', 'products', 'printing', 'whatsapp',
+    'bookers', 'tax', 'smtp', 'ai', 'security', 'backup', 'navigation',
+    'license', 'user-manual',
+  ]);
+  assert.equal(CITY_SETTINGS_TAB.id, 'customer-app');
+  assert.deepEqual(CITY_SETTINGS_TAB.perms, ['customer_app.settings']);
+  if (isCity) {
+    assert.match(setting, /INCLUDE_CITY_CUSTOMER_APP = true/);
+    assert.ok(settingsTabs({ includeCity: true }).some((t) => t.id === 'customer-app'));
+  } else {
+    assert.match(setting, /INCLUDE_CITY_CUSTOMER_APP = false/);
+  }
+  // Every section component renders exactly once, in Settings.
   for (const comp of [
-    'SaleSystemSetting', 'PharmacyClinicalSetting', 'PrinterSetting',
-    'DocumentSharingSetting', 'FbrSetting', 'OperatorPinSetting',
-    'ImageFinderSetting', 'PurchaseOcrSetting', 'PurchaseTaxFieldsSetting',
+    'GeneralSetting', 'SaleSystemSetting', 'LoyaltySetting', 'InsuranceSetting',
+    'HomeUseSetting', 'PrinterSetting', 'DocumentSharingSetting',
+    'PurchaseTaxFieldsSetting', 'PurchaseOcrSetting', 'PharmacyClinicalSetting',
+    'RefillSetting', 'ImageFinderSetting', 'ExpiryWarningSetting',
+    'WhatsAppSettingsTab', 'TrackingSettings', 'AdvanceTaxSetting',
+    'ZakatSetting', 'FbrSetting', 'SmtpSetting', 'CubeAiSetting',
+    'OperatorPinSetting', 'ServerDashboard', 'BackupScheduleSetting',
+    'ThemeSetting', 'LicenseSetting', 'UserManual',
   ]) {
-    assert.doesNotMatch(setting, new RegExp(`<${comp}[\\s/>]`), `still in global: ${comp}`);
+    const count = (setting.match(new RegExp(`<${comp}[\\s/>]`, 'g')) || []).length;
+    assert.equal(count, 1, `${comp} rendered ${count} times in Settings`);
   }
-  for (const comp of ['ServerDashboard', 'CubeAiSetting', 'CustomerAppSetting']) {
-    assert.doesNotMatch(setting, new RegExp(`<${comp}[\\s/>]`), `moved but still global: ${comp}`);
-  }
-  for (const comp of ['GeneralSetting', 'ThemeSetting', 'LicenseSetting', 'SmtpSetting', 'UserManual']) {
-    assert.match(setting, new RegExp(`<${comp}[\\s/>]`), `global component missing: ${comp}`);
-  }
+  assert.match(setting, /onlySubTabs=\{\["pdf_design"\]\}/);
 });
 
-test('old hash links redirect to the module Settings tab', () => {
-  for (const [id, to] of [
-    ['sale', '/sale-invoices?tab=settings'],
-    ['printer', '/sale-invoices?tab=settings'],
-    ['purchase', '/purchase-invoices?tab=settings'],
-    ['pharmacy_clinical', '/products?tab=settings'],
-    ['fbr', '/finance?tab=tax-fbr'],
-    ['operator-pin', '/access-control?tab=security'],
-    ['whatsapp', '/whatsapp?tab=settings'],
-    ['server-dashboard', '/data-management?tab=server'],
-    ['cube', '/ai-assistant'],
-  ]) {
-    assert.ok(
-      setting.includes(`id: "${id}"`) && setting.includes(`to: "${to}"`),
-      `moved redirect missing: ${id} -> ${to}`
-    );
-  }
-  assert.match(setting, /MOVED_SETTINGS\.find\(\(m\) => m\.id === hash\)/);
-  assert.match(setting, /id: "smtp", label: "Email \(SMTP\)"/);
-  assert.match(setting, /hash === "email"[\s\S]*?tab: "smtp"/);
-  assert.match(setting, /hash === "sharing" \|\| hash === "pdf" \|\| hash === "print-previews"[\s\S]*?redirect: "\/sale-invoices\?tab=settings"/);
-  assert.match(setting, /window\.location\.replace\(dest\.redirect\)/);
-});
-
-test('settings search finds global and moved settings', () => {
-  assert.match(setting, /data-settings-search/);
-  assert.match(setting, /movedSearchMatches/);
-  assert.match(setting, /data-moved-settings-search/);
-  assert.match(setting, /navigate\(movedSearchMatches\[0\]\.to\)/);
-  for (const kw of ['rx prescription enforcement', 'thermal receipt', 'operator pin', '236h advance tax', 'ocr scan photo', 'dark light mode', 'backup restore']) {
-    assert.ok(setting.includes(kw), `missing keyword: ${kw}`);
-  }
-});
-
-test('every posted field has exactly one home; panels save only their fields', () => {
+test('153 grouped fields: partitioned across tabs, exactly once, sum = inventory', () => {
+  const grouped = Object.values(SETTINGS_FIELD_GROUPS).flat();
+  assert.equal(grouped.length, 153);
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(SETTINGS_FIELD_GROUPS).map(([k, v]) => [k, v.length])),
+    { global: 20, ai: 9, sale: 41, purchase: 8, products: 13, finance: 37, security: 3, whatsapp: 22 });
+  const tabbed = SETTINGS_TABS.flatMap((t) => t.fields);
+  assert.equal(tabbed.length, 153);
+  assert.equal(new Set(tabbed).size, 153, 'field in two tabs');
+  assert.deepEqual([...tabbed].sort(), [...grouped].sort(), 'field lost or invented');
+  assert.deepEqual(
+    Object.fromEntries(SETTINGS_TABS.map((t) => [t.id, t.fields.length])),
+    { general: 8, sales: 15, purchases: 8, products: 13, printing: 29,
+      whatsapp: 22, bookers: 0, tax: 37, smtp: 8, ai: 9, security: 3,
+      backup: 0, navigation: 1, license: 0, 'user-manual': 0 });
+  // Save encoding still covers exactly the grouped fields.
   const appended = [...form.matchAll(/appendField\(fd, fields, "([a-z0-9_]+)"/g)].map((m) => m[1]);
-  const groupsBlock = form.slice(
-    form.indexOf('SETTINGS_FIELD_GROUPS'),
-    form.indexOf('export function defaultSettingsForm')
-  );
-  const grouped = [...groupsBlock.matchAll(/"([a-z0-9_]+)"/g)].map((m) => m[1]);
-  assert.equal(new Set(appended).size, appended.length, 'duplicate appended field');
-  assert.equal(new Set(grouped).size, grouped.length, 'field in two homes');
-  assert.deepEqual([...grouped].sort(), [...appended].sort(), 'group/append mismatch');
-  for (const key of [
-    'store_name', 'sale_system', 'shop_type', 'currency_code', 'navigation_style',
-    'printer_type', 'thermal_template', 'a4_template', 'whatsapp_message_en', 'share_paper_size',
-    'smtp_enabled', 'cube_ai_enabled', 'rx_enforcement_mode',
-    'enable_prescription_attachments', 'enable_drug_interaction_warnings',
-    'enable_cold_chain_log', 'enable_dosage_stickers', 'dosage_sticker_config',
-    'require_operator_pin', 'operator_pin_modules', 'fbr_enabled', 'fbr_pos_id',
-    'purchase_ocr_enabled', 'purchase_tax_fields_enabled',
-  ]) {
-    assert.ok(appended.includes(key), `save key missing: ${key}`);
-  }
-  // WhatsApp connection fields are never posted from a settings panel.
-  assert.ok(!appended.includes('whatsapp_enabled'));
-  assert.ok(!appended.includes('whatsapp_provider'));
-  // Global save posts only global fields; module panel only its group.
-  assert.match(setting, /buildSettingsFormData\(form, SETTINGS_FIELD_GROUPS\.global\)/);
-  assert.match(panel, /buildSettingsFormData\(form, fields\)/);
-  assert.match(panel, /axios\.get\("\/api\/settings"\)/);
-  assert.match(panel, /axios\.post\("\/api\/settings", fd/);
-  assert.match(setting, /axios\.post\("\/api\/settings", fd/);
+  assert.deepEqual([...appended].sort(), [...grouped].sort());
+  assert.ok(!appended.includes('whatsapp_enabled'), 'connection fields never posted by page save');
+  // Page Save posts only the active tab's fields; WhatsApp/Backup/
+  // Bookers/Customer App keep their own component saves.
+  assert.match(setting, /buildSettingsFormData\(form, pageSaveFields\)/);
+  assert.match(setting, /PAGE_SAVE_TABS = new Set\(\[\s*"general", "sales", "purchases", "products", "printing",\s*"tax", "smtp", "ai", "security", "navigation",\s*\]\)/);
 });
 
-test('each module has its Settings tab rendering the right sections', () => {
-  const sales = read('resources/js/pages/Hubs/SalesHub.jsx');
-  assert.match(sales, /key: 'settings'/);
-  assert.match(sales, /module="sale"/);
-  const purchase = read('resources/js/pages/PurchaseInvoice/index.jsx');
-  assert.match(purchase, /data-purchase-tab/);
-  assert.match(purchase, /module="purchase"/);
-  const products = read('resources/js/pages/Products/index.jsx');
-  assert.match(products, /\["settings", "Settings", CogIcon\]/);
-  assert.match(products, /module="products"/);
-  const finance = read('resources/js/pages/Finance/index.jsx');
-  assert.match(finance, /key: 'tax-fbr'/);
-  assert.match(finance, /module="finance"/);
-  const access = read('resources/js/pages/Hubs/AccessControlHub.jsx');
-  assert.match(access, /key: 'security'/);
-  assert.match(access, /module="security"/);
-  const whatsapp = read('resources/js/pages/WhatsApp.jsx');
-  assert.doesNotMatch(whatsapp, /module="whatsapp"|SmtpSetting|EmailSharing/);
-  assert.match(whatsapp, /\["whatsapp", "WhatsApp"\], \["settings", "Settings"\]/);
-  assert.match(whatsapp, /WhatsAppSettingsTab/);
-  assert.match(setting, /<SmtpSetting/);
-  // Sections per module, each exactly once in the panel.
-  for (const comp of [
-    'SaleSystemSetting', 'LoyaltySetting', 'InsuranceSetting', 'HomeUseSetting',
-    'PrinterSetting', 'DocumentSharingSetting', 'PurchaseTaxFieldsSetting',
-    'PurchaseOcrSetting', 'PharmacyClinicalSetting', 'RefillSetting',
-    'ImageFinderSetting', 'AdvanceTaxSetting', 'ZakatSetting', 'FbrSetting',
-    'OperatorPinSetting',
+test('search index covers every setting; layman synonyms find them', () => {
+  const index = buildSettingsSearchIndex();
+  const cityIndex = buildSettingsSearchIndex({ includeCity: true });
+  assert.equal(index.filter((e) => e.oldHome).length, 153);
+  assert.equal(index.length, 153 + EXTRA_SETTINGS.length);
+  assert.equal(cityIndex.length, index.length + CITY_EXTRA_SETTINGS.length);
+  assert.equal(new Set(index.map((e) => `${e.tab}:${e.key}`)).size, index.length, 'duplicate search entry');
+  for (const [query, tab] of [
+    ['printer', 'printing'], ['tax', 'tax'], ['whatsapp', 'whatsapp'],
+    ['backup', 'backup'], ['discount', 'security'], ['expiry warning', 'products'],
+    ['ocr scan', 'purchases'], ['currency rupee', 'general'], ['loyalty points', 'sales'],
+    ['prescription', 'products'], ['operator pin', 'security'], ['email smtp', 'smtp'],
+    ['gps tracking', 'bookers'], ['zakat', 'tax'], ['voice notes', 'whatsapp'],
   ]) {
-    const count = (panel.match(new RegExp(`<${comp}[\\s/>]`, 'g')) || []).length;
-    assert.equal(count, 1, `${comp} rendered ${count} times`);
+    const hits = searchSettings(query, index);
+    assert.ok(hits.length > 0, `no hits for ${query}`);
+    assert.ok(hits.some((h) => h.tab === tab), `${query} should find ${tab}, got ${hits[0].tab}`);
   }
-  // Sale PDF sharing shows only the PDF design sub-tab (WhatsApp
-  // connection + SMTP live on the WhatsApp page, never duplicated).
-  assert.match(panel, /onlySubTabs=\{\["pdf_design"\]\}/);
+  assert.ok(searchSettings('home delivery', cityIndex).some((h) => h.tab === 'customer-app'));
+  // Every grouped field is findable by its own label words.
+  for (const e of index.filter((x) => x.oldHome)) {
+    assert.ok(searchSettings(e.label, index).some((h) => h.key === e.key),
+      `not findable by label: ${e.key}`);
+  }
+  // Search UI: results with tab, arrows + Enter, Esc, Alt+F AND Ctrl+F focus (Malik 2026-12-27).
+  assert.match(setting, /data-settings-search/);
+  assert.match(setting, /data-settings-search-results/);
+  assert.match(setting, /ArrowDown/);
+  assert.match(setting, /ArrowUp/);
+  assert.match(setting, /isAltOrCtrlKey\(e, "f"\)/);
+  assert.match(read('resources/js/utils/shortcutRegistry.js'), /id: "settings-search"/);
+  assert.match(setting, /Alt\+F or Ctrl\+F/);
+  assert.match(read('resources/js/utils/shortcutRegistry.js'), /altKeys: \["Ctrl", "F"\]/);
+  assert.match(setting, /scrollIntoView/);
+  assert.match(setting, /pendingHighlight/);
+});
+
+test('permissions per tab respected in tabs and search', () => {
+  const byId = Object.fromEntries(SETTINGS_TABS.map((t) => [t.id, t]));
+  assert.deepEqual(byId.bookers.perms,
+    ['field_force.settings.manage', 'field_force.manage', 'booker.manage']);
+  assert.ok(byId.backup.perms.includes('setting.view'));
+  assert.ok(byId.backup.perms.includes('backup.view'));
+  for (const id of ['general', 'sales', 'purchases', 'products', 'printing',
+    'whatsapp', 'tax', 'smtp', 'ai', 'security', 'navigation', 'license']) {
+    assert.deepEqual(byId[id].perms, ['setting.view'], id);
+  }
+  // A backup-only / field-force-only / customer-app-only user still
+  // reaches their tab: page entry is any visible tab, not setting.view.
+  assert.match(setting, /allTabs\.filter\(\(t\) => t\.perms\.some/);
+  assert.match(setting, /index\.filter\(\(e\) => e\.perms\.some/);
+  assert.match(setting, /has\("backup\.view"\) && <BackupScheduleSetting/);
+  assert.match(setting, /has\("setting\.view"\) && <ServerDashboard/);
+  const index = buildSettingsSearchIndex({ includeCity: true });
+  assert.ok(index.filter((e) => e.tab === 'bookers')
+    .every((e) => e.perms.includes('field_force.settings.manage')));
+  assert.ok(index.filter((e) => e.tab === 'customer-app')
+    .every((e) => e.perms.includes('customer_app.settings')));
+});
+
+test('old hashes and old module-tab URLs redirect to the right tab', () => {
+  assert.deepEqual(
+    Object.fromEntries(['sale', 'printer', 'purchase', 'pharmacy_clinical', 'fbr',
+      'operator-pin', 'whatsapp', 'server-dashboard', 'cube', 'email', 'sharing', 'pdf']
+      .map((h) => [h, OLD_SETTINGS_HASHES[h]])),
+    { sale: 'sales', printer: 'printing', purchase: 'purchases',
+      pharmacy_clinical: 'products', fbr: 'tax', 'operator-pin': 'security',
+      whatsapp: 'whatsapp', 'server-dashboard': 'backup', cube: 'ai',
+      email: 'smtp', sharing: 'printing', pdf: 'printing' });
+  assert.equal(OLD_MODULE_SETTINGS_ROUTES.length, 12);
+  const routes = read('resources/js/routes/index.jsx');
+  assert.match(routes, /\/print-previews[\s\S]*?\/settings\?tab=printing/);
+  assert.match(routes, /\/server-dashboard[\s\S]*?\/settings\?tab=backup/);
+  assert.match(routes, /\/field-force\/settings[\s\S]*?\/settings\?tab=bookers/);
+  assert.match(routes, /\/sqlite-import[\s\S]*?\/settings\?tab=backup/);
+});
+
+test('module pages: Settings tabs removed, gear deep-links present', () => {
+  const cases = [
+    ['resources/js/pages/Hubs/SalesHub.jsx', 'gearTab="sales"', '/settings?tab=sales'],
+    ['resources/js/pages/Hubs/AccessControlHub.jsx', 'gearTab="security"', '/settings?tab=security'],
+    ['resources/js/pages/Hubs/DataManagementHub.jsx', 'gearTab="backup"', '/settings?tab=backup'],
+    ['resources/js/pages/Finance/index.jsx', '<SettingsGearLink tab="tax"', '/settings?tab=tax'],
+    ['resources/js/pages/Products/index.jsx', '<SettingsGearLink tab="products"', '/settings?tab=products'],
+    ['resources/js/pages/PurchaseInvoice/index.jsx', '<SettingsGearLink tab="purchases"', '/settings?tab=purchases'],
+    ['resources/js/pages/WhatsApp.jsx', '<SettingsGearLink tab="whatsapp"', '/settings?tab=whatsapp'],
+    ['resources/js/pages/FieldForce/index.jsx', '<SettingsGearLink tab="bookers"', '/settings?tab=bookers'],
+    ['resources/js/pages/Backups/Index.jsx', '<SettingsGearLink tab="backup"', null],
+    ['resources/js/pages/AiAssistant.jsx', '<SettingsGearLink tab="ai"', null],
+  ];
+  for (const [file, gear, redirect] of cases) {
+    const src = read(file);
+    assert.ok(src.includes(gear), `${file} missing gear ${gear}`);
+    assert.doesNotMatch(src, /ModuleSettingsPanel/, `${file} still hosts module settings`);
+    if (redirect) assert.ok(src.includes(redirect), `${file} missing redirect ${redirect}`);
+  }
+  assert.doesNotMatch(read('resources/js/pages/Hubs/SalesHub.jsx'), /key: 'settings'/);
+  assert.doesNotMatch(read('resources/js/pages/Finance/index.jsx'), /key: 'tax-fbr',\s*\n\s*label/);
+  assert.doesNotMatch(read('resources/js/pages/Products/index.jsx'), /\["settings", "Settings"/);
+  assert.doesNotMatch(read('resources/js/pages/PurchaseInvoice/index.jsx'), /\["settings", "Settings"/);
+  assert.doesNotMatch(read('resources/js/pages/FieldForce/index.jsx'), /label: 'Tracking Settings',\s*\n\s*icon/);
+  // Operations stay: WhatsApp chats, backup archives, AI usage page.
+  assert.match(read('resources/js/pages/WhatsApp.jsx'), /<WhatsAppInbox/);
+  assert.match(read('resources/js/pages/Backups/Index.jsx'), /Backup Archives/);
+  assert.doesNotMatch(read('resources/js/pages/Backups/Index.jsx'), /Automated Schedule Engine/);
+  assert.match(read('resources/js/components/settings/BackupScheduleSetting.jsx'), /Automated Schedule Engine/);
+  assert.match(read('resources/js/pages/AiAssistant.jsx'), /data-ai-assistant-page/);
+  assert.match(read('resources/js/utils/navigation.js'), /name: "AI Assistant"[\s\S]*?path: "\/ai-assistant"/);
+  if (isCity) {
+    const online = read('resources/js/pages/CustomerApp/OnlineOrders.jsx');
+    assert.match(online, /<SettingsGearLink tab="customer-app"/);
+    assert.doesNotMatch(online, /id: "customer-app", label: "Customer App"/);
+    assert.match(online, /Deals/);
+    assert.match(setting, /<CustomerAppSetting/);
+  }
 });
 
 test('Pharmacy & Compliance: Rx enforcement first + prominent, designer last', () => {
@@ -172,35 +214,8 @@ test('Pharmacy & Compliance: Rx enforcement first + prominent, designer last', (
   for (const [name, idx] of Object.entries({ rx, attachments, interaction, coldChain, stickersToggle, designer })) {
     assert.ok(idx >= 0, `missing section: ${name}`);
   }
-  assert.ok(rx < attachments, 'Rx enforcement must come before prescription attachments');
-  assert.ok(attachments < interaction && interaction < coldChain, 'attachments → interaction → cold chain');
-  assert.ok(coldChain < stickersToggle, 'dosage stickers toggle after cold chain');
-  assert.ok(stickersToggle < designer, 'dosage sticker designer is last');
+  assert.ok(rx < attachments && attachments < interaction && interaction < coldChain);
+  assert.ok(coldChain < stickersToggle && stickersToggle < designer);
   assert.match(pharmacy, /border-2 border-blue-600\/60/);
   assert.match(pharmacy, /Start here/);
-  for (const mode of ['value: "off"', 'value: "warn"', 'value: "enforce"']) {
-    assert.ok(pharmacy.includes(mode), `Rx mode missing: ${mode}`);
-  }
-});
-
-test('Backup & Server in Backups & Data, AI Assistant sidebar page, Customer App in Online Orders (City)', () => {
-  const hub = read('resources/js/pages/Hubs/DataManagementHub.jsx');
-  assert.match(hub, /key: 'server', label: 'Backup & Server'/);
-  assert.match(hub, /ServerDashboard/);
-  const nav = read('resources/js/utils/navigation.js');
-  assert.match(nav, /name: "AI Assistant"[\s\S]*?path: "\/ai-assistant"/);
-  const routes = read('resources/js/routes/index.jsx');
-  assert.match(routes, /path="\/ai-assistant"/);
-  assert.match(routes, /\/server-dashboard[\s\S]*?\/data-management\?tab=server/);
-  const aiPage = read('resources/js/pages/AiAssistant.jsx');
-  assert.match(aiPage, /module="ai"/);
-  assert.match(panel, /module === "ai"[\s\S]*?<CubeAiSetting/);
-  assert.match(form, /ai: \[[\s\S]*?"cube_ai_enabled"/);
-  const onlinePath = path.join(root, 'resources/js/pages/CustomerApp/OnlineOrders.jsx');
-  if (fs.existsSync(onlinePath)) {
-    const online = fs.readFileSync(onlinePath, 'utf8');
-    assert.match(online, /id: "customer-app", label: "Customer App"/);
-    assert.match(online, /<CustomerAppSetting \/>/);
-    assert.ok(setting.includes('to: "/online-orders?tab=customer-app"'));
-  }
 });

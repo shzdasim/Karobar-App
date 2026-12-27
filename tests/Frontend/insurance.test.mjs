@@ -93,7 +93,7 @@ test('wiring: settings toggle default-off surface + sale-system flag', () => {
   const setting = read('resources/js/components/settings/InsuranceSetting.jsx');
   assert.match(setting, /insurance_enabled/);
   assert.match(setting, /\/insurance/);
-  const settingPage = read('resources/js/components/settings/ModuleSettingsPanel.jsx');
+  const settingPage = read('resources/js/pages/Setting.jsx');
   assert.match(settingPage, /<InsuranceSetting/);
   const ctx = read('resources/js/context/SaleSystemContext.jsx');
   assert.match(ctx, /insuranceEnabled/);

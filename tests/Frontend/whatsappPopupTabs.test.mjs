@@ -21,11 +21,12 @@ test('popup tab bar has the same five WhatsApp Business options as the page', ()
   assert.match(ios, /compact = false/);
 });
 
-test('popup renders the real Calls, Status and Business Settings sections', () => {
+test('popup renders Calls and Status; Settings tab doorways to Settings page', () => {
   assert.match(popup, /import \{ WhatsAppCallsTab, WhatsAppStatusTab \}/);
   assert.match(popup, /<WhatsAppCallsTab \/>/);
   assert.match(popup, /<WhatsAppStatusTab \/>/);
-  assert.match(popup, /<WhatsAppSettingsTab onNavigateTab={selectTab} \/>/);
+  assert.doesNotMatch(popup, /WhatsAppSettingsTab/, 'one settings home: Settings page');
+  assert.match(popup, /data-whatsapp-popup-settings-link/);
   const settings = readSrc('resources/js/components/WhatsAppSettingsTab.jsx');
   assert.match(settings, /<WhatsAppBusinessSettings/);
   // Compact scrollable iOS grouped background for the non-chat sections.
