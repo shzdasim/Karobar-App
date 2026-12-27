@@ -3,6 +3,7 @@ import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 import ModernDatePicker, { KeyboardDateInput } from "@/components/ModernDatePicker.jsx";
 import { useInvoiceErrors, InvoiceErrorSummary, InvoiceRowError } from "../../components/InvoiceErrors";
 import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
+import { ensureRowVisible, ensureRowVisibleSoon } from "@/utils/invoiceRowVisibility.js";
 // /src/pages/purchases/PurchaseInvoiceForm.jsx
 import { Fragment, lazy, Suspense, memo, useCallback, useState, useEffect, useRef, useMemo } from "react";
 import axios from "axios";
@@ -17,6 +18,7 @@ import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import SupplierSearch from "../../components/SupplierSearch.jsx";
 import useRowDragAndDrop from "./useRowDragAndDrop.jsx";
+import useVirtualRows from "@/hooks/useVirtualRows.js";
 import { useInvoiceDraft } from "@/hooks/useInvoiceDraft.js";
 import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
 import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
@@ -217,6 +219,7 @@ const sameList = (a, b) => a === b
 function purchaseRowPropsEqual(prev, next) {
   return prev.item === next.item
     && prev.i === next.i
+    && prev.displayPos === next.displayPos
     && prev.rowKey === next.rowKey
     && prev.brand_name === next.brand_name
     && prev.product_name === next.product_name
@@ -242,7 +245,7 @@ function purchaseRowPropsEqual(prev, next) {
     && prev.isDragging === next.isDragging;
 }
 const PurchaseInvoiceRow = memo(function PurchaseInvoiceRow({
-  item, i, rowKey, brand_name, product_name, rowProduct, taxCustom,
+  item, i, displayPos, rowKey, brand_name, product_name, rowProduct, taxCustom,
   groupPos, groupCount, showGroupDrag, headingClass, headingDragging,
   rowId, rowErrors, unitMode, hasWholesale, visibleTaxDefs,
   curSym, curBefore, draft, products, batches, usedBatches,
@@ -274,7 +277,7 @@ const PurchaseInvoiceRow = memo(function PurchaseInvoiceRow({
   return (
       <Fragment key={rowKey}>
         {groupPos !== null && (
-        <tr key={`brand-heading-${rowKey}`} className={`purchase-invoice-brand-heading ${headingClass} ${headingDragging ? 'dnd-dragging' : ''}`} data-dnd-group={groupPos}>
+        <tr key={`brand-heading-${rowKey}`} className={`purchase-invoice-brand-heading ${headingClass} ${headingDragging ? 'dnd-dragging' : ''}`} data-dnd-group={groupPos} data-row-index={displayPos}>
           <th colSpan={12 + (hasWholesale ? 1 : 0) + visibleTaxDefs.length} scope="rowgroup">
             <span className="inline-flex items-center gap-2">
               {showGroupDrag && (
@@ -288,7 +291,7 @@ const PurchaseInvoiceRow = memo(function PurchaseInvoiceRow({
           </th>
         </tr>
       )}
-      <tr key={rowKey} id={rowId} data-dnd-row={item.product_id ? i : undefined} aria-invalid={rowErrors.length > 0 || undefined} className={`invoice-repeater-row text-center ${unitMode ? "purchase-unit-mode-row" : ""} ${taxCustom ? "purchase-tax-custom-row" : ""} ${rowErrors.length ? "invoice-row-invalid" : ""} ${rowDropClass} ${isDragging ? "dnd-dragging" : ""}`}>
+      <tr key={rowKey} id={rowId} data-vrow={displayPos} data-row-index={displayPos} data-dnd-row={item.product_id ? i : undefined} aria-invalid={rowErrors.length > 0 || undefined} className={`invoice-repeater-row text-center ${unitMode ? "purchase-unit-mode-row" : ""} ${taxCustom ? "purchase-tax-custom-row" : ""} ${rowErrors.length ? "invoice-row-invalid" : ""} ${rowDropClass} ${isDragging ? "dnd-dragging" : ""}`}>
         {/* Row number / drag / delete — tabIndex -1 keeps the
             Tab path pack -> unit -> next pack with no stops here. */}
         <td className="invoice-cell-index-actions border">
@@ -1048,6 +1051,30 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
   const itemsScrollRef = useRef(null);
   // Drag & drop for product rows and whole brand groups
   const dnd = useRowDragAndDrop(arrangedRows, itemsScrollRef, commitManualOrder);
+  const itemsTbodyRef = useRef(null);
+  // Virtualized grid (>70 rows): window is over DISPLAY positions
+  // (arrangedRows order), not form indexes — arrangement/drag only
+  // reorder display. Focus helpers map form index -> display pos.
+  const virtualRows = useVirtualRows({ count: arrangedRows.length, containerRef: itemsScrollRef, tbodyRef: itemsTbodyRef, estimatedRowHeight: 64 });
+  const ensureFormRowMounted = (formIndex) => {
+    const pos = arrangedRows.findIndex((row) => row.index === formIndex);
+    if (pos >= 0) virtualRows.ensureIndex(pos);
+  };
+  // Validation errors may point at an unmounted (virtualized) row:
+  // mount it first, then focus it exactly as the error summary does.
+  const invoiceErrorKey = invoiceErrors.entries.map((e) => `${e.row}:${e.field}:${e.message}`).join("|");
+  const lastInvoiceErrorKeyRef = useRef("");
+  useEffect(() => {
+    if (!invoiceErrorKey) { lastInvoiceErrorKeyRef.current = ""; return; }
+    if (invoiceErrorKey === lastInvoiceErrorKeyRef.current) return;
+    lastInvoiceErrorKeyRef.current = invoiceErrorKey;
+    const first = invoiceErrors.entries.find((e) => e.row !== null);
+    if (!first) return;
+    ensureFormRowMounted(first.row);
+    const t = setTimeout(() => invoiceErrors.focusRow(first.row, first.field), 90);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [invoiceErrorKey]);
 
   // productSearchRefs will hold container DOM nodes (wrapping ProductSearchInput)
   const productSearchRefs = useRef([]);
@@ -1475,6 +1502,9 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
       };
     });
     currentRowIndexRef.current = form.items.length;
+    // New empty row displays last (display pos = old count); mount
+    // it in the virtual window once the added row has rendered.
+    setTimeout(() => virtualRows.ensureIndex(form.items.length), 0);
   };
 
   // Add Row button / Insert key: new row at the end, focus its Product.
@@ -1526,6 +1556,7 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
 
   // Helper: robustly focus the ProductSearchInput inside its wrapper
   const focusProductSearch = (rowIndex = 0) => {
+    ensureFormRowMounted(rowIndex);
     scrollItemsTo(rowIndex);
     const tryFocus = () => {
       const container = productSearchRefs.current[rowIndex];
@@ -1573,16 +1604,15 @@ if (container instanceof HTMLElement) {
     if (rowIndex !== null && rowIndex !== undefined) {
       const el = productSearchRefs.current[rowIndex]?.closest?.("tr") || productSearchRefs.current[rowIndex];
       if (el) {
-        const contRect = container.getBoundingClientRect();
-        const elRect = el.getBoundingClientRect();
-        const headerPad = 8;
-        if (elRect.bottom > contRect.bottom) {
-          container.scrollTop += elRect.bottom - contRect.bottom + headerPad;
-        } else if (elRect.top < contRect.top) {
-          container.scrollTop -= contRect.top - elRect.top + headerPad;
-        }
+        // Visible window accounts for the sticky totals footer
+        // overlapping the grid + the viewport (Malik 2026-12-27:
+        // last row hidden under footer / below screen).
+        ensureRowVisibleSoon(container, el, { footerSelector: ".purchase-entry-footer" });
         return;
       }
+      // Virtualized: row not mounted yet — mount it (ensureIndex
+      // scrolls it into view) instead of jumping to the bottom.
+      if (virtualRows.win.virtualized) { ensureFormRowMounted(rowIndex); return; }
     }
     container.scrollTop = container.scrollHeight;
   };
@@ -1694,6 +1724,7 @@ if (container instanceof HTMLElement) {
   // target is not in the DOM yet (just-unhidden tax column, just-added
   // row) do we retry on the next frame.
   const focusOnField = (field, rowIndex) => {
+    ensureFormRowMounted(rowIndex);
     if (field === "product") {
       focusProductSearch(rowIndex);
       return;
@@ -1706,15 +1737,19 @@ if (container instanceof HTMLElement) {
       scrollItemsTo(rowIndex);
       return;
     }
-    requestAnimationFrame(() => {
+    let attempts = 0;
+    const retryFocus = () => {
       const retry = fieldRef(field, rowIndex);
       if (retry) {
         focusAndSelect(retry);
         currentFieldRef.current = field;
         currentRowIndexRef.current = rowIndex;
         scrollItemsTo(rowIndex);
+      } else if (++attempts < 10) {
+        requestAnimationFrame(retryFocus);
       }
-    });
+    };
+    requestAnimationFrame(retryFocus);
   };
 
   const focusTaxField = (field, rowIndex) => {
@@ -2652,7 +2687,7 @@ if (container instanceof HTMLElement) {
       autoComplete="off" // disable browser suggestions globally
     >
       <DraftRecoveryBanner guard={guard} />
-      <InvoiceErrorSummary errors={invoiceErrors} />
+      <InvoiceErrorSummary errors={{ ...invoiceErrors, focusRow: (index, field) => { ensureFormRowMounted(index); setTimeout(() => invoiceErrors.focusRow(index, field), 90); } }} />
       {dnd.ghost}
       {(initialData?.purchase_order || form.purchase_order) && (
         <div className="g-toolbar px-3 py-1 text-[11px] flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -3015,17 +3050,24 @@ if (container instanceof HTMLElement) {
             </tr>
           </thead>
 
-          <tbody>
-            {arrangedRows.map(({ item, index: i, brand_name, product_name }) => {
+          <tbody ref={itemsTbodyRef} onFocusCapture={(e) => { const tr = e.target.closest?.("tr[data-row-index]"); if (tr) virtualRows.noteFocus(Number(tr.dataset.rowIndex)); }}>
+            {virtualRows.win.topSpacer > 0 && (<tr aria-hidden="true"><td colSpan={12 + (hasWholesale ? 1 : 0) + visibleTaxDefs.length} style={{ height: virtualRows.win.topSpacer, padding: 0, border: 0 }} /></tr>)}
+            {arrangedRows.slice(virtualRows.win.start, virtualRows.win.end).map(({ item, index: i, brand_name, product_name }, sliceIdx) => {
+              const displayPos = virtualRows.win.start + sliceIdx;
               const rowKey = getRowKey(item);
               const rowProduct = productsById.get(String(item.product_id)) || item.product;
-              const groupPos = dnd.groupStart.has(i) ? dnd.groupStart.get(i) : null;
+              // Brand heading at group start; when the window cuts
+              // into a brand, its first rendered row repeats the
+              // heading so the brand is never headless mid-group.
+              const groupPos = dnd.groupStart.has(i) ? dnd.groupStart.get(i)
+                : (sliceIdx === 0 && virtualRows.win.start > 0 && dnd.groupOf.has(i) ? dnd.groupOf.get(i) : null);
               return (
                 <PurchaseInvoiceRow
                   key={rowKey}
                   rowKey={rowKey}
                   item={item}
                   i={i}
+                  displayPos={displayPos}
                   brand_name={brand_name}
                   product_name={product_name}
                   rowProduct={rowProduct}
@@ -3052,6 +3094,7 @@ if (container instanceof HTMLElement) {
                 />
               );
             })}
+            {virtualRows.win.bottomSpacer > 0 && (<tr aria-hidden="true"><td colSpan={12 + (hasWholesale ? 1 : 0) + visibleTaxDefs.length} style={{ height: virtualRows.win.bottomSpacer, padding: 0, border: 0 }} /></tr>)}
           </tbody>
         </table>
       </div>

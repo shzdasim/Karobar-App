@@ -2,7 +2,7 @@ import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
 import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 import { invoiceBaseline, invoiceFormDirty } from "@/utils/dirtyFormGuardCore.js";
 import { mergeProducts, productIndex, createProductSearchCache } from "@/utils/productSearchCore.js";
-import { useCallback, useEffect, useState, useRef, useMemo } from "react";
+import { memo, useCallback, useEffect, useState, useRef, useMemo } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
@@ -20,6 +20,7 @@ import DraggableDocument from "../components/DraggableDocument.jsx";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { printSlipUrl, setDocumentPrintUrl, clearDocumentPrintUrl } from "@/utils/printHelper.js";
 import { hasShortcutModifier, isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
+import useVirtualRows from "@/hooks/useVirtualRows.js";
 
 const blank = () => ({ date: new Date().toLocaleDateString('en-CA'), expected_received_date: '', notes: '', reference: '', supplier_id: '', items: [] });
 const orderRow = (row) => ({ ...row,
@@ -148,6 +149,29 @@ const headerSorts = {
 const errorMessage = (e) => e?.code === 'ECONNABORTED'
   ? 'This is taking too long. The shop computer may be busy — please tap Retry.'
   : Object.values(e.response?.data?.errors || {}).flat().join(' ') || e.response?.data?.message || 'Unable to complete this action. Please try again.';
+
+const rowFields = ['pack_size', 'ordered_packs', 'pack_purchase_price', 'pack_bonus', 'unit_bonus', 'item_discount_percentage'];
+
+// Memoised entry row: typing in one row of a 300-row order re-renders
+// only that row. All callbacks/refs from the parent are stable, and
+// unchanged item objects keep identity through changeItem's map.
+const PurchaseOrderItemRow = memo(function PurchaseOrderItemRow({
+  row, i, productValue, products, onRefreshProducts,
+  onRemove, onProductChange, onNavigate, onChangeItem, onRowFocus,
+  itemRowRefs, productRefs, fieldRefs,
+}) {
+  return (
+    <tr data-vrow={i} data-row-index={i} ref={ref => { itemRowRefs.current[i] = ref; }} onFocusCapture={event => { if (event.currentTarget.contains(event.target)) onRowFocus(i); }}>
+      <td data-label="Remove"><button className="products-row-action products-row-delete" title="Remove item" aria-label={`Remove row ${i + 1}`} onClick={() => onRemove(i)}><DeleteIcon className="h-4 w-4 text-red-500" /></button></td>
+      <td data-label="Product" className="text-left min-w-0" onKeyDownCapture={event => {
+        if (event.target.matches('.product-search-trigger input') && (event.key === 'ArrowUp' || event.key === 'ArrowDown' || (event.key === 'Enter' && row.product_id))) onNavigate(event, i, 'product');
+      }}><ProductSearchInput ref={ref => { productRefs.current[i] = ref; }} value={productValue} products={products} onRefreshProducts={onRefreshProducts} onChange={product => onProductChange(i, product)} /></td>
+      <td data-label="Brand" className="text-left break-words">{row.product?.brand?.name || row.product?.brand_name || '—'}</td>
+      {rowFields.map(field => <td data-label={itemLabels[field]} key={field}><input ref={ref => { fieldRefs.current[`${i}:${field}`] = ref; }} onKeyDown={event => { if (field !== "pack_size") onNavigate(event, i, field); }} aria-label={`${itemLabels[field]} row ${i + 1}`} className="w-full min-w-0 h-7 rounded-md border px-1 text-right text-xs" type="number" readOnly={field === "pack_size"} tabIndex={field === "pack_size" ? -1 : undefined} min={field === "pack_size" || field === "ordered_packs" ? 1 : 0} max={field === "item_discount_percentage" ? 100 : undefined} step={field === "pack_size" || field === "ordered_packs" || field === "unit_bonus" ? 1 : "any"} value={row[field]} onFocus={e => e.currentTarget.select()} onChange={e => onChangeItem(i, field, e.target.value)} /></td>)}
+      <td data-label="Total" className="text-right font-semibold break-words">{(Number(row.ordered_packs || 0) * Number(row.pack_purchase_price || 0) * (1 - Number(row.item_discount_percentage || 0) / 100)).toFixed(2)}</td>
+    </tr>
+  );
+});
 
 export default function PurchaseOrders() {
   const { id } = useParams();
@@ -299,7 +323,19 @@ export default function PurchaseOrders() {
   const productRefs = useRef({});
   const itemRowRefs = useRef({});
   const itemsContainerRef = useRef(null);
-  const scrollToItem = (index) => {
+  const itemsTbodyRef = useRef(null);
+  const itemsCountRef = useRef(0);
+  itemsCountRef.current = form.items?.length || 0;
+  // Entry grid only (page scroll: the container has no own overflow).
+  // The read-only detail table below is not virtualised: it is the
+  // printable document and its rows are plain text, cheap at 300.
+  const { win: virtualWin, ensureIndex, noteFocus } = useVirtualRows({
+    count: creating || editing ? form.items.length : 0,
+    containerRef: itemsContainerRef,
+    tbodyRef: itemsTbodyRef,
+    estimatedRowHeight: 40,
+  });
+  const scrollToItem = useCallback((index) => {
     const row = itemRowRefs.current[index];
     const container = itemsContainerRef.current;
     if (!row || !container) return;
@@ -314,7 +350,7 @@ export default function PurchaseOrders() {
     const bottom = bounds.bottom - 4;
     if (rowBounds.top < top) container.scrollTop += rowBounds.top - top;
     else if (rowBounds.bottom > bottom) container.scrollTop += rowBounds.bottom - bottom;
-  };
+  }, []);
   const [pendingFocus, setPendingFocus] = useState(null);
   const entryMode = creating || editing;
   const [guardBaseline, setGuardBaseline] = useState(null);
@@ -393,34 +429,54 @@ export default function PurchaseOrders() {
   useEffect(() => {
     if (!pendingFocus || loading) return;
     const { index, field } = pendingFocus;
-    if (field === 'product') productRefs.current[index]?.focus();
-    else {
-      const input = fieldRefs.current[`${index}:${field}`];
-      input?.focus({ preventScroll: true }); input?.select();
+    const target = field === 'product'
+      ? productRefs.current[index]
+      : fieldRefs.current[`${index}:${field}`];
+    if (!target) {
+      // Row outside the mounted window (>70 rows): shift the window
+      // and retry once it commits (win change re-runs this effect).
+      // ensureIndex false = small list / no such row: nothing to focus.
+      if (ensureIndex(index)) return;
+      setPendingFocus(null);
+      return;
     }
+    if (field === 'product') target.focus();
+    else { target.focus({ preventScroll: true }); target.select(); }
     scrollToItem(index);
     setPendingFocus(null);
-  }, [pendingFocus, loading, form.items.length]);
-  const addItem = () => {
+  }, [pendingFocus, loading, form.items.length, virtualWin.start, virtualWin.end, ensureIndex, scrollToItem]);
+  const addItem = useCallback(() => {
     if (inFlight.current) return;
+    // New row index == old count, so the window ensure runs in the
+    // pendingFocus effect once the row exists in the count.
+    const index = itemsCountRef.current;
     setForm(prev => ({ ...prev, items: [...prev.items, newItem()] }));
-    setPendingFocus({ index: form.items.length, field: 'product' });
-  };
-  const navigateItem = (event, index, field) => {
+    setPendingFocus({ index, field: 'product' });
+  }, []);
+  const navigateItem = useCallback((event, index, field) => {
     if (!['Enter', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
     if (event.repeat) { event.preventDefault(); return; }
     event.preventDefault(); event.stopPropagation();
+    const count = itemsCountRef.current;
     if (event.key === 'Enter') {
       const nextField = field === 'product' ? entryFields[0] : entryFields[entryFields.indexOf(field) + 1];
       if (nextField) setPendingFocus({ index, field: nextField });
-      else if (index < form.items.length - 1) setPendingFocus({ index: index + 1, field: 'product' });
+      else if (index < count - 1) { ensureIndex(index + 1); setPendingFocus({ index: index + 1, field: 'product' }); }
       else addItem();
-    } else if (event.key === 'ArrowUp' && index > 0) setPendingFocus({ index: index - 1, field });
+    } else if (event.key === 'ArrowUp' && index > 0) { ensureIndex(index - 1); setPendingFocus({ index: index - 1, field }); }
     else if (event.key === 'ArrowDown') {
-      if (index < form.items.length - 1) setPendingFocus({ index: index + 1, field });
+      if (index < count - 1) { ensureIndex(index + 1); setPendingFocus({ index: index + 1, field }); }
       else addItem();
     }
-  };
+  }, [addItem, ensureIndex]);
+  const removeItem = useCallback((index) => {
+    setForm(prev => ({ ...prev, items: prev.items.filter((_, n) => n !== index) }));
+  }, []);
+  const productChange = useCallback((i, product) => {
+    const value = product.id;
+    setForm(prev => ({ ...prev, items: prev.items.map((r, index) => index === i ? { ...r, product_id: value, pack_size: Math.max(1, Number(product?.pack_size || 1)), pack_purchase_price: product?.pack_purchase_price || Number(product?.unit_purchase_price || 0) * Math.max(1, Number(product?.pack_size || 1)), unit_bonus: 0, pack_bonus: 0, product } : r) }));
+    setPendingFocus({ index: i, field: 'ordered_packs' });
+  }, []);
 
   useEffect(() => {
     if (permissionsLoading || !has('purchase-order.view')) return;
@@ -496,13 +552,13 @@ export default function PurchaseOrders() {
     setProducts(prev => mergeProducts(prev, list, { keepIds: formItemsRef.current.map((it) => it?.product_id) }));
     } catch (e) { setError(errorMessage(e)); }
   }, []);
-  const changeItem = (index, field, value) => setForm(prev => ({ ...prev, items: prev.items.map((row, i) => {
+  const changeItem = useCallback((index, field, value) => setForm(prev => ({ ...prev, items: prev.items.map((row, i) => {
     if (i !== index) return row;
     const next = { ...row, [field]: value };
     if (field === 'pack_bonus') next.unit_bonus = Number(value || 0) * Number(row.pack_size || 0);
     if (field === 'unit_bonus') next.pack_bonus = Number(row.pack_size) > 0 ? Number(value || 0) / Number(row.pack_size) : 0;
     return next;
-  }) }));
+  }) })), []);
   // Arrange lines in the order last saved on this supplier's Purchase Order based invoice.
   const applySupplierOrder = async (chosen = supplier, { quiet = false } = {}) => {
     if (!chosen?.id) return;
@@ -658,6 +714,7 @@ export default function PurchaseOrders() {
   if (!has('purchase-order.view') || (creating && !has('purchase-order.create')) || (editing && !has('purchase-order.update'))) return <div className="p-6 text-sm text-red-600">You don’t have permission to access this Purchase Order action.</div>;
 
   const rows = creating || editing ? form.items : order?.items || [];
+  const productsById = productIndex(products);
   const total = rows.reduce((s, i) => s + (creating || editing ? Number(i.ordered_packs || 0) * Number(i.pack_purchase_price || 0) : Number(i.ordered_quantity || 0) * Number(i.unit_purchase_price || 0)) * (1 - Number(i.item_discount_percentage || 0) / 100), 0);
 
   const deliveryFilterLabel = selectedDeliveryDate
@@ -1567,20 +1624,27 @@ export default function PurchaseOrders() {
           <label>Notes<input className="w-full h-8 border rounded-md px-2 text-xs" value={form.notes || ''} onChange={e => setForm({ ...form, notes: e.target.value })} /></label>
         </div>
         <p className="text-sm px-5 text-[var(--workspace-muted)]">Enter: next field / new row · ↑↓: move between rows · Ctrl+S: save. Order whole packs; one supplier applies to all brands.</p>
-        <div ref={itemsContainerRef} className="purchase-entry-items purchase-order-form-items px-1 py-2"><table className="index-table purchase-order-form-table w-full border-collapse text-[11px]"><colgroup>{[3, 26, 12, 6, 8, 12, 7, 7, 7, 12].map((width, index) => <col key={index} style={{ width: `${width}%` }} />)}</colgroup><thead><tr><th rowSpan={2} aria-label="Remove item" />{['Product', 'Brand', 'Pack Size', 'Order Packs', 'Pack Purchase Price'].map(label => <th rowSpan={2} key={label}>{label}</th>)}<th colSpan={2}>Bonus Quantity</th><th rowSpan={2}>Discount %</th><th rowSpan={2}>Total</th></tr><tr><th>Pack Bonus</th><th>Unit Bonus</th></tr></thead><tbody>
-          {rows.map((row, i) => <tr key={i} ref={ref => { itemRowRefs.current[i] = ref; }} onFocusCapture={event => { if (event.currentTarget.contains(event.target)) scrollToItem(i); }}>
-            <td data-label="Remove"><button className="products-row-action products-row-delete" title="Remove item" aria-label={`Remove row ${i + 1}`} onClick={() => setForm({ ...form, items: rows.filter((_, n) => i !== n) })}><DeleteIcon className="h-4 w-4 text-red-500" /></button></td>
-            <td data-label="Product" className="text-left min-w-0" onKeyDownCapture={event => {
-              if (event.target.matches('.product-search-trigger input') && (event.key === 'ArrowUp' || event.key === 'ArrowDown' || (event.key === 'Enter' && row.product_id))) navigateItem(event, i, 'product');
-            }}><ProductSearchInput ref={ref => { productRefs.current[i] = ref; }} value={productIndex(products).get(String(row.product_id)) || row.product || row.product_id} products={products} onRefreshProducts={refreshProducts} onChange={product => {
-              const value = product.id;
-              setForm(prev => ({ ...prev, items: prev.items.map((r, index) => index === i ? { ...r, product_id: value, pack_size: Math.max(1, Number(product?.pack_size || 1)), pack_purchase_price: product?.pack_purchase_price || Number(product?.unit_purchase_price || 0) * Math.max(1, Number(product?.pack_size || 1)), unit_bonus: 0, pack_bonus: 0, product } : r) }));
-              setPendingFocus({ index: i, field: 'ordered_packs' });
-            }} /></td>
-            <td data-label="Brand" className="text-left break-words">{row.product?.brand?.name || row.product?.brand_name || '—'}</td>
-            {['pack_size', 'ordered_packs', 'pack_purchase_price', 'pack_bonus', 'unit_bonus', 'item_discount_percentage'].map(field => <td data-label={itemLabels[field]} key={field}><input ref={ref => { fieldRefs.current[`${i}:${field}`] = ref; }} onKeyDown={event => { if (field !== "pack_size") navigateItem(event, i, field); }} aria-label={`${itemLabels[field]} row ${i + 1}`} className="w-full min-w-0 h-7 rounded-md border px-1 text-right text-xs" type="number" readOnly={field === "pack_size"} tabIndex={field === "pack_size" ? -1 : undefined} min={field === "pack_size" || field === "ordered_packs" ? 1 : 0} max={field === "item_discount_percentage" ? 100 : undefined} step={field === "pack_size" || field === "ordered_packs" || field === "unit_bonus" ? 1 : "any"} value={row[field]} onFocus={e => e.currentTarget.select()} onChange={e => changeItem(i, field, e.target.value)} /></td>)}
-            <td data-label="Total" className="text-right font-semibold break-words">{(Number(row.ordered_packs || 0) * Number(row.pack_purchase_price || 0) * (1 - Number(row.item_discount_percentage || 0) / 100)).toFixed(2)}</td>
-          </tr>)}
+        <div ref={itemsContainerRef} className="purchase-entry-items purchase-order-form-items px-1 py-2"><table className="index-table purchase-order-form-table w-full border-collapse text-[11px]"><colgroup>{[3, 26, 12, 6, 8, 12, 7, 7, 7, 12].map((width, index) => <col key={index} style={{ width: `${width}%` }} />)}</colgroup><thead><tr><th rowSpan={2} aria-label="Remove item" />{['Product', 'Brand', 'Pack Size', 'Order Packs', 'Pack Purchase Price'].map(label => <th rowSpan={2} key={label}>{label}</th>)}<th colSpan={2}>Bonus Quantity</th><th rowSpan={2}>Discount %</th><th rowSpan={2}>Total</th></tr><tr><th>Pack Bonus</th><th>Unit Bonus</th></tr></thead><tbody ref={itemsTbodyRef} onFocusCapture={event => { const tr = event.target.closest?.('tr[data-row-index]'); if (tr) noteFocus(Number(tr.dataset.rowIndex)); }}>
+          {virtualWin.topSpacer > 0 && <tr aria-hidden="true"><td colSpan={10} style={{ height: virtualWin.topSpacer, padding: 0, border: 0 }} /></tr>}
+          {rows.slice(virtualWin.start, virtualWin.end).map((row, sliceIdx) => { const i = virtualWin.start + sliceIdx; return (
+            <PurchaseOrderItemRow
+              key={i}
+              row={row}
+              i={i}
+              productValue={productsById.get(String(row.product_id)) || row.product || row.product_id}
+              products={products}
+              onRefreshProducts={refreshProducts}
+              onRemove={removeItem}
+              onProductChange={productChange}
+              onNavigate={navigateItem}
+              onChangeItem={changeItem}
+              onRowFocus={scrollToItem}
+              itemRowRefs={itemRowRefs}
+              productRefs={productRefs}
+              fieldRefs={fieldRefs}
+            />
+          ); })}
+          {virtualWin.bottomSpacer > 0 && <tr aria-hidden="true"><td colSpan={10} style={{ height: virtualWin.bottomSpacer, padding: 0, border: 0 }} /></tr>}
         </tbody></table></div>
         <div className="purchase-entry-footer flex flex-wrap items-center justify-between gap-3 px-5 py-4"><div className="flex flex-wrap gap-2"><button className="g-btn-secondary theme-btn-secondary inline-flex items-center justify-center gap-2 disabled:opacity-50" onClick={addItem}><PlusIcon className="h-4 w-4" /><span>Add Product</span></button>{supplier?.id && <button className="g-btn-ghost theme-btn-tertiary inline-flex items-center justify-center gap-2 disabled:opacity-50" disabled={busy} title={`Arrange products in ${supplier.name}'s remembered order`} onClick={() => applySupplierOrder()}>Apply Saved Order</button>}</div><div className="text-right text-xs"><p>{rows.length} items · {rows.reduce((sum, row) => sum + Number(row.ordered_packs || 0), 0)} packs</p><p className="font-semibold text-lg">Total: {total.toFixed(2)}</p></div><button className="g-btn-primary theme-btn-primary inline-flex items-center justify-center gap-2 disabled:opacity-50" disabled={busy} onClick={() => save()}>{busy ? 'Saving Purchase Order…' : 'Save Purchase Order (Ctrl+S)'}</button></div>
         <SupplierSearch title="Select Supplier" isOpen={supplierOpen} onClose={() => setSupplierOpen(false)} onSelect={chosen => { setSupplier(chosen); setSupplierOpen(false); setError(''); applySupplierOrder(chosen, { quiet: true }); }} />

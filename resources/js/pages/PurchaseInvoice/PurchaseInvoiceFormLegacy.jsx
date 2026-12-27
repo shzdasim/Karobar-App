@@ -3,8 +3,9 @@ import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 import ModernDatePicker, { KeyboardDateInput } from "@/components/ModernDatePicker.jsx";
 import { useInvoiceErrors, InvoiceErrorSummary, InvoiceRowError } from "../../components/InvoiceErrors";
 import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
+import { ensureRowVisible, ensureRowVisibleSoon } from "@/utils/invoiceRowVisibility.js";
 // /src/pages/purchases/PurchaseInvoiceForm.jsx
-import { Fragment, lazy, Suspense, useState, useEffect, useRef, useMemo } from "react";
+import { Fragment, lazy, Suspense, memo, useState, useEffect, useRef, useMemo } from "react";
 import axios from "axios";
 import Select from "react-select";
 import toast from "react-hot-toast";
@@ -16,6 +17,7 @@ import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import SupplierSearch from "../../components/SupplierSearch.jsx";
 import useRowDragAndDrop from "./useRowDragAndDrop.jsx";
+import useVirtualRows from "@/hooks/useVirtualRows.js";
 import { useInvoiceDraft } from "@/hooks/useInvoiceDraft.js";
 import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
 import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
@@ -91,6 +93,408 @@ function showAxiosError(err) {
   // Fallback
   toast.error(data?.message || "Unable to save invoice");
 }
+
+
+const EMPTY_LIST = [];
+// Common anti-autofill props to spread on inputs.
+const ANTI_FILL = {
+  autoComplete: "off",
+  autoCorrect: "off",
+  autoCapitalize: "off",
+  spellCheck: false,
+};
+
+// One invoice row, memoized: typing in one row of a large invoice
+// must not re-render the others (each holds ProductSearchInput,
+// BatchSearchInput and ~20 inputs). Handlers/refs go through apiRef
+// (latest form, no stale closures); the custom compare lists every
+// prop the row actually reads.
+const sameList = (a, b) => a === b
+  || (Array.isArray(a) && Array.isArray(b) && a.length === b.length
+    && a.every((v, idx) => v === b[idx]));
+function legacyRowPropsEqual(prev, next) {
+  return prev.item === next.item
+    && prev.i === next.i
+    && prev.displayPos === next.displayPos
+    && prev.rowKey === next.rowKey
+    && prev.brand_name === next.brand_name
+    && prev.product_name === next.product_name
+    && prev.groupPos === next.groupPos
+    && prev.groupCount === next.groupCount
+    && prev.showGroupDrag === next.showGroupDrag
+    && prev.headingClass === next.headingClass
+    && prev.headingDragging === next.headingDragging
+    && prev.rowId === next.rowId
+    && sameList(prev.rowErrors, next.rowErrors)
+    && prev.hasWholesale === next.hasWholesale
+    && prev.products === next.products
+    && sameList(prev.batches, next.batches)
+    && sameList(prev.usedBatches, next.usedBatches)
+    && prev.rowDropClass === next.rowDropClass
+    && prev.isDragging === next.isDragging;
+}
+const LegacyPurchaseInvoiceRow = memo(function LegacyPurchaseInvoiceRow({
+  item, i, displayPos, rowKey, brand_name, product_name,
+  groupPos, groupCount, showGroupDrag, headingClass, headingDragging,
+  rowId, rowErrors, hasWholesale, products, batches, usedBatches,
+  rowDropClass, isDragging, apiRef,
+}) {
+  const brandLabel = brand_name || 'No Brand';
+  return (
+      <Fragment key={rowKey}>
+        {groupPos !== null && (
+          <tr key={`brand-heading-${rowKey}`} className={`purchase-invoice-brand-heading ${headingClass} ${headingDragging ? 'dnd-dragging' : ''}`} data-dnd-group={groupPos} data-row-index={displayPos}>
+            <th colSpan={21} scope="rowgroup">
+              <span className="inline-flex items-center gap-2">
+                {showGroupDrag && (
+                  <button type="button" className="invoice-drag-handle" onPointerDown={e => apiRef.current.startGroupDrag(e, groupPos, brandLabel)} onKeyDown={e => apiRef.current.keyMoveGroup(e, groupPos)} aria-label={`Move brand ${brandLabel}. Drag, or use arrow up and down keys.`} title="Drag to move this whole brand">
+                    <DragGripIcon />
+                  </button>
+                )}
+                {brandLabel}
+                <span className="font-normal opacity-60">· {groupCount}</span>
+              </span>
+            </th>
+          </tr>
+        )}
+      <tr key={rowKey} id={rowId} data-vrow={displayPos} data-row-index={displayPos} data-dnd-row={item.product_id ? i : undefined} aria-invalid={rowErrors.length > 0 || undefined} className={`invoice-repeater-row text-center ${rowErrors.length ? "invoice-row-invalid" : ""} ${rowDropClass} ${isDragging ? "dnd-dragging" : ""}`}>
+        {/* Drag handle / Remove */}
+        <td className="invoice-cell-index-actions border">
+          <div className="flex items-center justify-between lg:justify-center gap-1.5">
+            <span className="lg:hidden text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Item #{i + 1}</span>
+            <div className="flex items-center gap-1.5">
+              {item.product_id && (
+                <button type="button" className="invoice-drag-handle" onPointerDown={e => apiRef.current.startRowDrag(e, i, product_name || `Item ${i + 1}`)} onKeyDown={e => apiRef.current.keyMoveRow(e, i)} aria-label={`Move ${product_name || `item ${i + 1}`}. Drag, or use arrow up and down keys.`} title="Drag to reorder">
+                  <DragGripIcon />
+                </button>
+              )}
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => apiRef.current.removeItem(i)}
+                className="products-row-action products-row-delete"
+                aria-label={`Remove item ${i + 1}`}
+                title="Remove item"
+              >
+                <TrashIcon aria-hidden="true" className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </td>
+
+        {/* Product Search Input */}
+        <td colSpan={1} data-label="Product *" className="invoice-cell-product border text-left w-[26%] min-w-[230px]">
+          <InvoiceRowError messages={rowErrors} />
+          <div ref={(el) => (apiRef.current.refs.productSearchRefs.current[i] = el)}>
+            <ProductSearchInput
+              value={productIndex(products).get(String(item.product_id)) || item.product || (item.product_name ? { id: item.product_id, name: item.product_name } : item.product_id)}
+              onChange={(val) => apiRef.current.handleProductSelect(i, val)}
+              onKeyDown={(e) => apiRef.current.handleProductKeyDown(e, i)}
+              products={products}
+              onRefreshProducts={(...args) => apiRef.current.fetchProducts(...args)}
+            />
+          </div>
+        </td>
+
+        {/* Pack Size (Read-only) */}
+        <td data-label="Pack Size" className="border w-10">
+          <input
+            type="text"
+            readOnly
+            tabIndex={-1}
+            placeholder="—"
+            value={item.pack_size ?? ""}
+            className="purchase-readonly-field w-full h-7 text-[11px] px-1 text-center font-mono"
+            {...ANTI_FILL}
+          />
+        </td>
+
+        {/* Batch */}
+        <td data-label="Batch" className="border w-[74px]">
+          <BatchSearchInput
+            ref={(el) => (apiRef.current.refs.batchRefs.current[i] = el)}
+            mode="purchase"
+            allowNew={true}
+            value={
+              item.batch
+                ? item.batch
+                : item.is_unbatched
+                ? "[Unassigned Stock]"
+                : ""
+            }
+            batches={batches}
+            usedBatches={usedBatches}
+            onChange={(val, batchObj) => apiRef.current.handleBatchSelect(i, val, batchObj)}
+            onKeyDown={(e) => apiRef.current.handleKeyDown(e, "batch", i)}
+            placeholder="Batch..."
+          />
+        </td>
+
+        {/* Expiry */}
+        <td data-label="Expiry" className="border w-[98px] min-w-[98px]">
+          <input
+            ref={(el) => (apiRef.current.refs.expiryRefs.current[i] = el)}
+            type="date"
+            lang="en-GB"
+            value={item.expiry ?? ""}
+            title={item.expiry || undefined}
+            onChange={(e) => apiRef.current.handleItemChange(i, "expiry", e.target.value)}
+            onKeyDown={(e) => apiRef.current.handleKeyDown(e, "expiry", i)}
+            className="border w-full min-w-0 h-7 text-[10.5px] px-0.5 bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100 font-mono"
+            {...ANTI_FILL}
+          />
+        </td>
+
+        {/* Pack Qty */}
+        <td data-label="Pack Qty" className="border">
+          <input
+            ref={(el) => (apiRef.current.refs.packQuantityRefs.current[i] = el)}
+            type="text"
+            inputMode="decimal"
+            placeholder="0"
+            value={item.pack_quantity === 0 ? "" : item.pack_quantity}
+            onChange={(e) => apiRef.current.handleItemChange(i, "pack_quantity", e.target.value)}
+            onKeyDown={(e) => apiRef.current.handleKeyDown(e, "pack_quantity", i)}
+            onFocus={(e) => e.target.select()}
+            className="border w-full h-7 text-[11px] px-1.5 text-center font-bold bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
+            {...ANTI_FILL}
+          />
+        </td>
+
+        {/* Unit Qty */}
+        <td data-label="Unit Qty" className="border">
+          <input
+            type="text"
+            inputMode="decimal"
+            placeholder="0"
+            value={item.unit_quantity === 0 ? "" : item.unit_quantity}
+            onChange={(e) => apiRef.current.handleItemChange(i, "unit_quantity", e.target.value)}
+            className="border w-full h-7 text-[11px] px-1.5 text-center font-bold bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
+            {...ANTI_FILL}
+          onFocus={(e) => e.target.select()}
+          />
+        </td>
+
+        {/* Pack Purchase */}
+        <td data-label="Pack Cost" className="border">
+          <input
+            ref={(el) => (apiRef.current.refs.packPurchasePriceRefs.current[i] = el)}
+            type="text"
+            inputMode="decimal"
+            placeholder="0.00"
+            value={item.pack_purchase_price === 0 ? "" : item.pack_purchase_price}
+            onChange={(e) => apiRef.current.handleItemChange(i, "pack_purchase_price", e.target.value)}
+            onKeyDown={(e) => apiRef.current.handleKeyDown(e, "pack_purchase_price", i)}
+            onFocus={(e) => e.target.select()}
+            className="border w-full h-7 text-[11px] px-1.5 text-right font-mono bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
+            {...ANTI_FILL}
+          />
+        </td>
+
+        {/* Unit Purchase */}
+        <td data-label="Unit Cost" className="border">
+          <input
+            type="text"
+            inputMode="decimal"
+            placeholder="0.00"
+            value={item.unit_purchase_price ?? ""}
+            onChange={(e) => apiRef.current.handleItemChange(i, "unit_purchase_price", e.target.value)}
+            className="border w-full h-7 text-[11px] px-1.5 text-right font-mono bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
+            {...ANTI_FILL}
+          onFocus={(e) => e.target.select()}
+          />
+        </td>
+
+        {/* Disc% */}
+        <td data-label="Disc %" className="border">
+          <input
+            ref={(el) => (apiRef.current.refs.itemDiscountRefs.current[i] = el)}
+            type="text"
+            inputMode="decimal"
+            placeholder="0"
+            value={item.item_discount_percentage ?? ""}
+            onChange={(e) =>
+              apiRef.current.handleItemChange(i, "item_discount_percentage", e.target.value)
+            }
+            onKeyDown={(e) => apiRef.current.handleKeyDown(e, "item_discount", i)}
+            onFocus={(e) => e.target.select()}
+            className="border w-full h-7 text-[11px] px-1.5 text-center bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
+            {...ANTI_FILL}
+          />
+        </td>
+
+        {/* Pack Bonus */}
+        <td data-label="Pack Bonus" className="border">
+          <input
+            ref={(el) => (apiRef.current.refs.packBonusRefs.current[i] = el)}
+            type="text"
+            inputMode="decimal"
+            placeholder="0"
+            value={item.pack_bonus === 0 ? "" : item.pack_bonus}
+            onChange={(e) => apiRef.current.handleItemChange(i, "pack_bonus", e.target.value)}
+            onKeyDown={(e) => apiRef.current.handleKeyDown(e, "pack_bonus", i)}
+            onFocus={(e) => e.target.select()}
+            className="border w-full h-7 text-[11px] px-1.5 text-center bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
+            {...ANTI_FILL}
+          />
+        </td>
+
+        {/* Unit Bonus */}
+        <td data-label="Unit Bonus" className="border">
+          <input
+            type="text"
+            inputMode="decimal"
+            placeholder="0"
+            value={item.unit_bonus === 0 ? "" : item.unit_bonus}
+            onChange={(e) => apiRef.current.handleItemChange(i, "unit_bonus", e.target.value)}
+            className="border w-full h-7 text-[11px] px-1.5 text-center bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
+            {...ANTI_FILL}
+          onFocus={(e) => e.target.select()}
+          />
+        </td>
+
+        {/* Pack Sale */}
+        <td data-label="Pack Sale" className="border">
+          <input
+            ref={(el) => (apiRef.current.refs.packSalePriceRefs.current[i] = el)}
+            type="text"
+            inputMode="decimal"
+            placeholder="0.00"
+            value={item.pack_sale_price === 0 ? "" : item.pack_sale_price}
+            onChange={(e) => apiRef.current.handleItemChange(i, "pack_sale_price", e.target.value)}
+            onKeyDown={(e) => apiRef.current.handleKeyDown(e, "pack_sale_price", i)}
+            onFocus={(e) => e.target.select()}
+            className="border w-full h-7 text-[11px] px-1.5 text-right font-mono bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
+            {...ANTI_FILL}
+          />
+        </td>
+
+        {/* Unit Sale */}
+        <td data-label="Unit Sale" className="border">
+          <input
+            type="text"
+            inputMode="decimal"
+            placeholder="0.00"
+            value={item.unit_sale_price ?? ""}
+            onChange={(e) => apiRef.current.handleItemChange(i, "unit_sale_price", e.target.value)}
+            className="border w-full h-7 text-[11px] px-1.5 text-right font-mono bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
+            {...ANTI_FILL}
+          onFocus={(e) => e.target.select()}
+          />
+        </td>
+
+        {/* Wholesale Pack Sale */}
+        <td data-label="W.S. Pack" className={`border ${!hasWholesale ? 'hidden' : ''}`}>
+          <input
+            ref={(el) => (apiRef.current.refs.wholeSalePackPriceRefs.current[i] = el)}
+            type="text"
+            inputMode="decimal"
+            placeholder="0.00"
+            value={item.whole_sale_pack_price === 0 ? "" : item.whole_sale_pack_price}
+            onChange={(e) => apiRef.current.handleItemChange(i, "whole_sale_pack_price", e.target.value)}
+            onKeyDown={(e) => apiRef.current.handleKeyDown(e, "whole_sale_pack_price", i)}
+            onFocus={(e) => e.target.select()}
+            className="border w-full h-7 text-[11px] px-1.5 text-right font-mono bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
+            {...ANTI_FILL}
+          />
+        </td>
+
+        {/* Wholesale Unit Sale */}
+        <td data-label="W.S. Unit" className={`border ${!hasWholesale ? 'hidden' : ''}`}>
+          <input
+            ref={(el) => (apiRef.current.refs.wholeSaleUnitPriceRefs.current[i] = el)}
+            type="text"
+            inputMode="decimal"
+            placeholder="0.00"
+            value={item.whole_sale_unit_price ?? ""}
+            onChange={(e) => apiRef.current.handleItemChange(i, "whole_sale_unit_price", e.target.value)}
+            onKeyDown={(e) => apiRef.current.handleKeyDown(e, "whole_sale_unit_price", i)}
+            onFocus={(e) => e.target.select()}
+            className="border w-full h-7 text-[11px] px-1.5 text-right font-mono bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
+            {...ANTI_FILL}
+          />
+        </td>
+
+        {/* Margin % (Read-only) */}
+        <td data-label="Margin %" className="border">
+          <input
+            type="text"
+            readOnly
+            tabIndex={-1}
+            placeholder="—"
+            value={item.margin ?? ""}
+            className="purchase-readonly-field w-full h-7 text-[11px] px-1.5 text-center font-mono"
+            {...ANTI_FILL}
+          />
+        </td>
+
+        {/* W.S. Margin % (Read-only) */}
+        <td data-label="W.S. Mrg %" className={`border ${!hasWholesale ? 'hidden' : ''}`}>
+          <input
+            type="text"
+            readOnly
+            tabIndex={-1}
+            placeholder="—"
+            value={item.whole_sale_margin ?? ""}
+            className="purchase-readonly-field w-full h-7 text-[11px] px-1.5 text-center font-mono"
+            {...ANTI_FILL}
+          />
+        </td>
+
+        {/* Avg Price (Read-only) */}
+        <td data-label="Avg Cost" className="border">
+          <input
+            type="text"
+            value={item.avg_price ?? ""}
+            readOnly
+            tabIndex={-1}
+            placeholder="—"
+            className="purchase-readonly-field w-full h-7 text-[11px] px-1.5 text-right font-mono"
+            {...ANTI_FILL}
+          />
+        </td>
+
+        {/* Sub Total (Read-only computed badge) */}
+        <td data-label="Sub Total" className="invoice-cell-subtotal border w-20">
+          <input
+            type="text"
+            value={item.sub_total ?? ""}
+            readOnly
+            tabIndex={-1}
+            placeholder="0.00"
+            className="purchase-readonly-field purchase-subtotal-field w-full h-7 text-[11px] px-1.5 text-right font-mono"
+            {...ANTI_FILL}
+          />
+        </td>
+
+        {/* Quantity (hidden) */}
+        <td className="border hidden" style={{ display: "none" }}>
+          <input
+            type="number"
+            readOnly
+            hidden
+            value={item.quantity ?? ""}
+            className="border bg-gray-100 dark:bg-slate-600 w-full h-6 text-[11px] px-1 appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none text-gray-900 dark:text-gray-100"
+            {...ANTI_FILL}
+          />
+        </td>
+
+        {/* Add */}
+        <td className="invoice-cell-add border w-6">
+          <button
+            type="button"
+            onClick={() => apiRef.current.addItem()}
+            className="products-row-action products-row-add"
+            aria-label="Add item"
+            title="Add item"
+          >
+            <PlusCircleIcon aria-hidden="true" className="w-4 h-4" />
+          </button>
+        </td>
+      </tr>
+      </Fragment>
+  );
+}, legacyRowPropsEqual);
 
 export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, initialData }) {
   const formArrowRef = useFormArrowNavigation(); // header fields only; grid/pickers keep their arrows
@@ -371,6 +775,34 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
   const itemsScrollRef = useRef(null);
   // Drag & drop for product rows and whole brand groups
   const dnd = useRowDragAndDrop(arrangedRows, itemsScrollRef, commitManualOrder);
+  const itemsTbodyRef = useRef(null);
+  // Virtualized grid (>70 rows): window is over DISPLAY positions
+  // (arrangedRows order), not form indexes — arrangement/drag only
+  // reorder display. Focus helpers map form index -> display pos.
+  const virtualRows = useVirtualRows({ count: arrangedRows.length, containerRef: itemsScrollRef, tbodyRef: itemsTbodyRef, estimatedRowHeight: 40 });
+  const ensureFormRowMounted = (formIndex) => {
+    const pos = arrangedRows.findIndex((row) => row.index === formIndex);
+    if (pos >= 0) virtualRows.ensureIndex(pos);
+  };
+  // Validation errors may point at an unmounted (virtualized) row:
+  // mount it first, then focus it exactly as the error summary does.
+  const invoiceErrorKey = invoiceErrors.entries.map((e) => `${e.row}:${e.field}:${e.message}`).join("|");
+  const lastInvoiceErrorKeyRef = useRef("");
+  useEffect(() => {
+    if (!invoiceErrorKey) { lastInvoiceErrorKeyRef.current = ""; return; }
+    if (invoiceErrorKey === lastInvoiceErrorKeyRef.current) return;
+    lastInvoiceErrorKeyRef.current = invoiceErrorKey;
+    const first = invoiceErrors.entries.find((e) => e.row !== null);
+    if (!first) return;
+    ensureFormRowMounted(first.row);
+    const t = setTimeout(() => invoiceErrors.focusRow(first.row, first.field), 90);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [invoiceErrorKey]);
+  // Latest handlers/refs for memoized rows: updated every render, so a
+  // row that skipped re-rendering still calls handlers closing over
+  // the newest form (no stale closures, no per-row handler props).
+  const apiRef = useRef(null);
 
   // productSearchRefs will hold container DOM nodes (wrapping ProductSearchInput)
   const productSearchRefs = useRef([]);
@@ -734,6 +1166,9 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
       };
     });
     setCurrentRowIndex(form.items.length);
+    // New empty row displays last (display pos = old count); mount
+    // it in the virtual window once the added row has rendered.
+    setTimeout(() => virtualRows.ensureIndex(form.items.length), 0);
   };
 
   const removeItem = (index) => {
@@ -797,6 +1232,7 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
 
   // Helper: robustly focus the ProductSearchInput inside its wrapper
   const focusProductSearch = (rowIndex = 0) => {
+    ensureFormRowMounted(rowIndex);
     scrollItemsTo(rowIndex);
     const tryFocus = () => {
       const container = productSearchRefs.current[rowIndex];
@@ -842,35 +1278,17 @@ if (container instanceof HTMLElement) {
   const scrollItemsTo = (rowIndex = null) => {
     const container = itemsScrollRef.current;
     if (!container) return;
-    requestAnimationFrame(() => {
-      if (rowIndex !== null && rowIndex !== undefined) {
-        const el = productSearchRefs.current[rowIndex]?.closest?.("tr") || productSearchRefs.current[rowIndex];
-        if (el) {
-const contRect = container.getBoundingClientRect();
-          const elRect = el.getBoundingClientRect();
-          // Space reserved in the container's viewport (header + breathing room)
-          const headerPad = 8;
-
-          // Scroll DOWN: row is below the visible bottom → scroll just enough to show it
-          if (elRect.bottom > contRect.bottom) {
-            container.scrollTo({
-              top: container.scrollTop + (elRect.bottom - contRect.bottom + headerPad),
-              behavior: "smooth",
-            });
-          }
-          // Scroll UP: row is above the visible top → scroll just enough to show it
-          else if (elRect.top < contRect.top) {
-            container.scrollTo({
-              top: container.scrollTop - (contRect.top - elRect.top + headerPad),
-              behavior: "smooth",
-            });
-          }
-          // Otherwise the row is already fully visible — no scroll needed
-          return;
-        }
+    if (rowIndex !== null && rowIndex !== undefined) {
+      const el = productSearchRefs.current[rowIndex]?.closest?.("tr") || productSearchRefs.current[rowIndex];
+      if (el) {
+        ensureRowVisibleSoon(container, el, { footerSelector: ".purchase-entry-footer" });
+        return;
       }
-      container.scrollTo({ top: container.scrollHeight, behavior: "smooth" });
-    });
+      // Virtualized: row not mounted yet — mount it (ensureIndex
+      // scrolls it into view) instead of jumping to the bottom.
+      if (virtualRows.win.virtualized) { ensureFormRowMounted(rowIndex); return; }
+    }
+    container.scrollTop = container.scrollHeight;
   };
 
   // Merge new products into state (by id, dedup). Capped + identity-
@@ -927,6 +1345,7 @@ const contRect = container.getBoundingClientRect();
   };
 
   const focusOnField = (field, rowIndex) => {
+    ensureFormRowMounted(rowIndex);
     scrollItemsTo(rowIndex);
     setTimeout(() => {
       switch (field) {
@@ -1242,6 +1661,110 @@ const contRect = container.getBoundingClientRect();
     }
   };
 
+  // Product picked in a row (named handler so memoized rows call it
+  // through apiRef with the latest form — no stale closures).
+  const handleProductSelect = async (i, val) => {
+    const list = Array.isArray(products) ? products : (Array.isArray(products?.data) ? products.data : []);
+    const selectedProduct = (val && typeof val === "object") ? val : list.find((p) => p?.id === val);
+    if (!selectedProduct) return;
+    upsertProducts([selectedProduct]);
+
+    const get = (obj, keys, d="") => {
+      for (const k of keys) {
+        const v = obj?.[k];
+        if (v !== undefined && v !== null && v !== "") return v;
+      }
+      return d;
+    };
+
+    const toNum = (x) => {
+      const n = Number(x);
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const packSize = toNum(get(selectedProduct, ["pack_size","packSize","packsize"]));
+    const packPurchase = toNum(get(selectedProduct, ["pack_purchase_price","packPurchasePrice"]));
+    const unitPurchase = toNum(get(selectedProduct, ["unit_purchase_price","unitPurchasePrice"])) ?? ((packPurchase != null && packSize) ? (packPurchase / packSize) : null);
+    const packSale = toNum(get(selectedProduct, ["pack_sale_price","packSalePrice"]));
+    const unitSale = toNum(get(selectedProduct, ["unit_sale_price","unitSalePrice"])) ?? ((packSale != null && packSize) ? (packSale / packSize) : null);
+    // Get wholesale prices from product
+    const wholeSalePack = toNum(get(selectedProduct, ["whole_sale_pack_price","wholeSalePackPrice"]));
+    const wholeSaleUnit = toNum(get(selectedProduct, ["whole_sale_unit_price","wholeSaleUnitPrice"])) ?? ((wholeSalePack != null && packSize) ? (wholeSalePack / packSize) : null);
+    const margin = get(selectedProduct, ["margin","margin_percentage","marginPercent"], "");
+    const avg = get(selectedProduct, ["avg_price","average_price","avgPrice"], "");
+
+    // Fetch batches for the selected product into batchesByProduct
+    let fetchedBatches = [];
+    if (selectedProduct?.id) {
+      fetchedBatches = await fetchProductBatches(selectedProduct.id);
+    }
+
+    const assignedBatches = (fetchedBatches || []).filter(
+      (b) => !b.is_unbatched && b.batch_number && String(b.batch_number).trim() !== ""
+    );
+    const hasAssignedBatches = assignedBatches.length > 0;
+
+    // Preserve if re-selecting same product; if product has no assigned batches, auto-select unassigned
+    const isSameProduct = String(form.items[i]?.product_id) === String(selectedProduct?.id);
+    const batch = isSameProduct ? form.items[i]?.batch || "" : "";
+    const expiry = isSameProduct ? form.items[i]?.expiry || "" : "";
+    const isUnbatched = isSameProduct
+      ? Boolean(form.items[i]?.is_unbatched)
+      : (!hasAssignedBatches);
+
+    const newItems = [...form.items];
+    const prepared = {
+      ...newItems[i],
+      purchase_order_item_id: isSameProduct ? (newItems[i]?.purchase_order_item_id ?? null) : null,
+      product_id: selectedProduct?.id || "",
+      product: selectedProduct,
+      pack_size: packSize ?? "",
+      pack_purchase_price: zeroToEmpty(packPurchase),
+      unit_purchase_price: unitPurchase ?? "",
+      pack_sale_price: zeroToEmpty(packSale),
+      unit_sale_price: unitSale ?? "",
+      whole_sale_pack_price: zeroToEmpty(wholeSalePack),
+      whole_sale_unit_price: wholeSaleUnit ?? "",
+      whole_sale_margin: "",
+      batch: batch,
+      expiry: expiry,
+      is_unbatched: isUnbatched,
+      pack_quantity: "",
+      unit_quantity: "",
+      pack_bonus: "",
+      unit_bonus: "",
+      item_discount_percentage: "",
+      margin: margin ?? "",
+      sub_total: "",
+      avg_price: avg ?? "",
+      quantity: "",
+    };
+
+    newItems[i] = recalcItem(prepared, "product");
+    let nextForm = { ...form, items: newItems };
+    nextForm = recalcFooter(nextForm, "items");
+    if (!paidTouched && nextForm.invoice_type !== "credit") nextForm.total_paid = nextForm.total_amount ?? "";
+    setForm(nextForm);
+    
+    // Focus on batch field if product has assigned batches, else shift directly to quantity
+    setTimeout(() => {
+      if (hasAssignedBatches) {
+        if (batchRefs.current[i]) {
+          batchRefs.current[i].focus();
+          batchRefs.current[i].openMenu?.();
+          setCurrentField("batch");
+          setCurrentRowIndex(i);
+        }
+      } else {
+        if (packQuantityRefs.current[i]) {
+          packQuantityRefs.current[i].focus();
+          setCurrentField("pack_quantity");
+          setCurrentRowIndex(i);
+        }
+      }
+    }, 50);
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     invoiceErrors.clear();
@@ -1518,12 +2041,7 @@ const contRect = container.getBoundingClientRect();
   };
 
   // Common anti-autofill props to spread on inputs
-  const antiFill = {
-    autoComplete: "off",
-    autoCorrect: "off",
-    autoCapitalize: "off",
-    spellCheck: false,
-  };
+  const antiFill = ANTI_FILL;
 
   // Get dark mode state and theme colors
   const { isDark, theme } = useTheme();
@@ -1662,13 +2180,27 @@ const contRect = container.getBoundingClientRect();
     }),
   }), [isDark, themeColors]);
 
+  // Latest-api for memoized rows (see apiRef declaration).
+  apiRef.current = {
+    handleItemChange, handleKeyDown, handleProductKeyDown,
+    handleProductSelect, handleBatchSelect, removeItem, addItem,
+    fetchProducts,
+    startRowDrag: dnd.startRowDrag, keyMoveRow: dnd.keyMoveRow,
+    startGroupDrag: dnd.startGroupDrag, keyMoveGroup: dnd.keyMoveGroup,
+    refs: {
+      productSearchRefs, batchRefs, expiryRefs, packQuantityRefs,
+      packPurchasePriceRefs, itemDiscountRefs, packBonusRefs,
+      packSalePriceRefs, wholeSalePackPriceRefs, wholeSaleUnitPriceRefs,
+    },
+  };
+
   return (
     <form
       className="purchase-entry flex flex-col h-auto lg:h-[calc(100dvh-84px)]"
       autoComplete="off" // disable browser suggestions globally
     >
       <DraftRecoveryBanner guard={guard} />
-      <InvoiceErrorSummary errors={invoiceErrors} />
+      <InvoiceErrorSummary errors={{ ...invoiceErrors, focusRow: (index, field) => { ensureFormRowMounted(index); setTimeout(() => invoiceErrors.focusRow(index, field), 90); } }} />
       {dnd.ghost}
       {(initialData?.purchase_order || form.purchase_order) && (
         <div className="g-toolbar px-3 py-1 text-[11px] flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -2056,468 +2588,43 @@ const contRect = container.getBoundingClientRect();
             </tr>
           </thead>
 
-          <tbody>
-            {arrangedRows.map(({ item, index: i, brand_name, product_name }) => {
+          <tbody ref={itemsTbodyRef} onFocusCapture={(e) => { const tr = e.target.closest?.("tr[data-row-index]"); if (tr) virtualRows.noteFocus(Number(tr.dataset.rowIndex)); }}>
+            {virtualRows.win.topSpacer > 0 && (<tr aria-hidden="true"><td colSpan={21} style={{ height: virtualRows.win.topSpacer, padding: 0, border: 0 }} /></tr>)}
+            {arrangedRows.slice(virtualRows.win.start, virtualRows.win.end).map(({ item, index: i, brand_name, product_name }, sliceIdx) => {
+              const displayPos = virtualRows.win.start + sliceIdx;
               const rowKey = getRowKey(item);
+              // Brand heading at group start; when the window cuts
+              // into a brand, its first rendered row repeats the
+              // heading so the brand is never headless mid-group.
+              const groupPos = dnd.groupStart.has(i) ? dnd.groupStart.get(i)
+                : (sliceIdx === 0 && virtualRows.win.start > 0 && dnd.groupOf.has(i) ? dnd.groupOf.get(i) : null);
               return (
-              <Fragment key={rowKey}>
-                {dnd.groupStart.has(i) && (() => {
-                  const groupPos = dnd.groupStart.get(i);
-                  const brandLabel = brand_name || 'No Brand';
-                  return (
-                    <tr key={`brand-heading-${rowKey}`} className={`purchase-invoice-brand-heading ${dnd.headingDropClass(groupPos)} ${dnd.isDragging(i) ? 'dnd-dragging' : ''}`} data-dnd-group={groupPos}>
-                      <th colSpan={21} scope="rowgroup">
-                        <span className="inline-flex items-center gap-2">
-                          {dnd.groups.length > 1 && (
-                            <button type="button" className="invoice-drag-handle" onPointerDown={e => dnd.startGroupDrag(e, groupPos, brandLabel)} onKeyDown={e => dnd.keyMoveGroup(e, groupPos)} aria-label={`Move brand ${brandLabel}. Drag, or use arrow up and down keys.`} title="Drag to move this whole brand">
-                              <DragGripIcon />
-                            </button>
-                          )}
-                          {brandLabel}
-                          <span className="font-normal opacity-60">· {dnd.groups[groupPos]?.indices.length || 0}</span>
-                        </span>
-                      </th>
-                    </tr>
-                  );
-                })()}
-              <tr key={rowKey} id={invoiceErrors.rowId(i)} data-dnd-row={item.product_id ? i : undefined} aria-invalid={invoiceErrors.rowMessages(i).length > 0 || undefined} className={`invoice-repeater-row text-center ${invoiceErrors.rowMessages(i).length ? "invoice-row-invalid" : ""} ${item.product_id ? dnd.rowDropClass(i) : ""} ${item.product_id && dnd.isDragging(i) ? "dnd-dragging" : ""}`}>
-                {/* Drag handle / Remove */}
-                <td className="invoice-cell-index-actions border">
-                  <div className="flex items-center justify-between lg:justify-center gap-1.5">
-                    <span className="lg:hidden text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Item #{i + 1}</span>
-                    <div className="flex items-center gap-1.5">
-                      {item.product_id && (
-                        <button type="button" className="invoice-drag-handle" onPointerDown={e => dnd.startRowDrag(e, i, product_name || `Item ${i + 1}`)} onKeyDown={e => dnd.keyMoveRow(e, i)} aria-label={`Move ${product_name || `item ${i + 1}`}. Drag, or use arrow up and down keys.`} title="Drag to reorder">
-                          <DragGripIcon />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => removeItem(i)}
-                        className="products-row-action products-row-delete"
-                        aria-label={`Remove item ${i + 1}`}
-                        title="Remove item"
-                      >
-                        <TrashIcon aria-hidden="true" className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                </td>
-
-                {/* Product Search Input */}
-                <td colSpan={1} data-label="Product *" className="invoice-cell-product border text-left w-[26%] min-w-[230px]">
-                  <InvoiceRowError messages={invoiceErrors.rowMessages(i)} />
-                  <div ref={(el) => (productSearchRefs.current[i] = el)}>
-                    <ProductSearchInput
-                      value={productIndex(products).get(String(item.product_id)) || item.product || (item.product_name ? { id: item.product_id, name: item.product_name } : item.product_id)}
-                      onChange={async (val) => {
-                        const list = Array.isArray(products) ? products : (Array.isArray(products?.data) ? products.data : []);
-                        const selectedProduct = (val && typeof val === "object") ? val : list.find((p) => p?.id === val);
-                        if (!selectedProduct) return;
-                        upsertProducts([selectedProduct]);
-
-                        const get = (obj, keys, d="") => {
-                          for (const k of keys) {
-                            const v = obj?.[k];
-                            if (v !== undefined && v !== null && v !== "") return v;
-                          }
-                          return d;
-                        };
-
-                        const toNum = (x) => {
-                          const n = Number(x);
-                          return Number.isFinite(n) ? n : null;
-                        };
-
-                        const packSize = toNum(get(selectedProduct, ["pack_size","packSize","packsize"]));
-                        const packPurchase = toNum(get(selectedProduct, ["pack_purchase_price","packPurchasePrice"]));
-                        const unitPurchase = toNum(get(selectedProduct, ["unit_purchase_price","unitPurchasePrice"])) ?? ((packPurchase != null && packSize) ? (packPurchase / packSize) : null);
-                        const packSale = toNum(get(selectedProduct, ["pack_sale_price","packSalePrice"]));
-                        const unitSale = toNum(get(selectedProduct, ["unit_sale_price","unitSalePrice"])) ?? ((packSale != null && packSize) ? (packSale / packSize) : null);
-                        // Get wholesale prices from product
-                        const wholeSalePack = toNum(get(selectedProduct, ["whole_sale_pack_price","wholeSalePackPrice"]));
-                        const wholeSaleUnit = toNum(get(selectedProduct, ["whole_sale_unit_price","wholeSaleUnitPrice"])) ?? ((wholeSalePack != null && packSize) ? (wholeSalePack / packSize) : null);
-                        const margin = get(selectedProduct, ["margin","margin_percentage","marginPercent"], "");
-                        const avg = get(selectedProduct, ["avg_price","average_price","avgPrice"], "");
-
-                        // Fetch batches for the selected product into batchesByProduct
-                        let fetchedBatches = [];
-                        if (selectedProduct?.id) {
-                          fetchedBatches = await fetchProductBatches(selectedProduct.id);
-                        }
-
-                        const assignedBatches = (fetchedBatches || []).filter(
-                          (b) => !b.is_unbatched && b.batch_number && String(b.batch_number).trim() !== ""
-                        );
-                        const hasAssignedBatches = assignedBatches.length > 0;
-
-                        // Preserve if re-selecting same product; if product has no assigned batches, auto-select unassigned
-                        const isSameProduct = String(form.items[i]?.product_id) === String(selectedProduct?.id);
-                        const batch = isSameProduct ? form.items[i]?.batch || "" : "";
-                        const expiry = isSameProduct ? form.items[i]?.expiry || "" : "";
-                        const isUnbatched = isSameProduct
-                          ? Boolean(form.items[i]?.is_unbatched)
-                          : (!hasAssignedBatches);
-
-                        const newItems = [...form.items];
-                        const prepared = {
-                          ...newItems[i],
-                          purchase_order_item_id: isSameProduct ? (newItems[i]?.purchase_order_item_id ?? null) : null,
-                          product_id: selectedProduct?.id || "",
-                          product: selectedProduct,
-                          pack_size: packSize ?? "",
-                          pack_purchase_price: zeroToEmpty(packPurchase),
-                          unit_purchase_price: unitPurchase ?? "",
-                          pack_sale_price: zeroToEmpty(packSale),
-                          unit_sale_price: unitSale ?? "",
-                          whole_sale_pack_price: zeroToEmpty(wholeSalePack),
-                          whole_sale_unit_price: wholeSaleUnit ?? "",
-                          whole_sale_margin: "",
-                          batch: batch,
-                          expiry: expiry,
-                          is_unbatched: isUnbatched,
-                          pack_quantity: "",
-                          unit_quantity: "",
-                          pack_bonus: "",
-                          unit_bonus: "",
-                          item_discount_percentage: "",
-                          margin: margin ?? "",
-                          sub_total: "",
-                          avg_price: avg ?? "",
-                          quantity: "",
-                        };
-
-                        newItems[i] = recalcItem(prepared, "product");
-                        let nextForm = { ...form, items: newItems };
-                        nextForm = recalcFooter(nextForm, "items");
-                        if (!paidTouched && nextForm.invoice_type !== "credit") nextForm.total_paid = nextForm.total_amount ?? "";
-                        setForm(nextForm);
-                        
-                        // Focus on batch field if product has assigned batches, else shift directly to quantity
-                        setTimeout(() => {
-                          if (hasAssignedBatches) {
-                            if (batchRefs.current[i]) {
-                              batchRefs.current[i].focus();
-                              batchRefs.current[i].openMenu?.();
-                              setCurrentField("batch");
-                              setCurrentRowIndex(i);
-                            }
-                          } else {
-                            if (packQuantityRefs.current[i]) {
-                              packQuantityRefs.current[i].focus();
-                              setCurrentField("pack_quantity");
-                              setCurrentRowIndex(i);
-                            }
-                          }
-                        }, 50);
-                      }}
-                      onKeyDown={(e) => handleProductKeyDown(e, i)}
-                      products={products}
-                      onRefreshProducts={fetchProducts}
-                    />
-                  </div>
-                </td>
-
-                {/* Pack Size (Read-only) */}
-                <td data-label="Pack Size" className="border w-10">
-                  <input
-                    type="text"
-                    readOnly
-                    tabIndex={-1}
-                    placeholder="—"
-                    value={item.pack_size ?? ""}
-                    className="purchase-readonly-field w-full h-7 text-[11px] px-1 text-center font-mono"
-                    {...antiFill}
-                  />
-                </td>
-
-                {/* Batch */}
-                <td data-label="Batch" className="border w-[74px]">
-                  <BatchSearchInput
-                    ref={(el) => (batchRefs.current[i] = el)}
-                    mode="purchase"
-                    allowNew={true}
-                    value={
-                      item.batch
-                        ? item.batch
-                        : item.is_unbatched
-                        ? "[Unassigned Stock]"
-                        : ""
-                    }
-                    batches={batchesByProduct[item.product_id] || []}
-                    usedBatches={(usedBatchesByProduct.get(String(item.product_id)) || []).filter((entry) => entry.idx !== i).map((entry) => entry.batch)}
-                    onChange={(val, batchObj) => handleBatchSelect(i, val, batchObj)}
-                    onKeyDown={(e) => handleKeyDown(e, "batch", i)}
-                    placeholder="Batch..."
-                  />
-                </td>
-
-                {/* Expiry */}
-                <td data-label="Expiry" className="border w-[98px] min-w-[98px]">
-                  <input
-                    ref={(el) => (expiryRefs.current[i] = el)}
-                    type="date"
-                    lang="en-GB"
-                    value={item.expiry ?? ""}
-                    title={item.expiry || undefined}
-                    onChange={(e) => handleItemChange(i, "expiry", e.target.value)}
-                    onKeyDown={(e) => handleKeyDown(e, "expiry", i)}
-                    className="border w-full min-w-0 h-7 text-[10.5px] px-0.5 bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100 font-mono"
-                    {...antiFill}
-                  />
-                </td>
-
-                {/* Pack Qty */}
-                <td data-label="Pack Qty" className="border">
-                  <input
-                    ref={(el) => (packQuantityRefs.current[i] = el)}
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="0"
-                    value={item.pack_quantity === 0 ? "" : item.pack_quantity}
-                    onChange={(e) => handleItemChange(i, "pack_quantity", e.target.value)}
-                    onKeyDown={(e) => handleKeyDown(e, "pack_quantity", i)}
-                    onFocus={(e) => e.target.select()}
-                    className="border w-full h-7 text-[11px] px-1.5 text-center font-bold bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
-                    {...antiFill}
-                  />
-                </td>
-
-                {/* Unit Qty */}
-                <td data-label="Unit Qty" className="border">
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="0"
-                    value={item.unit_quantity === 0 ? "" : item.unit_quantity}
-                    onChange={(e) => handleItemChange(i, "unit_quantity", e.target.value)}
-                    className="border w-full h-7 text-[11px] px-1.5 text-center font-bold bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
-                    {...antiFill}
-                  onFocus={(e) => e.target.select()}
-                  />
-                </td>
-
-                {/* Pack Purchase */}
-                <td data-label="Pack Cost" className="border">
-                  <input
-                    ref={(el) => (packPurchasePriceRefs.current[i] = el)}
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="0.00"
-                    value={item.pack_purchase_price === 0 ? "" : item.pack_purchase_price}
-                    onChange={(e) => handleItemChange(i, "pack_purchase_price", e.target.value)}
-                    onKeyDown={(e) => handleKeyDown(e, "pack_purchase_price", i)}
-                    onFocus={(e) => e.target.select()}
-                    className="border w-full h-7 text-[11px] px-1.5 text-right font-mono bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
-                    {...antiFill}
-                  />
-                </td>
-
-                {/* Unit Purchase */}
-                <td data-label="Unit Cost" className="border">
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="0.00"
-                    value={item.unit_purchase_price ?? ""}
-                    onChange={(e) => handleItemChange(i, "unit_purchase_price", e.target.value)}
-                    className="border w-full h-7 text-[11px] px-1.5 text-right font-mono bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
-                    {...antiFill}
-                  onFocus={(e) => e.target.select()}
-                  />
-                </td>
-
-                {/* Disc% */}
-                <td data-label="Disc %" className="border">
-                  <input
-                    ref={(el) => (itemDiscountRefs.current[i] = el)}
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="0"
-                    value={item.item_discount_percentage ?? ""}
-                    onChange={(e) =>
-                      handleItemChange(i, "item_discount_percentage", e.target.value)
-                    }
-                    onKeyDown={(e) => handleKeyDown(e, "item_discount", i)}
-                    onFocus={(e) => e.target.select()}
-                    className="border w-full h-7 text-[11px] px-1.5 text-center bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
-                    {...antiFill}
-                  />
-                </td>
-
-                {/* Pack Bonus */}
-                <td data-label="Pack Bonus" className="border">
-                  <input
-                    ref={(el) => (packBonusRefs.current[i] = el)}
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="0"
-                    value={item.pack_bonus === 0 ? "" : item.pack_bonus}
-                    onChange={(e) => handleItemChange(i, "pack_bonus", e.target.value)}
-                    onKeyDown={(e) => handleKeyDown(e, "pack_bonus", i)}
-                    onFocus={(e) => e.target.select()}
-                    className="border w-full h-7 text-[11px] px-1.5 text-center bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
-                    {...antiFill}
-                  />
-                </td>
-
-                {/* Unit Bonus */}
-                <td data-label="Unit Bonus" className="border">
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="0"
-                    value={item.unit_bonus === 0 ? "" : item.unit_bonus}
-                    onChange={(e) => handleItemChange(i, "unit_bonus", e.target.value)}
-                    className="border w-full h-7 text-[11px] px-1.5 text-center bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
-                    {...antiFill}
-                  onFocus={(e) => e.target.select()}
-                  />
-                </td>
-
-                {/* Pack Sale */}
-                <td data-label="Pack Sale" className="border">
-                  <input
-                    ref={(el) => (packSalePriceRefs.current[i] = el)}
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="0.00"
-                    value={item.pack_sale_price === 0 ? "" : item.pack_sale_price}
-                    onChange={(e) => handleItemChange(i, "pack_sale_price", e.target.value)}
-                    onKeyDown={(e) => handleKeyDown(e, "pack_sale_price", i)}
-                    onFocus={(e) => e.target.select()}
-                    className="border w-full h-7 text-[11px] px-1.5 text-right font-mono bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
-                    {...antiFill}
-                  />
-                </td>
-
-                {/* Unit Sale */}
-                <td data-label="Unit Sale" className="border">
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="0.00"
-                    value={item.unit_sale_price ?? ""}
-                    onChange={(e) => handleItemChange(i, "unit_sale_price", e.target.value)}
-                    className="border w-full h-7 text-[11px] px-1.5 text-right font-mono bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
-                    {...antiFill}
-                  onFocus={(e) => e.target.select()}
-                  />
-                </td>
-
-                {/* Wholesale Pack Sale */}
-                <td data-label="W.S. Pack" className={`border ${!hasWholesale ? 'hidden' : ''}`}>
-                  <input
-                    ref={(el) => (wholeSalePackPriceRefs.current[i] = el)}
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="0.00"
-                    value={item.whole_sale_pack_price === 0 ? "" : item.whole_sale_pack_price}
-                    onChange={(e) => handleItemChange(i, "whole_sale_pack_price", e.target.value)}
-                    onKeyDown={(e) => handleKeyDown(e, "whole_sale_pack_price", i)}
-                    onFocus={(e) => e.target.select()}
-                    className="border w-full h-7 text-[11px] px-1.5 text-right font-mono bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
-                    {...antiFill}
-                  />
-                </td>
-
-                {/* Wholesale Unit Sale */}
-                <td data-label="W.S. Unit" className={`border ${!hasWholesale ? 'hidden' : ''}`}>
-                  <input
-                    ref={(el) => (wholeSaleUnitPriceRefs.current[i] = el)}
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="0.00"
-                    value={item.whole_sale_unit_price ?? ""}
-                    onChange={(e) => handleItemChange(i, "whole_sale_unit_price", e.target.value)}
-                    onKeyDown={(e) => handleKeyDown(e, "whole_sale_unit_price", i)}
-                    onFocus={(e) => e.target.select()}
-                    className="border w-full h-7 text-[11px] px-1.5 text-right font-mono bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
-                    {...antiFill}
-                  />
-                </td>
-
-                {/* Margin % (Read-only) */}
-                <td data-label="Margin %" className="border">
-                  <input
-                    type="text"
-                    readOnly
-                    tabIndex={-1}
-                    placeholder="—"
-                    value={item.margin ?? ""}
-                    className="purchase-readonly-field w-full h-7 text-[11px] px-1.5 text-center font-mono"
-                    {...antiFill}
-                  />
-                </td>
-
-                {/* W.S. Margin % (Read-only) */}
-                <td data-label="W.S. Mrg %" className={`border ${!hasWholesale ? 'hidden' : ''}`}>
-                  <input
-                    type="text"
-                    readOnly
-                    tabIndex={-1}
-                    placeholder="—"
-                    value={item.whole_sale_margin ?? ""}
-                    className="purchase-readonly-field w-full h-7 text-[11px] px-1.5 text-center font-mono"
-                    {...antiFill}
-                  />
-                </td>
-
-                {/* Avg Price (Read-only) */}
-                <td data-label="Avg Cost" className="border">
-                  <input
-                    type="text"
-                    value={item.avg_price ?? ""}
-                    readOnly
-                    tabIndex={-1}
-                    placeholder="—"
-                    className="purchase-readonly-field w-full h-7 text-[11px] px-1.5 text-right font-mono"
-                    {...antiFill}
-                  />
-                </td>
-
-                {/* Sub Total (Read-only computed badge) */}
-                <td data-label="Sub Total" className="invoice-cell-subtotal border w-20">
-                  <input
-                    type="text"
-                    value={item.sub_total ?? ""}
-                    readOnly
-                    tabIndex={-1}
-                    placeholder="0.00"
-                    className="purchase-readonly-field purchase-subtotal-field w-full h-7 text-[11px] px-1.5 text-right font-mono"
-                    {...antiFill}
-                  />
-                </td>
-
-                {/* Quantity (hidden) */}
-                <td className="border hidden" style={{ display: "none" }}>
-                  <input
-                    type="number"
-                    readOnly
-                    hidden
-                    value={item.quantity ?? ""}
-                    className="border bg-gray-100 dark:bg-slate-600 w-full h-6 text-[11px] px-1 appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none text-gray-900 dark:text-gray-100"
-                    {...antiFill}
-                  />
-                </td>
-
-                {/* Add */}
-                <td className="invoice-cell-add border w-6">
-                  <button
-                    type="button"
-                    onClick={addItem}
-                    className="products-row-action products-row-add"
-                    aria-label="Add item"
-                    title="Add item"
-                  >
-                    <PlusCircleIcon aria-hidden="true" className="w-4 h-4" />
-                  </button>
-                </td>
-              </tr>
-              </Fragment>
+                <LegacyPurchaseInvoiceRow
+                  key={rowKey}
+                  rowKey={rowKey}
+                  item={item}
+                  i={i}
+                  displayPos={displayPos}
+                  brand_name={brand_name}
+                  product_name={product_name}
+                  groupPos={groupPos}
+                  groupCount={groupPos !== null ? (dnd.groups[groupPos]?.indices.length || 0) : 0}
+                  showGroupDrag={dnd.groups.length > 1}
+                  headingClass={groupPos !== null ? dnd.headingDropClass(groupPos) : ""}
+                  headingDragging={groupPos !== null ? dnd.isDragging(i) : false}
+                  rowId={invoiceErrors.rowId(i)}
+                  rowErrors={invoiceErrors.rowMessages(i)}
+                  hasWholesale={hasWholesale}
+                  products={products}
+                  batches={batchesByProduct[item.product_id] || EMPTY_LIST}
+                  usedBatches={(usedBatchesByProduct.get(String(item.product_id)) || []).filter((entry) => entry.idx !== i).map((entry) => entry.batch)}
+                  rowDropClass={item.product_id ? dnd.rowDropClass(i) : ""}
+                  isDragging={Boolean(item.product_id && dnd.isDragging(i))}
+                  apiRef={apiRef}
+                />
               );
             })}
+            {virtualRows.win.bottomSpacer > 0 && (<tr aria-hidden="true"><td colSpan={21} style={{ height: virtualRows.win.bottomSpacer, padding: 0, border: 0 }} /></tr>)}
           </tbody>
         </table>
       </div>
