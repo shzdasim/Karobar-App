@@ -16,6 +16,11 @@ import { parseZakatSettings } from "../../utils/zakat.js";
 import { parseAdvanceTaxSettings } from "../../utils/advanceTax.js";
 import { DEFAULT_REFILL_TEMPLATE, parseRefillSettings } from "../../utils/refill.js";
 import { DEFAULT_LOYALTY_WHATSAPP_TEMPLATE, parseExcludedCategoryIds, parseLoyaltySettings } from "../../utils/loyalty.js";
+import {
+  normalizeBusinessMode, normalizeLicenceMode, parseCustomerTypes,
+  parseClaimTypes,
+  DEFAULT_LICENCE_WARN_DAYS, DEFAULT_DOCTOR_LABEL,
+} from "../../utils/distribution.js";
 
 // Which posted fields each home owns. Every field has exactly ONE home.
 export const SETTINGS_FIELD_GROUPS = {
@@ -51,6 +56,9 @@ export const SETTINGS_FIELD_GROUPS = {
     "print_printer_device", "print_calibration_json",
     "share_paper_size", "share_show_logo",
     "note", "note_en", "note_ur", "whatsapp_message_en", "whatsapp_message_ur",
+    // Module 4 Urdu printing (Settings > Printing & PDF tab).
+    "distribution_print_language", "distribution_urdu_font_size",
+    "distribution_print_previous_balance",
   ],
   purchase: [
     "purchase_tax_fields_enabled", "purchase_tax_gst_default",
@@ -88,6 +96,49 @@ export const SETTINGS_FIELD_GROUPS = {
   ],
   // WhatsApp AI reply assistant: edited only on the WhatsApp page
   // Settings tab (its own save posts exactly these fields).
+  // Distribution Module 1 (paid add-on): Business Mode tab owns
+  // business_mode; the licence/customer-type fields live in Sales.
+  distribution: [
+    "business_mode", "distribution_licence_mode",
+    "distribution_licence_warn_days", "distribution_customer_types",
+    "distribution_doctor_label", "distribution_print_licence_ntn",
+    // Module 2 (Settings > Distribution tab).
+    "distribution_claims_enabled", "distribution_claim_approval_required",
+    "distribution_claim_types", "distribution_claim_expiry_window_days",
+    "distribution_claim_settlement_default", "distribution_recovery_print_default",
+    "distribution_recovery_urdu_headings", "distribution_recovery_show_zero_balance",
+    "distribution_collection_allocation_default", "distribution_dead_stock_days",
+    "distribution_report_compare_default",
+    // Module 3 (Settings > Distribution tab).
+    "distribution_gatepass_enabled",
+    "distribution_gatepass_cartons_mode",
+    "distribution_gatepass_freight_mode",
+    "distribution_gatepass_number_prefix",
+    "distribution_gatepass_number_next",
+    "distribution_gatepass_print_a4_copies",
+    "distribution_gatepass_print_thermal_copies",
+    "distribution_schemes_enabled",
+    "distribution_scheme_auto_apply",
+    "distribution_scheme_approval_required",
+    "distribution_scheme_manual_override_permission",
+    "distribution_scheme_rest_end_rule",
+    "distribution_late_discount_approval_required",
+    // Module 4 (Settings > Distribution tab): period close/lock
+    // (default OFF) + principal Excel pack (auto-send OFF).
+    "distribution_period_lock_policy",
+    "distribution_period_stock_count_required", "distribution_period_close_reminder",
+    "distribution_period_backup_max_age_days",
+    "distribution_excel_reminder_enabled",
+    "distribution_excel_auto_send_enabled", "distribution_excel_recovery_sheet_default",
+    // Module 5: blank/configurable WhatsApp request + help language.
+    "distribution_request_whatsapp_number",
+    "distribution_request_whatsapp_message",
+    "distribution_help_language",
+  ],
+  // Phone Upload hub: its own Settings tab owns these two fields.
+  phone_upload: [
+    "phone_upload_enabled", "phone_upload_document_approval",
+  ],
   whatsapp: [
     "wa_bot_enabled", "wa_bot_kill_switch", "wa_bot_mode",
     "wa_bot_model_enabled", "wa_bot_auto_shop_info", "wa_bot_auto_app_offer",
@@ -222,6 +273,7 @@ export function defaultSettingsForm() {
     home_issue_pin_threshold: 2000,
     advance_tax_enabled: false,
     purchase_ocr_enabled: false, smart_ocr_enabled: false,
+    phone_upload_enabled: true, phone_upload_document_approval: "approval",
     purchase_tax_fields_enabled: true, purchase_tax_gst_default:true,purchase_tax_further_default:true,purchase_tax_adv_default:true,purchase_tax_fed_default:true,purchase_tax_wht_default:true,
     advance_tax_shop_atl: false,
     advance_tax_atl_rate: 0.5,
@@ -257,6 +309,56 @@ export function defaultSettingsForm() {
     wa_bot_rate_per_contact_hour: 10, wa_bot_rate_global_hour: 60,
     wa_bot_shop_hours: "", wa_bot_app_download_url: "",
     wa_bot_app_offer_text: "", wa_bot_delivery_info: "",
+    business_mode: "retail",
+    distribution_licence_mode: "warn",
+    distribution_licence_warn_days: DEFAULT_LICENCE_WARN_DAYS,
+    distribution_customer_types: parseCustomerTypes(null),
+    distribution_doctor_label: DEFAULT_DOCTOR_LABEL,
+    distribution_print_licence_ntn: true,
+    // Module 2 defaults (Malik decisions 2026-12-27).
+    distribution_claims_enabled: true,
+    distribution_claim_approval_required: false,
+    distribution_claim_types: parseClaimTypes(null),
+    distribution_claim_expiry_window_days: 90,
+    distribution_claim_settlement_default: "credit_note",
+    distribution_recovery_print_default: "a4",
+    distribution_recovery_urdu_headings: false,
+    distribution_recovery_show_zero_balance: false,
+    distribution_collection_allocation_default: "oldest_first",
+    distribution_dead_stock_days: 90,
+    distribution_report_compare_default: "previous_month",
+    // Module 3 defaults (Malik decisions 2026-12-27).
+    distribution_gatepass_enabled: true,
+    distribution_gatepass_cartons_mode: "warn",
+    distribution_gatepass_freight_mode: "warn",
+    distribution_gatepass_number_prefix: "GP",
+    distribution_gatepass_number_next: 1,
+    distribution_gatepass_print_a4_copies: 2,
+    distribution_gatepass_print_thermal_copies: 1,
+    distribution_schemes_enabled: true,
+    distribution_scheme_auto_apply: true,
+    distribution_scheme_approval_required: false,
+    distribution_scheme_manual_override_permission: "schemes.manual-override",
+    distribution_scheme_rest_end_rule: "carry_forward",
+    distribution_late_discount_approval_required: true,
+    // Module 4 defaults (Malik-approved recommendations): lock OFF,
+    // stock count optional, unlock by manager PIN + reason, Excel
+    // auto-send OFF, recovery sheet OFF, print language English.
+    distribution_period_lock_policy: "off",
+    distribution_period_stock_count_required: false,
+    distribution_period_close_reminder: true,
+    distribution_period_backup_max_age_days: 7,
+    distribution_excel_reminder_enabled: true,
+    distribution_excel_auto_send_enabled: false,
+    distribution_excel_recovery_sheet_default: false,
+    distribution_print_language: "english",
+    distribution_urdu_font_size: 100,
+    distribution_print_previous_balance: true,
+    // Module 5 defaults: blank request contact (no hardcoded
+    // price/number), help in English until owner picks Urdu.
+    distribution_request_whatsapp_number: "",
+    distribution_request_whatsapp_message: "",
+    distribution_help_language: "english",
   };
 }
 
@@ -447,6 +549,8 @@ const resolvedNoteUr =
       ...(() => { const a = parseAdvanceTaxSettings(data); return {
         advance_tax_enabled: a.enabled,
         purchase_ocr_enabled: data.purchase_ocr_enabled===undefined?false:Boolean(Number(data.purchase_ocr_enabled)), smart_ocr_enabled: data.smart_ocr_enabled===undefined?false:Boolean(Number(data.smart_ocr_enabled)),
+        phone_upload_enabled: data.phone_upload_enabled===undefined||data.phone_upload_enabled===null?true:Boolean(Number(data.phone_upload_enabled)),
+        phone_upload_document_approval: data.phone_upload_document_approval==="direct"?"direct":"approval",
         purchase_tax_fields_enabled: data.purchase_tax_fields_enabled===undefined?true:Boolean(Number(data.purchase_tax_fields_enabled)),
         purchase_tax_gst_default: data.purchase_tax_gst_default===undefined?true:Boolean(Number(data.purchase_tax_gst_default)),
         purchase_tax_further_default: data.purchase_tax_further_default===undefined?true:Boolean(Number(data.purchase_tax_further_default)),
@@ -505,6 +609,105 @@ const resolvedNoteUr =
       wa_bot_app_download_url: data.wa_bot_app_download_url || "",
       wa_bot_app_offer_text: data.wa_bot_app_offer_text || "",
       wa_bot_delivery_info: data.wa_bot_delivery_info || "",
+      business_mode: normalizeBusinessMode(data.business_mode),
+      distribution_licence_mode: normalizeLicenceMode(data.distribution_licence_mode),
+      distribution_licence_warn_days: Number.isFinite(Number(data.distribution_licence_warn_days))
+        && data.distribution_licence_warn_days !== undefined
+        && data.distribution_licence_warn_days !== null
+        ? Number(data.distribution_licence_warn_days) : DEFAULT_LICENCE_WARN_DAYS,
+      distribution_customer_types: parseCustomerTypes(data.distribution_customer_types),
+      distribution_doctor_label: String(data.distribution_doctor_label || "").trim() || DEFAULT_DOCTOR_LABEL,
+      distribution_print_licence_ntn: data.distribution_print_licence_ntn === undefined
+        || data.distribution_print_licence_ntn === null
+        ? true
+        : data.distribution_print_licence_ntn === true
+          || data.distribution_print_licence_ntn === 1
+          || data.distribution_print_licence_ntn === "1",
+      distribution_claims_enabled: data.distribution_claims_enabled === undefined
+        || data.distribution_claims_enabled === null
+        ? true : Boolean(Number(data.distribution_claims_enabled)),
+      distribution_claim_approval_required: Boolean(Number(data.distribution_claim_approval_required ?? 0)),
+      distribution_claim_types: parseClaimTypes(data.distribution_claim_types),
+      distribution_claim_expiry_window_days: Number.isFinite(Number(data.distribution_claim_expiry_window_days))
+        && data.distribution_claim_expiry_window_days !== undefined
+        && data.distribution_claim_expiry_window_days !== null
+        ? Number(data.distribution_claim_expiry_window_days) : 90,
+      distribution_claim_settlement_default: ["credit_note", "cash_received", "bank_received", "adjust_next_purchase"]
+        .includes(data.distribution_claim_settlement_default)
+        ? data.distribution_claim_settlement_default : "credit_note",
+      distribution_recovery_print_default: data.distribution_recovery_print_default === "thermal" ? "thermal" : "a4",
+      distribution_recovery_urdu_headings: Boolean(Number(data.distribution_recovery_urdu_headings ?? 0)),
+      distribution_recovery_show_zero_balance: Boolean(Number(data.distribution_recovery_show_zero_balance ?? 0)),
+      distribution_collection_allocation_default: data.distribution_collection_allocation_default === "manual"
+        ? "manual" : "oldest_first",
+      distribution_dead_stock_days: Number.isFinite(Number(data.distribution_dead_stock_days))
+        && data.distribution_dead_stock_days !== undefined
+        && data.distribution_dead_stock_days !== null
+        ? Number(data.distribution_dead_stock_days) : 90,
+      distribution_report_compare_default: ["none", "previous_period", "previous_month", "same_month_last_year"]
+        .includes(data.distribution_report_compare_default)
+        ? data.distribution_report_compare_default : "previous_month",
+      distribution_gatepass_enabled: data.distribution_gatepass_enabled === undefined
+        || data.distribution_gatepass_enabled === null
+        ? true : Boolean(Number(data.distribution_gatepass_enabled)),
+      distribution_gatepass_cartons_mode: ["off", "warn", "enforce"]
+        .includes(data.distribution_gatepass_cartons_mode)
+        ? data.distribution_gatepass_cartons_mode : "warn",
+      distribution_gatepass_freight_mode: ["off", "warn", "enforce"]
+        .includes(data.distribution_gatepass_freight_mode)
+        ? data.distribution_gatepass_freight_mode : "warn",
+      distribution_gatepass_number_prefix: String(data.distribution_gatepass_number_prefix || "GP"),
+      distribution_gatepass_number_next: Number.isFinite(Number(data.distribution_gatepass_number_next))
+        && data.distribution_gatepass_number_next !== undefined
+        && data.distribution_gatepass_number_next !== null
+        ? Number(data.distribution_gatepass_number_next) : 1,
+      distribution_gatepass_print_a4_copies: Number.isFinite(Number(data.distribution_gatepass_print_a4_copies))
+        && data.distribution_gatepass_print_a4_copies !== undefined
+        && data.distribution_gatepass_print_a4_copies !== null
+        ? Number(data.distribution_gatepass_print_a4_copies) : 2,
+      distribution_gatepass_print_thermal_copies: Number.isFinite(Number(data.distribution_gatepass_print_thermal_copies))
+        && data.distribution_gatepass_print_thermal_copies !== undefined
+        && data.distribution_gatepass_print_thermal_copies !== null
+        ? Number(data.distribution_gatepass_print_thermal_copies) : 1,
+      distribution_schemes_enabled: data.distribution_schemes_enabled === undefined
+        || data.distribution_schemes_enabled === null
+        ? true : Boolean(Number(data.distribution_schemes_enabled)),
+      distribution_scheme_auto_apply: data.distribution_scheme_auto_apply === undefined
+        || data.distribution_scheme_auto_apply === null
+        ? true : Boolean(Number(data.distribution_scheme_auto_apply)),
+      distribution_scheme_approval_required: Boolean(Number(data.distribution_scheme_approval_required ?? 0)),
+      distribution_scheme_manual_override_permission:
+        String(data.distribution_scheme_manual_override_permission || "schemes.manual-override"),
+      distribution_scheme_rest_end_rule: ["carry_forward", "expire", "give_discount"]
+        .includes(data.distribution_scheme_rest_end_rule)
+        ? data.distribution_scheme_rest_end_rule : "carry_forward",
+      distribution_late_discount_approval_required:
+        data.distribution_late_discount_approval_required === undefined
+        || data.distribution_late_discount_approval_required === null
+        ? true : Boolean(Number(data.distribution_late_discount_approval_required)),
+      distribution_period_lock_policy: ["off", "warn", "enforce"]
+        .includes(data.distribution_period_lock_policy) ? data.distribution_period_lock_policy : "off",
+      distribution_period_stock_count_required: Boolean(Number(data.distribution_period_stock_count_required ?? 0)),
+      distribution_period_close_reminder: data.distribution_period_close_reminder === undefined
+        || data.distribution_period_close_reminder === null
+        ? true : Boolean(Number(data.distribution_period_close_reminder)),
+      distribution_period_backup_max_age_days: Math.min(365, Math.max(0,
+        Number(data.distribution_period_backup_max_age_days ?? 7) || 0)),
+      distribution_excel_reminder_enabled: data.distribution_excel_reminder_enabled === undefined
+        || data.distribution_excel_reminder_enabled === null
+        ? true : Boolean(Number(data.distribution_excel_reminder_enabled)),
+      distribution_excel_auto_send_enabled: Boolean(Number(data.distribution_excel_auto_send_enabled ?? 0)),
+      distribution_excel_recovery_sheet_default: Boolean(Number(data.distribution_excel_recovery_sheet_default ?? 0)),
+      distribution_print_language: ["english", "urdu", "both"].includes(data.distribution_print_language)
+        ? data.distribution_print_language : "english",
+      distribution_urdu_font_size: Math.min(200, Math.max(50,
+        Number(data.distribution_urdu_font_size) || 100)),
+      distribution_print_previous_balance: data.distribution_print_previous_balance === undefined
+        || data.distribution_print_previous_balance === null
+        ? true : Boolean(Number(data.distribution_print_previous_balance)),
+      distribution_request_whatsapp_number: data.distribution_request_whatsapp_number || "",
+      distribution_request_whatsapp_message: data.distribution_request_whatsapp_message || "",
+      distribution_help_language: data.distribution_help_language === "urdu" ? "urdu" : "english",
 
     };
   })(),
@@ -681,5 +884,54 @@ export function buildSettingsFormData(form, fields = null) {
   appendField(fd, fields, "wa_bot_app_download_url", form.wa_bot_app_download_url ?? "");
   appendField(fd, fields, "wa_bot_app_offer_text", form.wa_bot_app_offer_text ?? "");
   appendField(fd, fields, "wa_bot_delivery_info", form.wa_bot_delivery_info ?? "");
+  appendField(fd, fields, "business_mode", normalizeBusinessMode(form.business_mode));
+  appendField(fd, fields, "distribution_licence_mode", normalizeLicenceMode(form.distribution_licence_mode));
+  appendField(fd, fields, "distribution_licence_warn_days", String(form.distribution_licence_warn_days ?? DEFAULT_LICENCE_WARN_DAYS));
+  appendField(fd, fields, "distribution_customer_types", JSON.stringify(parseCustomerTypes(form.distribution_customer_types)));
+  appendField(fd, fields, "distribution_doctor_label", String(form.distribution_doctor_label || "").trim() || DEFAULT_DOCTOR_LABEL);
+  appendField(fd, fields, "distribution_print_licence_ntn", form.distribution_print_licence_ntn ? "1" : "0");
+  appendField(fd, fields, "distribution_claims_enabled", form.distribution_claims_enabled ? "1" : "0");
+  appendField(fd, fields, "distribution_claim_approval_required", form.distribution_claim_approval_required ? "1" : "0");
+  appendField(fd, fields, "distribution_claim_types", JSON.stringify(parseClaimTypes(form.distribution_claim_types)));
+  appendField(fd, fields, "distribution_claim_expiry_window_days", String(form.distribution_claim_expiry_window_days ?? 90));
+  appendField(fd, fields, "distribution_claim_settlement_default", form.distribution_claim_settlement_default || "credit_note");
+  appendField(fd, fields, "distribution_recovery_print_default", form.distribution_recovery_print_default === "thermal" ? "thermal" : "a4");
+  appendField(fd, fields, "distribution_recovery_urdu_headings", form.distribution_recovery_urdu_headings ? "1" : "0");
+  appendField(fd, fields, "distribution_recovery_show_zero_balance", form.distribution_recovery_show_zero_balance ? "1" : "0");
+  appendField(fd, fields, "distribution_collection_allocation_default", form.distribution_collection_allocation_default === "manual" ? "manual" : "oldest_first");
+  appendField(fd, fields, "distribution_dead_stock_days", String(form.distribution_dead_stock_days ?? 90));
+  appendField(fd, fields, "distribution_report_compare_default", form.distribution_report_compare_default || "previous_month");
+  appendField(fd, fields, "distribution_gatepass_enabled", form.distribution_gatepass_enabled ? "1" : "0");
+  appendField(fd, fields, "distribution_gatepass_cartons_mode", form.distribution_gatepass_cartons_mode || "warn");
+  appendField(fd, fields, "distribution_gatepass_freight_mode", form.distribution_gatepass_freight_mode || "warn");
+  appendField(fd, fields, "distribution_gatepass_number_prefix", String(form.distribution_gatepass_number_prefix || "GP"));
+  appendField(fd, fields, "distribution_gatepass_number_next", String(form.distribution_gatepass_number_next ?? 1));
+  appendField(fd, fields, "distribution_gatepass_print_a4_copies", String(form.distribution_gatepass_print_a4_copies ?? 2));
+  appendField(fd, fields, "distribution_gatepass_print_thermal_copies", String(form.distribution_gatepass_print_thermal_copies ?? 1));
+  appendField(fd, fields, "distribution_schemes_enabled", form.distribution_schemes_enabled ? "1" : "0");
+  appendField(fd, fields, "distribution_scheme_auto_apply", form.distribution_scheme_auto_apply ? "1" : "0");
+  appendField(fd, fields, "distribution_scheme_approval_required", form.distribution_scheme_approval_required ? "1" : "0");
+  appendField(fd, fields, "distribution_scheme_manual_override_permission", String(form.distribution_scheme_manual_override_permission || "schemes.manual-override"));
+  appendField(fd, fields, "distribution_scheme_rest_end_rule", form.distribution_scheme_rest_end_rule || "carry_forward");
+  appendField(fd, fields, "distribution_late_discount_approval_required", form.distribution_late_discount_approval_required ? "1" : "0");
+  appendField(fd, fields, "distribution_period_lock_policy", ["off", "warn", "enforce"].includes(form.distribution_period_lock_policy) ? form.distribution_period_lock_policy : "off");
+  // Manager PIN + reason ride along only when entered (server needs
+  // them solely to weaken the lock; they are not settings fields).
+  if (form.period_lock_policy_pin) fd.append("period_lock_policy_pin", String(form.period_lock_policy_pin));
+  if (form.period_lock_policy_reason) fd.append("period_lock_policy_reason", String(form.period_lock_policy_reason));
+  appendField(fd, fields, "distribution_period_stock_count_required", form.distribution_period_stock_count_required ? "1" : "0");
+  appendField(fd, fields, "distribution_period_close_reminder", form.distribution_period_close_reminder ? "1" : "0");
+  appendField(fd, fields, "distribution_period_backup_max_age_days", String(form.distribution_period_backup_max_age_days ?? 7));
+  appendField(fd, fields, "distribution_excel_reminder_enabled", form.distribution_excel_reminder_enabled ? "1" : "0");
+  appendField(fd, fields, "distribution_excel_auto_send_enabled", form.distribution_excel_auto_send_enabled ? "1" : "0");
+  appendField(fd, fields, "distribution_excel_recovery_sheet_default", form.distribution_excel_recovery_sheet_default ? "1" : "0");
+  appendField(fd, fields, "distribution_print_language", ["english", "urdu", "both"].includes(form.distribution_print_language) ? form.distribution_print_language : "english");
+  appendField(fd, fields, "distribution_urdu_font_size", String(form.distribution_urdu_font_size ?? 100));
+  appendField(fd, fields, "distribution_print_previous_balance", form.distribution_print_previous_balance ? "1" : "0");
+  appendField(fd, fields, "distribution_request_whatsapp_number", form.distribution_request_whatsapp_number || "");
+  appendField(fd, fields, "distribution_request_whatsapp_message", form.distribution_request_whatsapp_message || "");
+  appendField(fd, fields, "distribution_help_language", form.distribution_help_language === "urdu" ? "urdu" : "english");
+  appendField(fd, fields, "phone_upload_enabled", form.phone_upload_enabled ? "1" : "0");
+  appendField(fd, fields, "phone_upload_document_approval", form.phone_upload_document_approval === "direct" ? "direct" : "approval");
   return fd;
 }

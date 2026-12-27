@@ -27,6 +27,10 @@ import {
 } from "@/utils/printTemplates.js";
 import { ScaledPagePreviewFrame, SignedPrintPreviewFrame } from "@/components/SignedPrintPreview.jsx";
 import { A4_HEIGHT_PX, A4_WIDTH_PX, fitPageScale } from "@/utils/printPreviewScale.js";
+import {
+  PRINT_LANGUAGES, normalizePrintLanguage, resolvePrintLanguage,
+  urlWithPrintLanguage, printLanguageFromUrl,
+} from "@/utils/module4.js";
 
 function MiniTemplatePreview({ template }) {
   const o = template.options || {};
@@ -59,6 +63,10 @@ export default function PrintPopup() {
   const [job, setJob] = useState(null); // {url, html, title, template, mintUrl, mintParams, allowTemplate, resolve}
   const [previewUrl, setPreviewUrl] = useState(null);
   const [template, setTemplate] = useState("standard");
+  // Module 4 per-print language override (English / اردو / Both).
+  // English default leaves the print URL untouched (zero change).
+  const [language, setLanguage] = useState("en");
+  const languageRef = useRef("en");
   const [customs, setCustoms] = useState([]);
   const [settings, setSettings] = useState(null);
   const [geometry, setGeometry] = useState(null); // {paperWidthMm, contentWidthMm, isThermal}
@@ -159,13 +167,34 @@ export default function PrintPopup() {
       setPrintError(null);
       setPrintNotice(null);
       unlockPrinting();
-      setPreviewUrl(detail.url || null);
+      const initialLang = resolvePrintLanguage({
+        perPrint: detail.language,
+        customer: detail.customerPrintLanguage,
+        shop: printLanguageFromUrl(detail.url),
+      });
+      languageRef.current = initialLang;
+      setLanguage(initialLang);
+      setPreviewUrl(detail.url
+        ? (initialLang === "en" ? detail.url : urlWithPrintLanguage(detail.url, initialLang))
+        : null);
       setTemplate(detail.template || templateFromUrl(detail.url) || "standard");
       jobRef.current = detail;
       setJob(detail);
       axios.get("/api/settings").then(({ data }) => {
         if (jobRef.current !== detail) return; // superseded while loading
         setSettings(data || null);
+        // Shop default language applies only when neither the caller
+        // nor the customer nor the URL already chose one.
+        if (!detail.language && !detail.customerPrintLanguage
+          && !printLanguageFromUrl(detail.url) && detail.url
+          && detail.allowLanguage !== false) {
+          const shopLang = normalizePrintLanguage(data?.distribution_print_language);
+          if (shopLang !== "en") {
+            languageRef.current = shopLang;
+            setLanguage(shopLang);
+            setPreviewUrl((prev) => urlWithPrintLanguage(prev || detail.url, shopLang));
+          }
+        }
         if (!detail.template && !templateFromUrl(detail.url)) {
           const isThermal = String(data?.printer_type || "thermal").toLowerCase() === "thermal";
           setTemplate((isThermal ? data?.thermal_template : data?.a4_template) || "standard");
@@ -202,7 +231,7 @@ export default function PrintPopup() {
       if (current.mintUrl) {
         // Re-mint a signed URL bound to the chosen template.
         const { data } = await axios.get(current.mintUrl, {
-          params: { ...(current.mintParams || {}), template: next },
+          params: { ...(current.mintParams || {}), template: next, lang: languageRef.current },
           cache: false,
         });
         url = data?.url || null;
@@ -222,6 +251,37 @@ export default function PrintPopup() {
       if (pending && pending !== next && jobRef.current === current) {
         switchTemplate(pending);
       }
+    }
+  }, []);
+
+  const switchLanguage = useCallback(async (next) => {
+    const current = jobRef.current;
+    if (!current?.url || next === languageRef.current) return;
+    if (printingRef.current || switchingRef.current) return;
+    languageRef.current = next;
+    setLanguage(next);
+    switchingRef.current = true;
+    setSwitching(true);
+    setPrintError(null);
+    try {
+      let url = null;
+      if (current.mintUrl) {
+        const { data } = await axios.get(current.mintUrl, {
+          params: { ...(current.mintParams || {}), template: templateRef.current, lang: next },
+          cache: false,
+        });
+        url = data?.url || null;
+        if (url && printLanguageFromUrl(url) !== next) url = urlWithPrintLanguage(url, next);
+      }
+      if (jobRef.current !== current) return;
+      setPreviewUrl(url || urlWithPrintLanguage(previewUrlRef.current || current.url, next));
+    } catch {
+      if (jobRef.current === current) {
+        setPreviewUrl(urlWithPrintLanguage(previewUrlRef.current || current.url, next));
+      }
+    } finally {
+      switchingRef.current = false;
+      setSwitching(false);
     }
   }, []);
 
@@ -580,6 +640,19 @@ export default function PrintPopup() {
           <span style={{ fontSize: 12, opacity: 0.7, flex: 1 }}>
             {printing ? "Printing directly…" : switching ? "Loading template…" : showPicker ? `↑↓ template · Enter prints${isThermal ? "" : " · ←→ zoom"} · Esc closes` : "Enter prints · Esc closes"}
           </span>
+          {job.url && job.allowLanguage !== false && (
+            <span style={{ display: "inline-flex", gap: 4 }} role="group" aria-label="Print language">
+              {PRINT_LANGUAGES.map((l) => (
+                <button key={l.value} type="button" aria-pressed={language === l.value}
+                  data-print-language={l.value}
+                  disabled={printing || switching}
+                  onClick={() => switchLanguage(l.value)}
+                  className={`karobar-tab products-action ${language === l.value ? "is-active" : "theme-btn-secondary"}`}>
+                  {l.value === "ur" ? "اردو" : l.value === "both" ? "Both" : "English"}
+                </button>
+              ))}
+            </span>
+          )}
           <button type="button" onClick={requestClose} disabled={printing}
             className="products-action theme-btn-secondary">Cancel</button>
           <button type="button" onClick={handlePrint} disabled={printing || switching} autoFocus

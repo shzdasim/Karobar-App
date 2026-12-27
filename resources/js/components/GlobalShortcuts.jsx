@@ -78,6 +78,7 @@ export default function GlobalShortcuts() {
         if (canOpenDrawer) setDrawerOpen((v) => !v);
       },
       accounts: () => setAccountsOpen((v) => !v),
+      "upload-inbox": () => openInNewTab("/phone-upload/inbox"),
     };
     const onKeyDown = (e) => {
       const entry = resolveGlobalShortcut(e);

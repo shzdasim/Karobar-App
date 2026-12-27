@@ -15,6 +15,7 @@ import { parseAdvanceTaxSettings, ADVANCE_TAX_DEFAULTS } from "@/utils/advanceTa
 import { parseZakatSettings, ZAKAT_DEFAULTS } from "@/utils/zakat.js";
 import { parsePurchaseTaxFields, PURCHASE_TAX_FIELD_DEFAULTS } from "@/utils/purchaseTaxFields.js";
 import { saleSystemFlags } from "@/utils/channelPrices.js";
+import { parseDistributionContext, RETAIL_DISTRIBUTION_CONTEXT } from "@/utils/distribution.js";
 
 const SaleSystemCtx = createContext(null);
 
@@ -52,6 +53,9 @@ const FALLBACK_CONTEXT = {
   purchaseOcrEnabled: false,
   zakat: ZAKAT_DEFAULTS,
   zakatEnabled: false,
+  // Distribution Module 1: retail + no add-on until the backend says
+  // otherwise, so an old /api/sale-system changes nothing on screen.
+  ...RETAIL_DISTRIBUTION_CONTEXT,
   loading: false,
   refreshSaleSystem: noopRefresh,
 };
@@ -71,6 +75,7 @@ export function SaleSystemProvider({ children }) {
   const [purchaseOcrEnabled, setPurchaseOcrEnabled] = useState(false);
   const [advanceTax, setAdvanceTax] = useState(ADVANCE_TAX_DEFAULTS);
   const [zakat, setZakat] = useState(ZAKAT_DEFAULTS);
+  const [distribution, setDistribution] = useState(RETAIL_DISTRIBUTION_CONTEXT);
   const [loading, setLoading] = useState(true);
 
   // Concurrency / lifecycle guards:
@@ -118,6 +123,24 @@ export function SaleSystemProvider({ children }) {
       setPurchaseTaxFields(parsePurchaseTaxFields(data));
       setPurchaseOcrEnabled(data?.purchase_ocr_enabled === true || data?.purchase_ocr_enabled === 1 || data?.purchase_ocr_enabled === "1");
       setZakat(parseZakatSettings(data));
+      // Business mode + Distribution add-on entitlement ride on the
+      // same response (business_mode, distribution_entitled, ...).
+      // Until the backend adds them there, fall back to the dedicated
+      // GET /api/distribution/context so the shell still gates right;
+      // any failure there simply keeps plain retail.
+      if (data?.business_mode !== undefined || data?.distribution_entitled !== undefined) {
+        setDistribution(parseDistributionContext(data));
+      } else {
+        try {
+          const ctxRes = await axios.get("/api/distribution/context", {
+            headers: { Authorization: `Bearer ${activeToken}` },
+          });
+          if (!mountedRef.current || requestId !== requestIdRef.current) return;
+          setDistribution(parseDistributionContext(ctxRes.data));
+        } catch {
+          setDistribution(parseDistributionContext(data));
+        }
+      }
       if (typeof data?.is_setup_completed === "boolean") {
         setIsSetupCompleted(data.is_setup_completed);
       }
@@ -187,10 +210,15 @@ export function SaleSystemProvider({ children }) {
       purchaseOcrEnabled,
       zakat,
       zakatEnabled: zakat.enabled,
+      // businessMode, businessModeLabel, distributionEntitled,
+      // distributionGrandfathered, hasDistribution,
+      // isDistributionOnly, isBothModes, licenceMode,
+      // licenceWarnDays, customerTypes, doctorLabel, printLicenceNtn
+      ...distribution,
       loading,
       refreshSaleSystem: fetchSaleSystem,
     }),
-    [saleSystem, shopType, isSetupCompleted, rxEnforcementMode, loyalty, insuranceEnabled, advanceTax, purchaseTaxFields, purchaseOcrEnabled, zakat, loading, fetchSaleSystem]
+    [saleSystem, shopType, isSetupCompleted, rxEnforcementMode, loyalty, insuranceEnabled, advanceTax, purchaseTaxFields, purchaseOcrEnabled, zakat, distribution, loading, fetchSaleSystem]
   );
 
   return (

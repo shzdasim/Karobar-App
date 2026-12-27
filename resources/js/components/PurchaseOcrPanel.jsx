@@ -107,8 +107,8 @@ function readFile(file) {
   });
 }
 
-export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = null, applyLabel = "Apply to purchase form", successMessage = null }) {
-  const [open, setOpen] = useState(autoOpen);
+export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = null, applyLabel = "Apply to purchase form", successMessage = null, initialResult = null }) {
+  const [open, setOpen] = useState(autoOpen || Boolean(initialResult));
   const [files, setFiles] = useState([]);
   const [dragOver, setDragOver] = useState(false);
   const [status, setStatus] = useState(null);
@@ -125,9 +125,7 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
   const [rowSearch, setRowSearch] = useState({}); // key -> {q, hits}
   const [duplicateAck, setDuplicateAck] = useState(false);
   const [selectedPoId, setSelectedPoId] = useState(null);
-  const [capture, setCapture] = useState(null); // QR phone-capture session
   const [phoneSetup, setPhoneSetup] = useState(null); // one-time iPhone/Android trust setup QR
-  const captureTimer = useRef(null);
   const fileInputRef = useRef(null);
   const reviewRef = useRef(null);
   const supplierInputRef = useRef(null);
@@ -185,6 +183,15 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
     return () => window.removeEventListener("keydown", onKey);
   }, [result]);
 
+  const initialResultRef = useRef(false);
+  useEffect(() => {
+    if (initialResult && !initialResultRef.current) {
+      initialResultRef.current = true;
+      acceptScanResult(initialResult);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialResult]);
+
   const acceptScanResult = (data) => {
     setOpen(true);
     setDuplicateAck(false);
@@ -199,62 +206,18 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
     })));
   };
 
-  // QR phone capture: desktop shows QR, phone (same Wi-Fi) scans it,
-  // desktop approves the 6-digit code, photos upload, OCR review
-  // opens here automatically. Join/upload window is 5 minutes
-  // (extended by activity); once Send is pressed the session stays
-  // until the review is ready or OCR fails — never expires mid-read.
-  const stopCapturePoll = () => { clearTimeout(captureTimer.current); captureTimer.current = null; };
-  const pollCapture = (id) => {
-    stopCapturePoll();
-    captureTimer.current = setTimeout(async () => {
-      try {
-        const { data } = await axios.get(`/api/purchase-ocr/capture-session/${id}`);
-        setCapture((prev) => (prev && prev.id === id ? { ...prev, ...data } : prev));
-        if (data.status === "done" && data.result) {
-          stopCapturePoll(); setCapture(null); setScanning(false);
-          acceptScanResult(data.result);
-          toast.success("Phone photos received. Please review the rows below.");
-          return;
-        }
-        if (data.status === "error" || data.status === "expired" || data.status === "cancelled") {
-          stopCapturePoll(); setScanning(false);
-          setError(data.error || "Phone capture ended. Show a new QR code and try again.");
-          setCapture(null);
-          return;
-        }
-        pollCapture(id);
-      } catch {
-        pollCapture(id); // transient; session expiry will surface
-      }
-    }, 1500);
-  };
-  const startCapture = async () => {
+  // Phone Upload hub shortcut (Malik-approved design 2026-12-27):
+  // the old one-time QR is superseded. This sets the Purchase
+  // Invoice section on the connected phone and opens Phone Upload;
+  // the phone sends pages to Upload Inbox, approval there opens
+  // this OCR review. Desktop drag/drop scan above is unchanged.
+  const openPhoneUpload = async () => {
     setError("");
     try {
-      const { data } = await axios.post("/api/purchase-ocr/capture-session", {
-        ...(supplier?.id ? { supplier_id: supplier.id } : {}),
-      });
-      setCapture(data);
-      pollCapture(data.id);
-    } catch (e) {
-      setError(errText(e, "Could not start phone capture."));
-    }
+      await axios.post("/api/phone-upload/intent", { section: "purchase_invoice" });
+    } catch (_) { /* Phone Upload page still opens; intent is a shortcut */ }
+    window.location.assign("/phone-upload?section=purchase_invoice");
   };
-  const approveCapture = async () => {
-    if (!capture) return;
-    try {
-      const { data } = await axios.post(`/api/purchase-ocr/capture-session/${capture.id}/approve`);
-      setCapture((prev) => ({ ...prev, ...data }));
-    } catch (e) { setError(errText(e, "Approve failed.")); }
-  };
-  const cancelCapture = async () => {
-    stopCapturePoll();
-    const id = capture?.id;
-    setCapture(null); setScanning(false);
-    if (id) axios.delete(`/api/purchase-ocr/capture-session/${id}`).catch(() => {});
-  };
-  useEffect(() => () => stopCapturePoll(), []);
   const showPhoneSetup = async () => {
     setError("");
     try {
@@ -557,14 +520,14 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
             ref={fileInputRef} type="file" accept="image/*,.pdf,application/pdf" multiple className="hidden"
             onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }}
           />
-          {!capture && (
+          {(
             <div className="mt-2 flex flex-wrap items-center gap-2">
-              <button type="button" disabled={engineBlocked} onClick={startCapture}
+              <button type="button" disabled={engineBlocked} onClick={openPhoneUpload}
                 data-purchase-ocr-phone-capture className="g-btn-primary disabled:opacity-50">
                 Scan with Phone
               </button>
               <span className="text-xs text-gray-600 dark:text-slate-300">
-                Keep the phone and computer on the same Wi-Fi network. Scan the QR code and take a photo; the invoice will open here for review.
+                Connected phone sends invoice pages to Upload Inbox. Approve there and the review opens here. Phone connects once while this computer is on.
               </span>
               <button type="button" disabled={engineBlocked} onClick={showPhoneSetup}
                 data-purchase-ocr-phone-setup className="g-btn-secondary disabled:opacity-50">
@@ -585,40 +548,6 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
                 </p>
                 <div className="mt-2">
                   <button type="button" onClick={() => setPhoneSetup(null)} className="g-btn-secondary">Done</button>
-                </div>
-              </div>
-            </div>
-          )}
-          {capture && (
-            <div data-purchase-ocr-capture-box className="mt-2 flex flex-wrap items-center gap-4 rounded-xl border border-teal-300 dark:border-teal-800 bg-white dark:bg-slate-800 p-3">
-              {capture.qr_data_url && <img src={capture.qr_data_url} alt="Scan this QR code with the phone camera" className="h-44 w-44 rounded-lg bg-white p-1" />}
-              <div className="min-w-[220px] flex-1">
-                <p className="text-sm font-bold">Scan the QR Code with Your Phone</p>
-                <p className="text-xs text-gray-600 dark:text-slate-300">Keep the phone and computer on the same Wi-Fi network. Confirm that the code below matches the code on the phone.</p>
-                {capture.https === false ? (
-                  <p className="mt-1 text-xs font-semibold text-amber-700 dark:text-amber-300">
-                    The secure phone connection could not start on this computer, so this QR code uses the normal connection. Android phones will work; an iPhone may refuse it. Please restart Karobar and try again.
-                  </p>
-                ) : (
-                  <p className="mt-1 text-xs text-gray-600 dark:text-slate-300">
-                    iPhone: if Safari says &ldquo;This Connection Is Not Private&rdquo;, tap <b>Show Details</b>, then <b>visit this website</b>, then <b>Visit Website</b>. This page is your shop computer. Use <b>Phone Setup (One Time)</b> to remove this warning for next time.
-                  </p>
-                )}
-                <p className="mt-1 text-2xl font-extrabold tracking-[0.3em]" data-purchase-ocr-capture-code>{capture.code}</p>
-                <p className="mt-1 text-xs font-semibold" role="status">
-                  {capture.status === "waiting" && "Waiting for phone…"}
-                  {capture.status === "phone_connected" && "Phone connected. Confirm the code matches, then approve."}
-                  {capture.status === "approved" && "Approved. Take the invoice photo on the phone."}
-                  {capture.status === "receiving" && `Photo received (${capture.pages_received || 0} page${capture.pages_received === 1 ? "" : "s"}). Press Send on the phone when all pages are added.`}
-                  {capture.status === "ocr" && (capture.progress?.pages > 1
-                    ? `${capture.progress.stage} — page ${capture.progress.page} of ${capture.progress.pages}. Please wait…`
-                    : "Reading invoice… please wait.")}
-                </p>
-                <div className="mt-2 flex gap-2">
-                  {capture.status === "phone_connected" && (
-                    <button type="button" onClick={approveCapture} className="g-btn-primary">Codes Match — Approve</button>
-                  )}
-                  <button type="button" onClick={cancelCapture} className="g-btn-secondary">Cancel</button>
                 </div>
               </div>
             </div>
