@@ -61,11 +61,14 @@ function getPublicKeys() {
 const MODULES = {
   basic_operations: { key: 'basic_operations', label: 'Basic Store Operations', description: 'Products, Batches, Sales, Purchases, Returns, Inventory, Ledgers, Accounts, Cash Drawer, Expenses & Standard Reports', required_tier: 'basic' },
   barcode: { key: 'barcode', label: 'Barcode POS & Barcode Studio', description: 'Fast Fullscreen Barcode Scanner POS & Custom Barcode Label Designer / Printer', required_tier: 'gold' },
-  fbr: { key: 'fbr', label: 'FBR Digital Invoicing & POS Tax', description: 'Official FBR QR & Logo Receipt Stamp, PRAL Real-Time Sync, Offline Queue & Statutory Tax Return Report', required_tier: 'gold' },
+  fbr: { key: 'fbr', label: 'FBR Digital Invoicing & POS Tax', description: 'FBR digital invoicing with bring-your-own key, invoice sync queue and tax reports (your FBR number appears once FBR accepts the invoice; official FBR/PRAL registration is done by the shop with FBR)', required_tier: 'gold' },
   server_terminals: { key: 'server_terminals', label: 'Server & Multi-PC Terminals', description: 'Multi-Counter LAN SyncPulse, Attached Terminals Dashboard & 1-Click Server DB Import/Export', required_tier: 'platinum' },
   accounting_gl: { key: 'accounting_gl', label: 'Double-Entry Accounting & GL', description: 'Chart of Accounts, Journal Vouchers & Financial Statements', required_tier: 'platinum' },
   hr_payroll: { key: 'hr_payroll', label: 'HR, Attendance & Payroll', description: 'Employees, Attendance Tracking, Staff Advances, Sales Commissions & Monthly Payroll Runs', required_tier: 'platinum' },
   cube_ai: { key: 'cube_ai', label: 'Cube AI Assistant & SQLite Migration', description: 'Hybrid AI Co-Pilot, Automated Task Runner & Intelligent SQLite Database Import', required_tier: 'platinum' },
+  // Distribution Module 1: paid ADD-ON only — deliberately in no tier's
+  // module list; a licence carries it only as an extra payload module.
+  distribution: { key: 'distribution', label: 'Distribution (Wholesale Supply)', description: 'Towns & Areas, Salesmen & Routes, Companies (Principals), customer licence/NTN identity and distribution invoicing', required_tier: 'add-on' },
 };
 
 const TIERS = {
@@ -254,6 +257,15 @@ function licenseRecordStatus(rec, nowMs = Date.now()) {
   if (!rec) return 'none';
   if (rec.status && ['valid', 'pending', 'invalid', 'expired'].includes(rec.status)) {
     if (rec.status === 'valid' && rec.expires_at && new Date(rec.expires_at).getTime() < nowMs) return 'expired';
+    // SQLite installs may carry the column default 'pending' on a
+    // verified signed key (status column not written by older
+    // store paths): a valid signed KRBL key is valid, not pending.
+    if (rec.status === 'pending' && Number(rec.valid) === 1
+        && String(rec.license_key || '').startsWith('KRBL.')
+        && isSignedKeyFormat(rec.license_key)) {
+      if (rec.expires_at && new Date(rec.expires_at).getTime() < nowMs) return 'expired';
+      return 'valid';
+    }
     return rec.status;
   }
   if (Number(rec.valid) === 1 && String(rec.license_key || '').startsWith('KRBL.') && isSignedKeyFormat(rec.license_key)) {

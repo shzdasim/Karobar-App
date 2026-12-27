@@ -118,8 +118,9 @@ function resolvePrintGeometry(setting, opts = {}) {
     else if (requestedWidthMm > 0 && requestedWidthMm <= 52) paperWidthMm = 58;
     else paperWidthMm = 80;
 
-    // Auto printable: nominal head span minus slack, any roll width.
-    const autoPrintableMm = Math.max(32, Math.round((paperWidthMm - (paperWidthMm <= 60 ? 10 : 12)) * 10) / 10);
+    // Auto content: roll minus 12mm (80->68, 58->46), placed at a
+    // 2mm left margin inside the left-origin head span below.
+    const autoPrintableMm = Math.max(32, Math.round((paperWidthMm - 12) * 10) / 10);
     const headSpanMm = paperWidthMm - 8; // nominal head
     let wanted = dimContentMm > 0 ? dimContentMm
       : requestedWidthMm > 0 ? requestedWidthMm : autoPrintableMm;
@@ -129,23 +130,31 @@ function resolvePrintGeometry(setting, opts = {}) {
     }
     printableWidthMm = Math.max(32, Math.min(wanted, paperWidthMm - 2));
     if (wanted > paperWidthMm - 2) warnings.push(`printable width ${wanted}mm exceeds ${paperWidthMm}mm paper; clamped to ${printableWidthMm}mm`);
-    contentWidthMm = Math.max(30, printableWidthMm - marginLeftMm - marginRightMm);
-    // Zero-slack warning is about CONTENT (printable minus margins):
-    // Option A one-tap is 72mm printable with a 4mm right gap = 68mm
-    // content, which is safe and must not warn.
-    if (contentWidthMm >= headSpanMm) {
-      warnings.push(`content ${contentWidthMm}mm is at/over the nominal ${headSpanMm}mm head span (zero slack); verify with a ruler slip`);
-    }
     const offset = hasDimOffset ? Number(dims.leftOffsetMm)
       : !hasOverride('print_left_offset_mm') && perPrinter
           && Number.isFinite(Number(perPrinter.leftOffsetMm))
         ? Number(perPrinter.leftOffsetMm) : calibrationOffsetMm;
-    // Origin = paper left edge. Centre printable area, apply margins
-    // and calibration offset, keep content on the paper.
-    leftOffsetMm = Math.max(0, Math.min(
-      paperWidthMm - contentWidthMm,
-      (paperWidthMm - printableWidthMm) / 2 + marginLeftMm + offset,
-    ));
+    // Left-origin head model (Malik 2026-12-27, scale 70 still cut):
+    // POS heads ink from near the paper's left edge (80mm roll:
+    // ~0-72mm, 58mm: ~0-50mm), NOT centred on the roll. Centring
+    // forced a 6mm/5mm blank left margin and pushed the right edge
+    // to 74/53mm, past the head, cutting Amount. Now: fixed 2mm
+    // base left margin + left-margin setting + move; widening the
+    // print width NEVER moves the left edge; content is clamped so
+    // the right edge can never pass the head span at any scale.
+    // Auto: 80mm left 2 / content 68 / right 70; 58mm left 2 /
+    // content 46 / right 48 (2mm spare both sides of the head).
+    // Custom-template explicit offset keeps its absolute meaning.
+    leftOffsetMm = hasDimOffset
+      ? Math.max(0, Math.min(paperWidthMm - 30, offset))
+      : Math.max(0, 2 + marginLeftMm + offset);
+    const maxContentMm = Math.max(30, (hasDimOffset ? paperWidthMm : headSpanMm) - leftOffsetMm);
+    contentWidthMm = Math.max(30, Math.min(
+      printableWidthMm - marginLeftMm - marginRightMm, maxContentMm));
+    printableWidthMm = contentWidthMm + marginLeftMm + marginRightMm;
+    if (leftOffsetMm + contentWidthMm >= headSpanMm) {
+      warnings.push(`right edge ${Math.round((leftOffsetMm + contentWidthMm) * 10) / 10}mm is at the nominal ${headSpanMm}mm head span (zero slack); verify with a ruler slip`);
+    }
   } else {
     paperWidthMm = dimPaperMm > 0 ? dimPaperMm : 210;
     printableWidthMm = dimContentMm > 0 ? Math.min(dimContentMm, paperWidthMm - 4)

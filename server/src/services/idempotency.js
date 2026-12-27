@@ -272,6 +272,26 @@ const OPERATIONS = [
   // concurrent same-key adjusts exactly-once instead of racing the
   // ledger unique index.
   { method: 'POST', pattern: new RegExp(`^/api/loyalty/customers/${ID}/adjust$`), name: 'POST /api/loyalty/customers/:id/adjust', record: false },
+  // Distribution money writers (Modules 2-3, 2026-12-27): claim
+  // settlement posts credit-note payment / account deposit and its
+  // cancel reverses it; recovery collect records a customer payment;
+  // day-close can post the counted difference; gatepass create/
+  // freight/issue can post the We-Pay freight expense, close collects
+  // cash + posts returns, cancel reverses freight; rest-bonus
+  // settle-end and late-discount create/approve post customer credit.
+  { method: 'POST', pattern: new RegExp(`^/api/distribution/claims/${ID}/settle$`), name: 'POST /api/distribution/claims/:id/settle' },
+  { method: 'POST', pattern: new RegExp(`^/api/distribution/claims/settlements/${ID}/apply$`), name: 'POST /api/distribution/claims/settlements/:id/apply' },
+  { method: 'POST', pattern: new RegExp(`^/api/distribution/claims/settlements/${ID}/cancel$`), name: 'POST /api/distribution/claims/settlements/:id/cancel' },
+  { method: 'POST', pattern: /^\/api\/distribution\/recovery\/collect$/, name: 'POST /api/distribution/recovery/collect' },
+  { method: 'POST', pattern: /^\/api\/distribution\/books\/close$/, name: 'POST /api/distribution/books/close' },
+  { method: 'POST', pattern: /^\/api\/distribution\/gatepasses$/, name: 'POST /api/distribution/gatepasses' },
+  { method: 'POST', pattern: new RegExp(`^/api/distribution/gatepasses/${ID}/freight$`), name: 'POST /api/distribution/gatepasses/:id/freight' },
+  { method: 'POST', pattern: new RegExp(`^/api/distribution/gatepasses/${ID}/issue$`), name: 'POST /api/distribution/gatepasses/:id/issue' },
+  { method: 'POST', pattern: new RegExp(`^/api/distribution/gatepasses/${ID}/close$`), name: 'POST /api/distribution/gatepasses/:id/close' },
+  { method: 'POST', pattern: new RegExp(`^/api/distribution/gatepasses/${ID}/cancel$`), name: 'POST /api/distribution/gatepasses/:id/cancel' },
+  { method: 'POST', pattern: new RegExp(`^/api/distribution/rest-bonus/${ID}/settle-end$`), name: 'POST /api/distribution/rest-bonus/:id/settle-end' },
+  { method: 'POST', pattern: /^\/api\/distribution\/late-discounts$/, name: 'POST /api/distribution/late-discounts' },
+  { method: 'POST', pattern: new RegExp(`^/api/distribution/late-discounts/${ID}/approve$`), name: 'POST /api/distribution/late-discounts/:id/approve' },
 ];
 
 function matchOperation(method, path) {

@@ -197,7 +197,7 @@ function createOutstandingAging(query) {
       query(
         `SELECT l.${cfg.partyKey} AS party_id,
                 SUM(CASE WHEN (${effPay}) >= 0 THEN (${effPay}) ELSE 0 END) AS credit_pool,
-                MIN(CAST(REPLACE(l.entry_date, '-', '') AS SIGNED) * 1000000000000 + l.id) AS first_payment_key
+                MIN(CAST(REPLACE(SUBSTR(l.entry_date, 1, 10), '-', '') AS SIGNED) * 100000000 + l.id) AS first_payment_key
          FROM ${cfg.ledgerTable} l
          LEFT JOIN payments pay ON pay.id = l.payment_id
          WHERE l.entry_date <= ? AND l.entry_type = 'payment'
