@@ -753,17 +753,22 @@ export default function PrinterSetting({
                       hint={currentWidthMm === 0
                         ? `Auto now (${summary.printWidthMm}mm) — move the slider to set your own. How wide the bill prints.`
                         : "How wide the bill prints"}
-                      min={32} max={Math.max(34, summary.paperMm - 2)} step={0.5} unit="mm"
+                      min={32} max={Math.max(34, summary.paperMm - 10)} step={1} unit="mm"
                       value={summary.printWidthMm} disabled={disableInputs}
                       onChange={(v) => setField("print_paper_width_mm", v)} />
                     <CalibrationSlider id="cal-move" label="Move left / right"
                       hint="Fixes empty space on the left. Minus moves left."
-                      min={-10} max={10} step={0.5} unit="mm"
+                      min={-10} max={10} step={1} unit="mm"
                       value={Number(form.print_left_offset_mm ?? 0)} disabled={disableInputs}
                       onChange={(v) => setField("print_left_offset_mm", clampMoveMm(v))} />
+                    <CalibrationSlider id="cal-left-margin" label="Left margin"
+                      hint="Empty space before the bill starts (2mm is built in)"
+                      min={0} max={12} step={1} unit="mm"
+                      value={Number(form.print_margin_left_mm ?? 0)} disabled={disableInputs}
+                      onChange={(v) => setField("print_margin_left_mm", v)} />
                     <CalibrationSlider id="cal-right-gap" label="Right safety gap"
                       hint="Keeps Amount away from the right edge"
-                      min={0} max={12} step={0.5} unit="mm"
+                      min={0} max={12} step={1} unit="mm"
                       value={Number(form.print_margin_right_mm ?? 0)} disabled={disableInputs}
                       onChange={(v) => setField("print_margin_right_mm", v)} />
                     <CalibrationSlider id="cal-font-scale" label="Print size (scale)"
@@ -848,7 +853,7 @@ export default function PrinterSetting({
                   : "Your A4 invoice at the width set on the left."}
               </p>
               {isThermal && (
-                <div aria-hidden="true" style={{ position: "relative", height: 22, marginBottom: 2 }}>
+                <div aria-hidden="true" style={{ position: "relative", height: 22, marginBottom: 2, width: summary.paperMm * 96 / 25.4, marginInline: "auto" }}>
                   {Array.from({ length: Math.floor(summary.paperMm / 10) + 1 }, (_, i) => i * 10).map((mm) => (
                     <span key={mm} style={{
                       position: "absolute", left: `${(mm / summary.paperMm) * 100}%`,
@@ -860,7 +865,8 @@ export default function PrinterSetting({
                   ))}
                 </div>
               )}
-              <div style={{ position: "relative", background: "#fff", border: "1px solid var(--workspace-border, #cbd5e1)", borderRadius: 8, overflow: "hidden" }}>
+              {/* Exact paper width (mm at 96dpi) so ruler/safe lines align with the print HTML body margin/width — preview = print. */}
+              <div style={{ position: "relative", background: "#fff", border: "1px solid var(--workspace-border, #cbd5e1)", borderRadius: 8, overflow: "hidden", width: isThermal ? summary.paperMm * 96 / 25.4 : "100%", marginInline: "auto" }}>
                 <SignedPrintPreviewFrame
                   path={debouncedPreviewPath}
                   sandbox="allow-same-origin allow-scripts" className="border-0"

@@ -3,6 +3,7 @@ import { useState, useEffect } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { usePermissions } from "@/api/usePermissions";
+import { DistributionAddonCard } from "@/pages/Distribution/Module5.jsx";
 import { IconKey as KeyIcon, IconShieldCheck as ShieldCheckIcon, IconShieldExclamation as ShieldExclamationIcon, IconClipboard as ClipboardDocumentIcon, IconLock as LockClosedIcon, IconFileText as DocumentTextIcon, IconRosetteDiscountCheck as CheckBadgeIcon, IconCalendar as CalendarIcon, IconClock as ClockIcon, IconBuilding as BuildingOfficeIcon, IconCpu as CpuChipIcon } from "@tabler/icons-react";
 
 export default function LicenseSetting({
@@ -271,6 +272,10 @@ export default function LicenseSetting({
           )}
         </div>
       </div>
+
+      {/* Module 5: Distribution add-on card (status, trial, key,
+          WhatsApp request — no hardcoded price). */}
+      <DistributionAddonCard onChanged={fetchLicenseStatus} />
 
       {/* ===== Password verification modal ===== */}
       {showPasswordModal && (

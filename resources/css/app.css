@@ -6450,3 +6450,36 @@ input:focus, select:focus, textarea:focus { border-color: var(--color-border-foc
 .login-submit, .login-page .login-submit { border-radius: 5px !important; background: var(--color-brand-primary) !important; }
 .login-input, .login-page .login-input { border-radius: 5px !important; }
 input[type="checkbox"], input[type="radio"] { accent-color: var(--color-brand-primary); }
+
+/* Invoice last-row visibility (Malik 2026-12-27): the items grid must
+   never be squeezed to nothing or pushed below the screen by panels
+   above the form (purchase OCR scan box) or tall headers on short
+   shop-PC screens. Page is a flex column of exactly the available
+   height; the form flexes inside it; the grid keeps a usable
+   minimum and the form scrolls instead of clipping the last row
+   under the sticky totals footer. */
+@media screen and (min-width: 1024px) {
+  .purchase-entry-page, .sale-entry-page, .sale-return-page {
+    display: flex; flex-direction: column;
+    height: calc(100dvh - 100px); min-height: 0;
+  }
+  .purchase-entry-page > *, .sale-entry-page > *, .sale-return-page > * { flex-shrink: 0; }
+  .purchase-entry-page .purchase-entry,
+  .sale-entry-page .sale-entry-form,
+  .sale-return-page .sale-entry-form {
+    flex: 1 1 auto; min-height: 0; height: auto; overflow-y: auto;
+  }
+  .sale-entry-items, .purchase-entry-items { min-height: 190px; }
+  .sale-entry-form .sale-entry-workspace { min-height: 0; }
+}
+@media screen and (min-width: 1024px) {
+  .sale-entry-form .sale-entry-workspace { grid-template-rows: minmax(0, 1fr); }
+  .sale-entry-items, .purchase-entry-items { max-height: 100%; }
+}
+@media screen and (min-width: 1024px) {
+  .sale-return-page .sale-return-form { overflow: hidden; }
+  .sale-return-form .sale-entry-workspace { flex: 1 1 auto; min-height: 0; }
+}
+@media screen and (min-width: 1024px) {
+  .sale-return-page > div { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+}

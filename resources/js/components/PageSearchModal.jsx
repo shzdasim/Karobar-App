@@ -463,7 +463,7 @@ export default function PageSearchModal({ isOpen, onClose }) {
         section: "Reports",
         keywords: "purchase returns report",
         icon: ArrowUturnDownIcon,
-        perm: "purchase-returns.view",
+        perm: "purchase-return.view",
         permAny: ["report.purchase-returns.view", "purchase-return.view"],
       },
       {
@@ -505,6 +505,110 @@ export default function PageSearchModal({ isOpen, onClose }) {
         keywords: "stock adjustment report",
         icon: ArrowsRightLeftIcon,
         perm: "report.stock-adjustment.view",
+      },
+
+      // Distribution Module 3
+      {
+        name: "Supply / Gatepass",
+        path: "/distribution/supply",
+        section: "Distribution",
+        keywords: "supply gatepass challan delivery builty freight packing load sheet carton backorder",
+        icon: TruckIcon,
+        perm: "gatepass.view",
+      },
+      {
+        name: "Schemes & Rates",
+        path: "/distribution/schemes",
+        section: "Distribution",
+        keywords: "scheme rates bonus buy get free price list rest bonus late discount declaration special rate",
+        icon: TagIcon,
+        perm: "schemes.view",
+      },
+
+      // Distribution Module 4
+      {
+        name: "Period Close",
+        path: "/distribution/period-close",
+        section: "Finance & Ledgers",
+        keywords: "period close month close year close lock locked opening balance unlock",
+        icon: ClockIcon,
+        perm: "period.view",
+      },
+      {
+        name: "Principal Excel Pack",
+        path: "/distribution/excel-pack",
+        section: "Finance & Ledgers",
+        keywords: "principal excel pack company xlsx monthly report summary sales stock expiry claims",
+        icon: ChartBarIcon,
+        perm: "excel_pack.view",
+      },
+      {
+        name: "Urdu Printing",
+        path: "/distribution/urdu-printing",
+        section: "Finance & Ledgers",
+        keywords: "urdu printing invoice bill recovery ledger stock print language nastaliq",
+        icon: DocumentTextIcon,
+        perm: "urdu_print.view",
+      },
+
+      // Distribution Module 2
+      {
+        name: "Company Claims",
+        path: "/distribution/claims",
+        section: "Distribution",
+        keywords: "company claims expiry damage rate difference scheme shortage settlement credit note",
+        icon: DocumentCurrencyDollarIcon,
+        perm: "claims.view",
+      },
+      {
+        name: "Recovery",
+        path: "/distribution/recovery",
+        section: "Distribution",
+        keywords: "recovery udhar udhaar collection town wise day wise wasooli",
+        icon: BanknotesIcon,
+        perm: "recovery.view",
+      },
+      {
+        name: "Group Reports",
+        path: "/distribution/reports",
+        section: "Distribution",
+        keywords: "group reports sales by town salesman company profit aging compare",
+        icon: ChartBarIcon,
+        perm: "distribution.reports.view",
+      },
+      {
+        name: "Day Book & Cash Book",
+        path: "/distribution/books",
+        section: "Finance & Ledgers",
+        keywords: "day book cash book roz namcha day close counted cash",
+        icon: ClipboardDocumentListIcon,
+        perm: "books.view",
+      },
+      {
+        name: "Dead Stock",
+        path: "/distribution/dead-stock",
+        section: "Inventory",
+        keywords: "dead stock slow stock not selling sleeping stock",
+        icon: CubeIcon,
+        perm: "dead-stock.view",
+      },
+
+      // Tools
+      {
+        name: "Phone Upload",
+        path: "/phone-upload",
+        section: "Tools",
+        keywords: "phone upload qr connect mobile camera document licence ntn",
+        icon: QrCodeIcon,
+        permAny: ["phone_upload.view", "phone_upload.manage", "purchase-invoice.create", "distribution.documents.view", "distribution.documents.manage"],
+      },
+      {
+        name: "Upload Inbox",
+        path: "/phone-upload/inbox",
+        section: "Tools",
+        keywords: "upload inbox waiting approve phone documents",
+        icon: ClipboardDocumentListIcon,
+        permAny: ["phone_upload.view", "phone_upload.manage", "purchase-invoice.create", "distribution.documents.view", "distribution.documents.manage"],
       },
 
       // System & Settings

@@ -2,13 +2,18 @@
 import React, {
   useState,
   useEffect,
+  useMemo,
   useRef,
   useId,
   forwardRef,
   useImperativeHandle,
+  memo,
 } from "react";
+import { dropdownPlacement } from "@/utils/invoiceRowVisibility.js";
 
-const BatchSearchInput = forwardRef(
+const EMPTY_OPTIONS = [];
+
+const BatchSearchInput = memo(forwardRef(
   (
     {
       value,
@@ -34,20 +39,52 @@ const BatchSearchInput = forwardRef(
 
     const [query, setQuery] = useState("");
     const [showDropdown, setShowDropdown] = useState(false);
+    // Smart placement (Malik 2026-12-27): last rows open UPWARD
+    // (drop-up) instead of downward into the totals footer where
+    // the menu was clipped by the items container.
+    const [placement, setPlacement] = useState({ direction: "down", maxHeight: 208 });
     const [highlightIndex, setHighlightIndex] = useState(0);
     const wrapperRef = useRef(null);
     const inputRef = useRef(null);
+
+    const computePlacement = () => {
+      const input = inputRef.current;
+      if (!input || typeof window === "undefined") return;
+      const rect = input.getBoundingClientRect();
+      // Visible window = viewport ∩ nearest scrolling ancestor (the
+      // invoice items container clips an absolute menu).
+      let boundsTop = 0;
+      let boundsBottom = window.innerHeight;
+      let node = wrapperRef.current?.parentElement;
+      while (node && node !== document.body) {
+        const style = window.getComputedStyle(node);
+        if (/(auto|scroll|hidden)/.test(style.overflowY)) {
+          const nr = node.getBoundingClientRect();
+          boundsTop = Math.max(boundsTop, nr.top);
+          boundsBottom = Math.min(boundsBottom, nr.bottom);
+          break;
+        }
+        node = node.parentElement;
+      }
+      setPlacement(dropdownPlacement({
+        inputTop: rect.top, inputBottom: rect.bottom, boundsTop, boundsBottom,
+      }));
+    };
+    const openMenu = () => { computePlacement(); setShowDropdown(true); };
 
     // Expose API to parent
     useImperativeHandle(ref, () => ({
       focus: () => inputRef.current?.focus(),
       select: () => inputRef.current?.select?.(),
-      openMenu: () => setShowDropdown(true),
+      openMenu: () => openMenu(),
       closeMenu: () => setShowDropdown(false),
     }));
 
-    // Close dropdown on outside click
+    // Close dropdown on outside click. Listener exists only while
+    // open: 300 mounted rows must not each hold a document listener.
+    // Closed, an outside click has nothing to close (blur also closes).
     useEffect(() => {
+      if (!showDropdown) return undefined;
       function handleClickOutside(event) {
         if (wrapperRef.current && !wrapperRef.current.contains(event.target)) {
           setShowDropdown(false);
@@ -56,7 +93,21 @@ const BatchSearchInput = forwardRef(
       document.addEventListener("mousedown", handleClickOutside);
       return () =>
         document.removeEventListener("mousedown", handleClickOutside);
-    }, []);
+    }, [showDropdown]);
+
+    // Keep placement honest while open (grid scroll / window resize
+    // can turn a downward menu into a clipped one).
+    useEffect(() => {
+      if (!showDropdown) return undefined;
+      const onMove = () => computePlacement();
+      window.addEventListener("scroll", onMove, true);
+      window.addEventListener("resize", onMove);
+      return () => {
+        window.removeEventListener("scroll", onMove, true);
+        window.removeEventListener("resize", onMove);
+      };
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [showDropdown]);
 
     // Update query if value changes externally
     useEffect(() => {
@@ -67,9 +118,12 @@ const BatchSearchInput = forwardRef(
       }
     }, [value]);
 
-    // Separate regular batches and unbatched option
-    const unbatchedOption = (batches || []).find((b) => b.is_unbatched);
-    const regularBatches = (batches || []).filter((b) => !b.is_unbatched);
+    // Separate regular batches and unbatched option (identity-memoised:
+    // unchanged batches array = no re-split on every parent render).
+    const { unbatchedOption, regularBatches } = useMemo(() => ({
+      unbatchedOption: (batches || []).find((b) => b.is_unbatched),
+      regularBatches: (batches || []).filter((b) => !b.is_unbatched),
+    }), [batches]);
 
     const isUnbatchedUsed = usedBatches.includes("__unbatched__");
 
@@ -82,16 +136,6 @@ const BatchSearchInput = forwardRef(
       query === "Unbatched Stock" ||
       query === "[Unassigned Stock]" ||
       query === "Unassigned Stock";
-    const effectiveQuery =
-      isSelectOnly || isExistingValue ? "" : query.trim().toLowerCase();
-
-    const filteredRegular = regularBatches
-      .filter((b) => !usedBatches.includes(b.batch_number))
-      .filter((b) =>
-        !effectiveQuery ||
-        (b.batch_number || "").toLowerCase().includes(effectiveQuery) ||
-        (b.expiry || b.expiry_date || "").includes(effectiveQuery)
-      );
 
     const effectiveUnbatched =
       unbatchedOption ||
@@ -106,53 +150,68 @@ const BatchSearchInput = forwardRef(
           }
         : null);
 
-    // Build options list
-    const filtered = [];
+    // Options list is built only while the dropdown is open (or on
+    // demand in openDropdown): closed rows on a 300-row invoice skip
+    // the filter chains entirely. Contents/order are unchanged.
+    const buildFiltered = () => {
+      const effectiveQuery =
+        isSelectOnly || isExistingValue ? "" : query.trim().toLowerCase();
+      const filteredRegular = regularBatches
+        .filter((b) => !usedBatches.includes(b.batch_number))
+        .filter((b) =>
+          !effectiveQuery ||
+          (b.batch_number || "").toLowerCase().includes(effectiveQuery) ||
+          (b.expiry || b.expiry_date || "").includes(effectiveQuery)
+        );
+      const options = [];
+      // In purchase mode, if query is non-empty and doesn't exactly match an existing batch, offer "+ Add new batch"
+      const trimmedQuery = query.trim();
+      const exactMatch = regularBatches.some(
+        (b) => (b.batch_number || "").trim().toLowerCase() === trimmedQuery.toLowerCase()
+      );
+      if (isPurchase && trimmedQuery && !isExistingValue && !exactMatch) {
+        options.push({
+          is_new: true,
+          batch_number: trimmedQuery,
+          expiry: "",
+          expiry_date: "",
+          available_units: 0,
+        });
+      }
+      options.push(...filteredRegular);
+      // Always include unbatched/unassigned stock option below batches unless already used on another row
+      if (effectiveUnbatched && !isUnbatchedUsed) {
+        options.push(effectiveUnbatched);
+      }
+      return options;
+    };
+    const filtered = showDropdown ? buildFiltered() : EMPTY_OPTIONS;
 
-    // In purchase mode, if query is non-empty and doesn't exactly match an existing batch, offer "+ Add new batch"
-    const trimmedQuery = query.trim();
-    const exactMatch = regularBatches.some(
-      (b) => (b.batch_number || "").trim().toLowerCase() === trimmedQuery.toLowerCase()
-    );
-
-    if (
-      isPurchase &&
-      trimmedQuery &&
-      !isExistingValue &&
-      !exactMatch
-    ) {
-      filtered.push({
-        is_new: true,
-        batch_number: trimmedQuery,
-        expiry: "",
-        expiry_date: "",
-        available_units: 0,
-      });
-    }
-
-    filtered.push(...filteredRegular);
-
-    // Always include unbatched/unassigned stock option below batches unless already used on another row
-    if (effectiveUnbatched && !isUnbatchedUsed) {
-      filtered.push(effectiveUnbatched);
-    }
-
-    // Select-only (sale): no batches to pick and nothing selected yet is a
-    // clear disabled empty state, not a blank editable box.
-    const isEmptyDisabled = isSelectOnly && filtered.length === 0 && !value;
-
-    const selectedIndex = filtered.findIndex((b) =>
+    const findSelectedIndex = (options) => options.findIndex((b) =>
       b.is_unbatched
         ? !value ||
           value === "[Unbatched Stock]" ||
           value === "[Unassigned Stock]"
         : String(b.batch_number || "") === String(value || "")
     );
+    const selectedIndex = showDropdown ? findSelectedIndex(filtered) : -1;
+
+    // Select-only (sale): no batches to pick and nothing selected yet is a
+    // clear disabled empty state, not a blank editable box. Closed, a
+    // short-circuit existence check replaces the full filtered list
+    // (sale effectiveQuery is always "", so this is exact).
+    const hasAnyOption = showDropdown
+      ? filtered.length > 0
+      : Boolean(effectiveUnbatched && !isUnbatchedUsed) ||
+        regularBatches.some((b) => !usedBatches.includes(b.batch_number));
+    const isEmptyDisabled = isSelectOnly && !hasAnyOption && !value;
 
     const openDropdown = () => {
-      if (filtered.length === 0) return;
+      const options = showDropdown ? filtered : buildFiltered();
+      if (options.length === 0) return;
+      const selectedIndex = findSelectedIndex(options);
       setHighlightIndex(selectedIndex >= 0 ? selectedIndex : 0);
-      setShowDropdown(true);
+      openMenu();
     };
 
     const handleSelect = (batch) => {
@@ -174,6 +233,9 @@ const BatchSearchInput = forwardRef(
       if (wrapperRef.current && wrapperRef.current.contains(e.relatedTarget)) {
         return;
       }
+      // Close on blur: menus used to stay open on every row the
+      // operator passed through, stacking over the grid.
+      setShowDropdown(false);
       if (isPurchase) {
         const trimmed = query.trim();
         const currentVal = (value || "").trim();
@@ -290,7 +352,7 @@ const BatchSearchInput = forwardRef(
           onChange={(e) => {
             if (isSelectOnly) return;
             setQuery(e.target.value);
-            setShowDropdown(true);
+            openMenu();
             setHighlightIndex(0);
           }}
           onFocus={(e) => {
@@ -298,10 +360,10 @@ const BatchSearchInput = forwardRef(
               openDropdown();
             } else {
               e.target?.select?.();
-              setShowDropdown(true);
+              openMenu();
             }
           }}
-          onClick={() => (isSelectOnly ? openDropdown() : setShowDropdown(true))}
+          onClick={() => (isSelectOnly ? openDropdown() : openMenu())}
           onBlur={handleBlur}
           onKeyDown={handleKeyDown}
           title={query || undefined}
@@ -330,8 +392,11 @@ const BatchSearchInput = forwardRef(
         )}
         {showDropdown && filtered.length > 0 && (
           <div
-            className="absolute left-0 min-w-[240px] max-w-[320px] max-h-52 overflow-auto 
-                       border bg-white/95 dark:bg-slate-800/95 shadow-xl z-30 text-[11px] rounded-lg border-gray-200 dark:border-slate-600 backdrop-blur-md"
+            data-batch-placement={placement.direction}
+            style={{ maxHeight: placement.maxHeight }}
+            className={`absolute left-0 min-w-[240px] max-w-[320px] overflow-auto ${
+              placement.direction === "up" ? "bottom-full mb-1" : "top-full mt-1"
+            } border bg-white/95 dark:bg-slate-800/95 shadow-xl z-30 text-[11px] rounded-lg border-gray-200 dark:border-slate-600 backdrop-blur-md`}
           >
             <ul
               id={listboxId}
@@ -486,7 +551,19 @@ const BatchSearchInput = forwardRef(
       </div>
     );
   }
-);
+), (prev, next) =>
+  // Identity/scalar comparator: stable-callback callers (memo invoice
+  // rows) bail out; inline-callback callers simply re-render as before.
+  Object.is(prev.value, next.value) &&
+  Object.is(prev.batches, next.batches) &&
+  Object.is(prev.usedBatches, next.usedBatches) &&
+  Object.is(prev.onChange, next.onChange) &&
+  Object.is(prev.onKeyDown, next.onKeyDown) &&
+  Object.is(prev.placeholder, next.placeholder) &&
+  Object.is(prev.mode, next.mode) &&
+  Object.is(prev.allowNew, next.allowNew) &&
+  Object.is(prev.disabled, next.disabled) &&
+  Object.is(prev.readOnly, next.readOnly));
 
 BatchSearchInput.displayName = "BatchSearchInput";
 export default BatchSearchInput;
