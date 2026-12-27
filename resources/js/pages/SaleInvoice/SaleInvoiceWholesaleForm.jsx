@@ -2,8 +2,9 @@ import { useInvoiceErrors, InvoiceErrorSummary, InvoiceRowError } from "../../co
 import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
+import { ensureRowVisible, ensureRowVisibleSoon } from "@/utils/invoiceRowVisibility.js";
 // /src/pages/sales/SaleInvoiceWholesaleForm.jsx - True B2B Wholesale Sale Invoice Form
-import { lazy, Suspense, useEffect, useRef, useState, useMemo } from "react";
+import { lazy, Suspense, memo, useCallback, useEffect, useRef, useState, useMemo } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import axios from "axios";
 import { IconTrash as TrashIcon, IconPlus as PlusIcon, IconCheck as CheckIcon } from "@tabler/icons-react";
@@ -13,12 +14,16 @@ import TaxedItemChip from "../../components/TaxedItemChip.jsx";
 import BatchSearchInput from "../../components/BatchSearchInput.jsx";
 import CustomerSearch from "../../components/CustomerSearch.jsx";
 import DoctorSearch from "../../components/DoctorSearch.jsx";
-import { fetchBonusForLine } from "@/Formula/TradeScheme.js";
+import { evaluateTradeScheme } from "@/Formula/TradeScheme.js";
 import { recalcWholesaleItem, recalcFooter } from "../../Formula/SaleInvoice.js";
 import { mapDeskOrderToInvoiceRequest } from "../Bookers/orderRequestInvoiceItems.js";
 import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
+import DistributionInvoiceHeader from "@/components/distribution/DistributionInvoiceHeader.jsx";
+import ManagerPinModal from "@/components/distribution/ManagerPinModal.jsx";
+import { distributionSnapshotFromCustomer, isLicenceEnforceBlock } from "@/components/distribution/licenceStatus.js";
+import { useDistributionContext, useDistributionMasters } from "@/components/distribution/useDistribution.js";
 import { useInvoiceDraft } from "@/hooks/useInvoiceDraft.js";
 import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
 import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
@@ -26,6 +31,8 @@ import { invoiceBaseline, invoiceFormDirty } from "@/utils/dirtyFormGuardCore.js
 import { mergeProducts, productIndex, createProductSearchCache } from "@/utils/productSearchCore.js";
 import { applyOriginalAddBack, refreshRowsCurrentQuantity, isBatchListFresh } from "@/utils/batchStockFresh.js";
 import { focusSoon } from "@/utils/focusSoon.js";
+import { mappedRowBatches, computeUsedBatchesByRow, sameStringArray, sameProductValue } from "@/utils/invoiceRowCore.js";
+import useVirtualRows from "@/hooks/useVirtualRows.js";
 
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import InvoiceDraftIndicator from "@/components/InvoiceDraftIndicator.jsx";
@@ -61,6 +68,16 @@ const showChannelPriceToasts = (data) => {
       `Customer wholesale price${updated === 1 ? "" : "s"} updated for ${updated} item${updated === 1 ? "" : "s"}.`
     );
   }
+};
+// Module 3: scheme applied on save returns line tags; show them plainly.
+// (Product search modal is untouched — scheme resolves after save.)
+const showSchemeToasts = (data) => {
+  (data?.scheme_tags || []).forEach((tag) => {
+    toast.success(
+      `Scheme applied${tag.scheme_number ? ` ${tag.scheme_number}` : ""}: ${tag.label}`,
+      { duration: 7000 }
+    );
+  });
 };
 const InvoiceDraftsModal = lazy(() => import("@/components/InvoiceDraftsModal.jsx"));
 const PreShiftDrawerPromptModal = lazy(() => import("@/components/PreShiftDrawerPromptModal.jsx"));
@@ -109,6 +126,9 @@ const normalizeFormLoaded = (f) => {
       : (safe.total_receive ?? "");
   safe.cash_given = safe.cash_given ?? "";
   safe.payment_method = safe.payment_method ?? "cash";
+  safe.distribution_town_id = safe.distribution_town_id ?? "";
+  safe.distribution_area_id = safe.distribution_area_id ?? "";
+  safe.distribution_salesman_id = safe.distribution_salesman_id ?? "";
   safe.account_id = safe.account_id ?? null;
   safe.items = Array.isArray(safe.items)
     ? safe.items.map((it, idx) => {
@@ -180,6 +200,521 @@ const normalizeFormLoaded = (f) => {
     : [];
   return safe;
 };
+
+/* Perf (invoice hang at 100-300 rows, retail template): memoised
+ * wholesale/distribution invoice row. The row JSX is the previous
+ * inline map body verbatim (same DOM ids/classes/focus/select
+ * behaviour, batch select-only untouched); only the data it closed
+ * over became props. Untouched rows keep item identity
+ * (handleItemChange copies the array and replaces one row), the
+ * parent passes stable callbacks (latest-ref delegates), precomputed
+ * usedBatches/product lookup, WeakMap-cached batch lists
+ * (mappedRowBatches), and margin/cost scalars computed in the parent
+ * map for the rendered slice only, so a qty/price keystroke or a
+ * focused-row change re-renders only the edited row instead of all
+ * rows. products identity is compared strictly: a changed picker
+ * list must still reach every row's ProductSearchInput. */
+const ROW_INPUT_PROPS = { autoComplete: "off", autoCapitalize: "off", autoCorrect: "off", spellCheck: false };
+const zeroToEmpty = (v) => (v === 0 || v === "0" ? "" : (v ?? ""));
+const formatAvailBadge = (units, packSize) => {
+  if (units === "" || units === null || units === undefined) return "—";
+  const u = Number(units || 0);
+  const ps = Math.max(1, Number(packSize || 1));
+  if (ps > 1) {
+    const p = Math.floor(u / ps);
+    const rem = u % ps;
+    return rem > 0 ? `${p}P+${rem}U (${u})` : `${p}P (${u})`;
+  }
+  return String(u);
+};
+
+function wholesaleRowPropsEqual(prev, next) {
+  return (
+    prev.it === next.it &&
+    prev.i === next.i &&
+    prev.isDark === next.isDark &&
+    prev.rowId === next.rowId &&
+    prev.products === next.products &&
+    prev.batches === next.batches &&
+    prev.taxedProduct === next.taxedProduct &&
+    prev.liveMargin === next.liveMargin &&
+    prev.unitCost === next.unitCost &&
+    prev.invalidPrice === next.invalidPrice &&
+    prev.productRefs === next.productRefs &&
+    prev.batchRefs === next.batchRefs &&
+    prev.packQtyRefs === next.packQtyRefs &&
+    prev.unitQtyRefs === next.unitQtyRefs &&
+    prev.discRefs === next.discRefs &&
+    prev.packBonusRefs === next.packBonusRefs &&
+    prev.unitBonusRefs === next.unitBonusRefs &&
+    prev.packPriceRefs === next.packPriceRefs &&
+    prev.priceRefs === next.priceRefs &&
+    prev.removeRow === next.removeRow &&
+    prev.handleProductSelect === next.handleProductSelect &&
+    prev.handleBatchSelect === next.handleBatchSelect &&
+    prev.handleItemChange === next.handleItemChange &&
+    prev.addRow === next.addRow &&
+    prev.fetchProducts === next.fetchProducts &&
+    prev.onKeyNav === next.onKeyNav &&
+    prev.onFocusRow === next.onFocusRow &&
+    sameStringArray(prev.rowMessages, next.rowMessages) &&
+    sameStringArray(prev.usedBatches, next.usedBatches) &&
+    sameProductValue(prev.productValue, next.productValue)
+  );
+}
+
+export const WholesaleInvoiceRow = memo(function WholesaleInvoiceRow({
+  it, i, isDark, rowId, rowMessages, productValue, taxedProduct, products,
+  batches, usedBatches, liveMargin, unitCost, invalidPrice,
+  productRefs, batchRefs, packQtyRefs, unitQtyRefs, discRefs,
+  packBonusRefs, unitBonusRefs, packPriceRefs, priceRefs,
+  removeRow, handleProductSelect, handleBatchSelect, handleItemChange, addRow,
+  fetchProducts, onKeyNav, onFocusRow,
+}) {
+  const totalRowStockNeeded = Number(it.quantity || 0) + Number(it.bonus || 0);
+  const isOverStock = it.product_id && totalRowStockNeeded > Number(it.current_quantity || 0);
+  return (
+                        <tr
+                          id={rowId}
+                          data-vrow={i}
+                          data-row-index={i}
+                          onFocusCapture={() => onFocusRow(i)}
+                          aria-invalid={rowMessages.length > 0 || undefined}
+                          className={`invoice-repeater-row ${
+                            rowMessages.length ? "invoice-row-invalid" : ""
+                          } border-b ${isDark ? "border-slate-700/80" : "border-gray-100"}`}
+                        >
+                          <td className="invoice-cell-del text-center">
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              onClick={() => removeRow(i)}
+                              aria-label="Remove item"
+                              title="Remove item"
+                              className="sale-item-action sale-item-remove"
+                            >
+                              <TrashIcon aria-hidden="true" />
+                            </button>
+                          </td>
+                          <td
+                            data-label="Item #"
+                            className={`invoice-cell-index text-center font-semibold text-[11px] ${
+                              isDark ? "text-slate-400" : "text-gray-500"
+                            }`}
+                          >
+                            {i + 1}
+                          </td>
+
+                          {/* Product */}
+                          <td data-label="Product *" className="invoice-cell-product">
+                            <InvoiceRowError messages={rowMessages} />
+                            <div ref={(el) => (productRefs.current[i] = el)}>
+                              <ProductSearchInput
+                                value={productValue}
+                                onChange={(val) => handleProductSelect(i, val)}
+                                onKeyDown={(e) => onKeyNav(e, i, "product")}
+                                products={products}
+                                onRefreshProducts={fetchProducts}
+                                inputProps={ROW_INPUT_PROPS}
+                              />
+                            </div>
+                            <TaxedItemChip product={taxedProduct} />
+                            {it.price_source === "customer" && !it.is_custom_price && (
+                              <span className="mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-bold bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200">
+                                Customer price
+                              </span>
+                            )}
+                            {it.is_custom_price && Number(it.price) > 0 && (
+                              <span className="mt-1 ml-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-bold bg-blue-100 text-blue-900 dark:bg-blue-900/60 dark:text-blue-200">
+                                Your price — saved for this customer
+                              </span>
+                            )}
+                            {it.missing_wholesale_price && !(Number(it.price) > 0) && (
+                              <span className="mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-bold bg-red-100 text-red-800 dark:bg-red-900/60 dark:text-red-200">
+                                No wholesale price — enter price
+                              </span>
+                            )}
+                          </td>
+
+                          {/* Pack Size */}
+                          <td data-label="Pack Size" className="text-center">
+                            <input
+                              type="text"
+                              readOnly
+                              tabIndex={-1}
+                              value={it.pack_size ?? ""}
+                              placeholder="—"
+                              autoComplete="off"
+                              className="sale-readonly-field w-full h-7 rounded-md px-1 text-center font-mono"
+                            />
+                          </td>
+
+                          {/* Batch */}
+                          <td data-label="Batch">
+                            <div ref={(el) => (batchRefs.current[i] = el)}>
+                              <BatchSearchInput
+                                value={
+                                  it.batch_number
+                                    ? it.batch_number
+                                    : it.is_unbatched
+                                    ? "[Unbatched Stock]"
+                                    : ""
+                                }
+                                onChange={(val, batchObj) => handleBatchSelect(i, val, batchObj)}
+                                batches={batches}
+                                usedBatches={usedBatches}
+                                onKeyDown={(e) => onKeyNav(e, i, "batch")}
+                                inputProps={ROW_INPUT_PROPS}
+                              />
+                            </div>
+                          </td>
+
+                          {/* Expiry */}
+                          <td data-label="Expiry" className="text-center">
+                            <input
+                              type="text"
+                              value={it.expiry ? String(it.expiry).trim().slice(0, 10).replace(/^(\d{4})-(\d{2})(?:-\d{2})?$/, "$2/$1") : ""}
+                              title={it.expiry ? String(it.expiry).trim().slice(0, 10) : undefined}
+                              readOnly
+                              size={1}
+                              tabIndex={-1}
+                              placeholder="—"
+                              autoComplete="off"
+                              className="sale-readonly-field w-full min-w-0 h-7 rounded-md px-0.5 text-center font-mono text-[10.5px]"
+                            />
+                          </td>
+
+                          {/* Avail (P/U) */}
+                          <td data-label="Avail (P/U)" className="text-center">
+                            <input
+                              type="text"
+                              readOnly
+                              tabIndex={-1}
+                              value={formatAvailBadge(it.current_quantity, it.pack_size)}
+                              title={
+                                it.current_quantity
+                                  ? `${it.current_quantity} total units available`
+                                  : "Available stock"
+                              }
+                              placeholder="—"
+                              autoComplete="off"
+                              className="sale-readonly-field w-full h-7 rounded-md px-1 text-center font-mono text-[10px]"
+                            />
+                          </td>
+
+                          {/* Pack Qty */}
+                          <td data-label="Pack Qty" className="text-center">
+                            <input
+                              ref={(el) => (packQtyRefs.current[i] = el)}
+                              type="text"
+                              name="pack_quantity"
+                              inputMode="decimal"
+                              placeholder="0"
+                              value={zeroToEmpty(it.pack_quantity)}
+                              onChange={(e) =>
+                                handleItemChange(i, "pack_quantity", e.target.value)
+                              }
+                              autoComplete="off"
+                              className={`w-full h-7 border rounded-md px-1.5 text-center font-bold ${
+                                isDark
+                                  ? "bg-slate-700 border-slate-500 text-slate-100"
+                                  : "bg-white border-gray-300 text-gray-900"
+                              } ${isOverStock ? "!border-red-500 ring-1 ring-red-400" : ""}`}
+                              onKeyDown={(e) => onKeyNav(e, i, "pack_quantity")}
+                              onFocus={(e) => e.target.select()}
+                            />
+                          </td>
+
+                          {/* Unit Qty */}
+                          <td data-label="Unit Qty" className="text-center">
+                            <input
+                              ref={(el) => (unitQtyRefs.current[i] = el)}
+                              type="text"
+                              name="unit_quantity"
+                              inputMode="numeric"
+                              placeholder="0"
+                              value={zeroToEmpty(it.unit_quantity)}
+                              onChange={(e) =>
+                                handleItemChange(i, "unit_quantity", e.target.value)
+                              }
+                              autoComplete="off"
+                              className={`w-full h-7 border rounded-md px-1.5 text-center font-bold ${
+                                isDark
+                                  ? "bg-slate-700 border-slate-500 text-slate-100"
+                                  : "bg-white border-gray-300 text-gray-900"
+                              } ${isOverStock ? "!border-red-500 ring-1 ring-red-400" : ""}`}
+                              onKeyDown={(e) => onKeyNav(e, i, "unit_quantity")}
+                              onFocus={(e) => e.target.select()}
+                            />
+                          </td>
+
+                          {/* Disc % (Next to Quantity) */}
+                          <td data-label="Disc %" className="text-center">
+                            <input
+                              ref={(el) => (discRefs.current[i] = el)}
+                              type="text"
+                              name="item_discount_percentage"
+                              inputMode="decimal"
+                              placeholder="0"
+                              value={zeroToEmpty(it.item_discount_percentage)}
+                              onChange={(e) =>
+                                handleItemChange(i, "item_discount_percentage", e.target.value)
+                              }
+                              onBlur={(e) => {
+                                const v = e.target.value;
+                                if (v !== "" && v !== "-" && v !== "-.") {
+                                  const num = Number(v);
+                                  if (Number.isFinite(num)) {
+                                    handleItemChange(
+                                      i,
+                                      "item_discount_percentage",
+                                      num.toFixed(2)
+                                    );
+                                  }
+                                }
+                              }}
+                              autoComplete="off"
+                              className={`w-full h-7 border rounded-md px-1.5 text-center ${
+                                isDark
+                                  ? "bg-slate-700 border-slate-500 text-slate-100"
+                                  : "bg-white border-gray-300 text-gray-900"
+                              }`}
+                              onKeyDown={(e) => onKeyNav(e, i, "disc")}
+                              onFocus={(e) => e.target.select()}
+                            />
+                          </td>
+
+                          {/* Pack Bonus */}
+                          <td data-label="Pack Bonus" className="text-center">
+                            <input
+                              ref={(el) => (packBonusRefs.current[i] = el)}
+                              type="text"
+                              name="pack_bonus"
+                              inputMode="decimal"
+                              placeholder="0"
+                              value={zeroToEmpty(it.pack_bonus)}
+                              onChange={(e) => handleItemChange(i, "pack_bonus", e.target.value)}
+                              autoComplete="off"
+                              className={`w-full h-7 border rounded-md px-1.5 text-center font-semibold ${
+                                Number(it.pack_bonus || 0) > 0
+                                  ? isDark
+                                    ? "bg-emerald-950/60 border-emerald-500 text-emerald-300"
+                                    : "bg-emerald-50 border-emerald-400 text-emerald-800"
+                                  : isDark
+                                  ? "bg-slate-700 border-slate-500 text-slate-100"
+                                  : "bg-white border-gray-300 text-gray-900"
+                              } ${isOverStock ? "!border-red-500 ring-1 ring-red-400" : ""}`}
+                              onKeyDown={(e) => onKeyNav(e, i, "pack_bonus")}
+                              onFocus={(e) => e.target.select()}
+                            />
+                          </td>
+
+                          {/* Unit Bonus */}
+                          <td data-label="Unit Bonus" className="text-center">
+                            <input
+                              ref={(el) => (unitBonusRefs.current[i] = el)}
+                              type="text"
+                              name="unit_bonus"
+                              inputMode="numeric"
+                              placeholder="0"
+                              value={zeroToEmpty(it.unit_bonus)}
+                              onChange={(e) => handleItemChange(i, "unit_bonus", e.target.value)}
+                              autoComplete="off"
+                              className={`w-full h-7 border rounded-md px-1.5 text-center font-semibold ${
+                                Number(it.unit_bonus || 0) > 0
+                                  ? isDark
+                                    ? "bg-emerald-950/60 border-emerald-500 text-emerald-300"
+                                    : "bg-emerald-50 border-emerald-400 text-emerald-800"
+                                  : isDark
+                                  ? "bg-slate-700 border-slate-500 text-slate-100"
+                                  : "bg-white border-gray-300 text-gray-900"
+                              } ${isOverStock ? "!border-red-500 ring-1 ring-red-400" : ""}`}
+                              onKeyDown={(e) => onKeyNav(e, i, "unit_bonus")}
+                              onFocus={(e) => e.target.select()}
+                            />
+                          </td>
+
+                          {/* Total Billed Units (Read-Only) */}
+                          <td data-label="Total Units" className="text-center">
+                            <input
+                              type="text"
+                              readOnly
+                              tabIndex={-1}
+                              value={
+                                Number(it.quantity || 0) > 0
+                                  ? `${it.quantity}${
+                                      Number(it.bonus || 0) > 0 ? `+${it.bonus}` : ""
+                                    }`
+                                  : ""
+                              }
+                              placeholder="0"
+                              title={
+                                Number(it.bonus || 0) > 0
+                                  ? `${it.quantity} billed units + ${it.bonus} bonus units = ${
+                                      Number(it.quantity || 0) + Number(it.bonus || 0)
+                                    } total stock units`
+                                  : "Total billed units"
+                              }
+                              className="sale-readonly-field w-full h-7 rounded-md px-1 text-center font-mono font-bold text-[10.5px]"
+                            />
+                          </td>
+
+                          {/* Pack Wholesale Price (Editable) */}
+                          <td data-label="Pack Price *" className="text-center">
+                            <div className="relative">
+                              <input
+                                ref={(el) => (packPriceRefs.current[i] = el)}
+                                type="text"
+                                name="pack_price"
+                                aria-label={`Row ${i + 1} pack price (editable)`}
+                                data-testid="wholesale-pack-price"
+                                inputMode="decimal"
+                                placeholder="0.00"
+                                value={zeroToEmpty(it.pack_price)}
+                                onChange={(e) =>
+                                  handleItemChange(i, "pack_price", e.target.value)
+                                }
+                                onBlur={(e) => {
+                                  const v = e.target.value;
+                                  if (v !== "") {
+                                    const num = Number(v);
+                                    if (Number.isFinite(num)) {
+                                      handleItemChange(i, "pack_price", num.toFixed(2));
+                                    }
+                                  }
+                                }}
+                                autoComplete="off"
+                                title={
+                                  it.price_source === "customer" && !it.is_custom_price
+                                    ? "Customer price — remembered rate for this customer. Click and type to change it; the new rate is saved for this customer."
+                                    : it.is_custom_price
+                                      ? "Your wholesale pack rate — will be saved for this customer on save"
+                                      : "Editable wholesale pack price — type your own rate; saved for this customer on save"
+                                }
+                                className={`wholesale-price-input w-full h-8 border-2 rounded-md pl-1.5 pr-5 text-right font-mono text-[13px] font-bold ${
+                                  it.is_custom_price
+                                    ? isDark
+                                      ? "bg-amber-950/40 border-amber-500/80 text-amber-200"
+                                      : "bg-amber-50/70 border-amber-400 text-amber-900"
+                                    : isDark
+                                    ? "bg-slate-700 border-slate-500 text-slate-100"
+                                    : "bg-white border-gray-300 text-gray-900"
+                                } ${
+                                  invalidPrice
+                                    ? "!border-red-500 ring-1 ring-red-400"
+                                    : ""
+                                }`}
+                                onKeyDown={(e) => onKeyNav(e, i, "pack_price")}
+                                onFocus={(e) => e.target.select()}
+                              />
+                              <span aria-hidden="true" className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-[11px] opacity-60">✎</span>
+                            </div>
+                          </td>
+
+                          {/* Unit Wholesale Price (Editable) */}
+                          <td data-label="Unit Price *" className="text-center">
+                            <div className="relative">
+                            <input
+                              ref={(el) => (priceRefs.current[i] = el)}
+                              type="text"
+                              name="price"
+                              aria-label={`Row ${i + 1} unit price (editable)`}
+                              data-testid="wholesale-unit-price"
+                              title={
+                                it.price_source === "customer" && !it.is_custom_price
+                                  ? "Customer price — remembered rate for this customer. Click and type to change it; the new rate is saved for this customer."
+                                  : it.is_custom_price
+                                    ? "Your wholesale unit rate — will be saved for this customer on save"
+                                    : "Editable wholesale unit price — type your own rate; saved for this customer on save"
+                              }
+                              inputMode="decimal"
+                              placeholder="0.00"
+                              value={zeroToEmpty(it.price)}
+                              onChange={(e) => handleItemChange(i, "price", e.target.value)}
+                              onBlur={(e) => {
+                                const v = e.target.value;
+                                if (v !== "") {
+                                  const num = Number(v);
+                                  if (Number.isFinite(num)) {
+                                    handleItemChange(i, "price", num.toFixed(2));
+                                  }
+                                }
+                              }}
+                              autoComplete="off"
+                              className={`wholesale-price-input w-full h-8 border-2 rounded-md pl-1.5 pr-5 text-right font-mono text-[13px] font-bold ${
+                                it.is_custom_price
+                                  ? isDark
+                                    ? "bg-amber-950/40 border-amber-500/80 text-amber-200"
+                                    : "bg-amber-50/70 border-amber-400 text-amber-900"
+                                  : isDark
+                                  ? "bg-slate-700 border-slate-500 text-slate-100"
+                                  : "bg-white border-gray-300 text-gray-900"
+                              } ${
+                                invalidPrice ? "!border-red-500 ring-1 ring-red-400" : ""
+                              }`}
+                              onKeyDown={(e) => onKeyNav(e, i, "price")}
+                              onFocus={(e) => e.target.select()}
+                            />
+                            <span aria-hidden="true" className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-[11px] opacity-60">✎</span>
+                            </div>
+                          </td>
+
+                          {/* Live Margin % (Read-Only) */}
+                          <td data-label="Margin %" className="text-center">
+                            {(() => {
+                              const liveMrg = liveMargin;
+                              const isNeg = liveMrg !== null && liveMrg < 0;
+                              return (
+                                <input
+                                  type="text"
+                                  readOnly
+                                  tabIndex={-1}
+                                  value={liveMrg !== null ? `${liveMrg}%` : ""}
+                                  placeholder="—"
+                                  title={
+                                    liveMrg !== null
+                                      ? `Margin from Avg Cost (${unitCost.toFixed(2)}/unit): ${liveMrg}%`
+                                      : "Margin %"
+                                  }
+                                  className={`sale-readonly-field w-full h-7 rounded-md px-1 text-center font-mono font-bold text-[10.5px] ${
+                                    isNeg
+                                      ? "!bg-red-100 dark:!bg-red-950/80 !text-red-700 dark:!text-red-300 !border-red-500"
+                                      : liveMrg !== null
+                                      ? "!text-emerald-700 dark:!text-emerald-300"
+                                      : ""
+                                  }`}
+                                />
+                              );
+                            })()}
+                          </td>
+
+                          {/* Sub Total */}
+                          <td data-label="Sub Total" className="invoice-cell-subtotal text-center">
+                            <input
+                              type="text"
+                              readOnly
+                              tabIndex={-1}
+                              value={it.sub_total ?? ""}
+                              placeholder="0.00"
+                              autoComplete="off"
+                              className="sale-readonly-field sale-subtotal-field w-full h-7 rounded-md px-2 text-right font-mono"
+                            />
+                          </td>
+
+                          <td className="invoice-cell-add text-center">
+                            <button
+                              type="button"
+                              onClick={addRow}
+                              aria-label="Add item"
+                              title="Add item"
+                              className="sale-item-action sale-item-add"
+                            >
+                              <PlusIcon aria-hidden="true" />
+                            </button>
+                          </td>
+                        </tr>
+  );
+}, wholesaleRowPropsEqual);
 
 export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   const formArrowRef = useFormArrowNavigation(); // header fields only; grid/pickers keep their arrows
@@ -271,6 +806,9 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     cash_given: "",
     payment_method: "cash",
     account_id: null,
+    distribution_town_id: "",
+    distribution_area_id: "",
+    distribution_salesman_id: "",
     items: [createEmptyRow()],
   });
   const invoiceErrors = useInvoiceErrors(form.items);
@@ -305,6 +843,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   const [expiredOverridePrompt, setExpiredOverridePrompt] = useState(null);
   const [rxPrompt, setRxPrompt] = useState(null);
   const [clinicalPrompt, setClinicalPrompt] = useState(null);
+  const [licencePinPrompt, setLicencePinPrompt] = useState(null);
   const originalInvoiceMetaRef = useRef(null);
   const orderRequestIdRef = useRef(null);
   const navigate = useNavigate();
@@ -340,6 +879,9 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         cash_given: "",
         payment_method: "cash",
         account_id: null,
+        distribution_town_id: "",
+        distribution_area_id: "",
+        distribution_salesman_id: "",
         items: [createEmptyRow()],
       })
     );
@@ -388,6 +930,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
           setTimeout(tryFocus, 50);
         }
       };
+      virtualRows.ensureIndex(lastIdx);
       setTimeout(tryFocus, 60);
     },
   });
@@ -407,7 +950,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     if (!row?.product_id) return 0;
     const productObj =
       productDataCache[row.product_id] ||
-      products.find((p) => String(p?.id ?? "") === String(row.product_id ?? "")) ||
+      productIndex(products).get(String(row.product_id ?? "")) ||
       row.product ||
       {};
     const packSize = Math.max(1, Number(row.pack_size || productObj?.pack_size || 1));
@@ -461,7 +1004,13 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         nextInvalid[idx] = true;
       }
     });
-    setInvalidPriceRows(nextInvalid);
+    setInvalidPriceRows((prev) => {
+      const prevKeys = Object.keys(prev);
+      const nextKeys = Object.keys(nextInvalid);
+      return prevKeys.length === nextKeys.length && nextKeys.every((k) => prev[k])
+        ? prev
+        : nextInvalid;
+    });
 
     const activeRow =
       form.items[focusedRowIndex]?.product_id
@@ -505,6 +1054,10 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     return invoiceErrors.showMessage(WHOLESALE_CUSTOMER_REQUIRED);
   };
   const itemsScrollRef = useRef(null);
+  const itemsTbodyRef = useRef(null);
+  // Windowed grid above 70 rows (300-row distributor invoices):
+  // slice render + spacer rows, focus kept inside the mounted window.
+  const virtualRows = useVirtualRows({ count: form.items.length, containerRef: itemsScrollRef, tbodyRef: itemsTbodyRef, estimatedRowHeight: 45 });
 
   /* -------- effects -------- */
   useEffect(() => {
@@ -634,16 +1187,61 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
 
   // Trade scheme auto-apply: re-evaluate the bonus when a row's product or
   // quantity changes. Manual bonus edits set is_custom_bonus so they are kept.
+  // Perf: the active-lookup response (schemes list) is cached per
+  // product+customer+date+sale_type for the life of the form — quantity
+  // keystrokes re-evaluate locally via evaluateTradeScheme instead of
+  // refetching per keystroke (identical params/evaluation to
+  // fetchBonusForLine; failures are evicted, never cached). A per-row
+  // sequence token drops stale results when qty/product changes again
+  // before an earlier lookup resolves.
+  const schemeLookupCacheRef = useRef(new Map());
+  const schemeSeqRef = useRef({});
+  const fetchBonusCached = async (line, productObj) => {
+    const key = [line.product_id, line.customer_id ?? "", String(line.date || "").slice(0, 10), line.sale_type || ""].join("|");
+    let pending = schemeLookupCacheRef.current.get(key);
+    if (!pending) {
+      const params = { product_id: line.product_id };
+      if (line.customer_id) params.customer_id = line.customer_id;
+      if (line.date) params.date = String(line.date).slice(0, 10);
+      if (line.sale_type) params.sale_type = line.sale_type;
+      pending = axios
+        .get("/api/trade-schemes/active-lookup", { params })
+        .then(({ data }) => (Array.isArray(data?.schemes) ? data.schemes : []));
+      if (schemeLookupCacheRef.current.size >= 500) {
+        schemeLookupCacheRef.current.delete(schemeLookupCacheRef.current.keys().next().value);
+      }
+      schemeLookupCacheRef.current.set(key, pending);
+      pending.catch(() => {
+        if (schemeLookupCacheRef.current.get(key) === pending) schemeLookupCacheRef.current.delete(key);
+      });
+    }
+    try {
+      const schemes = await pending;
+      return evaluateTradeScheme(line, schemes, productObj, { sale_type: line.sale_type });
+    } catch (err) {
+      return {
+        matched: false, scheme_id: null, scheme_name: null,
+        pack_bonus: "", unit_bonus: "", bonus: "",
+        error: err?.response?.data?.message || err?.message || "Failed to load trade schemes.",
+      };
+    }
+  };
   const applySchemeToRow = async (index, row) => {
     if (!row?.product_id || row.is_custom_bonus) return;
-    const result = await fetchBonusForLine(
+    const seq = (schemeSeqRef.current[index] || 0) + 1;
+    schemeSeqRef.current[index] = seq;
+    const result = await fetchBonusCached(
       { ...row, customer_id: form.customer_id, date: form.date, sale_type: "wholesale" },
       productDataCache[row.product_id] || null
     );
     if (result?.error) return;
+    if (schemeSeqRef.current[index] !== seq) return; // superseded by a newer edit
     setForm((prev) => {
       const items = [...prev.items];
       if (!items[index] || items[index].is_custom_bonus) return prev;
+      // Row removed/replaced while the lookup was in flight: never land
+      // one product's bonus on another product's row.
+      if (String(items[index].product_id ?? "") !== String(row.product_id ?? "")) return prev;
       items[index] = {
         ...items[index],
         pack_bonus: result.pack_bonus ?? "",
@@ -675,22 +1273,14 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     return value.slice(0, -1);
   };
   const eqId = (a, b) => String(a ?? "") === String(b ?? "");
-  const zeroToEmpty = (v) => (v === 0 || v === "0" ? "" : (v ?? ""));
-
-  const formatAvailBadge = (units, packSize) => {
-    if (units === "" || units === null || units === undefined) return "—";
-    const u = Number(units || 0);
-    const ps = Math.max(1, Number(packSize || 1));
-    if (ps > 1) {
-      const p = Math.floor(u / ps);
-      const rem = u % ps;
-      return rem > 0 ? `${p}P+${rem}U (${u})` : `${p}P (${u})`;
-    }
-    return String(u);
-  };
+  // zeroToEmpty / formatAvailBadge hoisted to module level (memo row).
 
   const { isDark, theme } = useTheme();
   const { isPharmacy, rxEnforcementMode, loyalty: loyaltySettings, advanceTax: advanceTaxSettings } = useSaleSystem();
+  const distribution = useDistributionContext();
+  const distributionMode = distribution.hasDistribution;
+  const { towns: distributionTowns, salesmen: distributionSalesmen } =
+    useDistributionMasters(distributionMode);
   const [loyaltyRedeemPoints, setLoyaltyRedeemPoints] = useState(0);
   // Advance tax u/s 236H: per-bill mode override (null = Settings default).
   const [advanceTaxModeOverride, setAdvanceTaxModeOverride] = useState(null);
@@ -1046,6 +1636,9 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         return exists ? prev : [res.data.customer, ...prev];
       });
     }
+    if (distributionMode && loaded.customer_id && !loaded.distribution_town_id && !loaded.distribution_salesman_id) {
+      Object.assign(loaded, distributionSnapshotFromCustomer(res.data?.customer || loadedCustomer));
+    }
     const tr = Math.round(Number(loaded?.total_receive ?? 0));
     const tt = Math.round(Number(loaded?.total ?? 0));
     const shouldSync = loaded?.invoice_type !== "credit" || loaded?.total_receive === "" || tr === tt;
@@ -1262,6 +1855,13 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         ...prev,
         customer_id: customerId,
         ...(autoDueDate ? { due_date: autoDueDate } : {}),
+        // Distribution snapshot: town/area/salesman auto-filled from the
+        // customer, editable in the header before saving.
+        ...(distributionMode
+          ? customerId
+            ? distributionSnapshotFromCustomer(cust)
+            : { distribution_town_id: "", distribution_area_id: "", distribution_salesman_id: "" }
+          : {}),
       };
       if (customerId) {
         fetchCustomerWholesalePrices(customerId);
@@ -1295,6 +1895,32 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       setCustomerCreditSummary(null);
     }
   }, [form.customer_id]);
+
+  const distributionEnrichedRef = useRef(new Set());
+  useEffect(() => {
+    if (!distributionMode || !form.customer_id) return;
+    const cust = (customers || []).find((c) => String(c.id) === String(form.customer_id));
+    if (!cust || distributionEnrichedRef.current.has(String(form.customer_id))) return;
+    if (cust.drug_licence_no !== undefined || cust.registration_no !== undefined || cust.town_id !== undefined) return;
+    distributionEnrichedRef.current.add(String(form.customer_id));
+    axios
+      .get(`/api/customers/${form.customer_id}`)
+      .then(({ data }) => {
+        const full = data?.customer || data;
+        if (!full?.id) return;
+        setCustomers((prev) =>
+          prev.map((c) => (String(c.id) === String(full.id) ? { ...c, ...full } : c))
+        );
+        setForm((prev) =>
+          String(prev.customer_id) === String(full.id) &&
+          !prev.distribution_town_id && !prev.distribution_salesman_id
+            ? { ...prev, ...distributionSnapshotFromCustomer(full) }
+            : prev
+        );
+      })
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [distributionMode, form.customer_id, customers]);
 
   useEffect(() => {
     if (form.invoice_type === "credit" && form.customer_id && !form.due_date && form.date) {
@@ -1389,6 +2015,11 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       }
 
       const row = recalcWholesaleItem(currentRow, field);
+      // Manual bonus edit: mark custom in the same update (was a second
+      // setForm) so scheme auto-apply never overwrites it.
+      if (field === "pack_bonus" || field === "unit_bonus" || field === "bonus") {
+        row.is_custom_bonus = true;
+      }
 
       items[index] = row;
       let updated = recalcFooter({ ...prev, items }, "items");
@@ -1401,12 +2032,6 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     if (field === "product_id" || field === "pack_quantity" || field === "unit_quantity" || field === "quantity") {
       const row = { ...(form.items[index] || {}), [field]: value };
       applySchemeToRow(index, row);
-    } else if (field === "pack_bonus" || field === "unit_bonus" || field === "bonus") {
-      setForm((prev) => {
-        const items = [...prev.items];
-        if (items[index]) items[index] = { ...items[index], is_custom_bonus: true };
-        return { ...prev, items };
-      });
     }
   }
 
@@ -1427,6 +2052,22 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       }
       return next;
     });
+    // New last row must be fully visible (above sticky footer).
+    // form.items.length (pre-append) is the new row's index: mount its
+    // virtual window, then reveal the real row (never a spacer tr).
+    virtualRows.ensureIndex(form.items.length);
+    setTimeout(() => {
+      const c = itemsScrollRef.current;
+      if (!c) return;
+      virtualRows.ensureIndex(form.items.length);
+      const reveal = (attempt) => {
+        const row = c.querySelector(`tbody tr[data-row-index="${form.items.length}"]`);
+        if (row) ensureRowVisibleSoon(c, row, { footerSelector: "#wholesale-summary-footer" });
+        else if (attempt < 5) requestAnimationFrame(() => reveal(attempt + 1));
+      };
+      requestAnimationFrame(() => reveal(0));
+    }, 60);
+
   };
 
   const removeRow = (i) => {
@@ -2266,6 +2907,16 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       }),
     };
     delete payload.cash_given;
+    if (distributionMode) {
+      for (const field of ["distribution_town_id", "distribution_area_id", "distribution_salesman_id"]) {
+        const v = form[field];
+        payload[field] = v === "" || v === null || v === undefined ? null : Number(v);
+      }
+    } else {
+      delete payload.distribution_town_id;
+      delete payload.distribution_area_id;
+      delete payload.distribution_salesman_id;
+    }
     if (!saleId && prescriptionIdsRef.current.length) {
       payload.prescription_upload_ids = [...prescriptionIdsRef.current];
     }
@@ -2286,8 +2937,10 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
           try {
             localStorage.setItem("accounts_sync", String(Date.now()));
           } catch {}
-          toast.success("Wholesale invoice updated");
+          toast.success(distributionMode ? "Distribution invoice updated" : "Wholesale invoice updated");
           showChannelPriceToasts(res?.data);
+            showSchemeToasts(res?.data);
+          showSchemeToasts(res?.data);
           if (res?.data?.rx_warning) toast(res.data.rx_warning.message, { icon: "⚠️", duration: 6000 });
           if (res?.data?.clinical_warning) toast(clinicalWarningText(res.data), { icon: "⚠️", duration: 9000 });
           guard.allowLeave(); if (onSuccess) onSuccess(res.data, id);
@@ -2328,7 +2981,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
               { duration: 6000 }
             );
           } else {
-            toast.success("Wholesale invoice created");
+            toast.success(distributionMode ? "Distribution invoice created" : "Wholesale invoice created");
             showChannelPriceToasts(res?.data);
             if (res?.data?.loyalty && (res.data.loyalty.earned > 0 || res.data.loyalty.redeemed > 0)) {
               toast.success(
@@ -2359,6 +3012,17 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
           else invoiceErrors.showMessage("Missing invoice ID from server response.");
         }
       } catch (err) {
+        if (distributionMode && isLicenceEnforceBlock(err)) {
+          // Licence/NTN Enforce: manager PIN retries the same payload;
+          // nothing was saved yet.
+          setLicencePinPrompt({
+            isOpen: true,
+            message: err.response.data.message,
+            execute: (pinFields = {}) =>
+              executeSave({ ...dataPayload, ...(pinFields || {}) }, updateDrawer),
+          });
+          return;
+        }
         if (isClinicalOverrideBlock(err)) {
           // Gap #6: clinical checks (enforce) blocked the sale — manager
           // override retries the same payload; nothing was sold yet.
@@ -2479,22 +3143,8 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   const scrollTargetIntoItemsView = (node) => {
     const container = itemsScrollRef.current;
     if (!container || !node) return;
-
     const target = node.closest?.("tr") || node;
-    const head = container.querySelector("thead");
-    const headH = head ? head.getBoundingClientRect().height : 0;
-
-    const targetTop = target.offsetTop;
-    const targetBottom = targetTop + target.offsetHeight;
-
-    const viewTop = container.scrollTop;
-    const viewBottom = viewTop + container.clientHeight;
-
-    if (targetTop < viewTop + headH + 4) {
-      container.scrollTop = Math.max(targetTop - headH - 4, 0);
-    } else if (targetBottom > viewBottom - 4) {
-      container.scrollTop = targetBottom - container.clientHeight + 4;
-    }
+    ensureRowVisible(container, target, { footerSelector: "#wholesale-summary-footer" });
   };
 
   // --- keyboard nav (Wholesale: product -> batch -> pack_quantity -> unit_quantity -> disc -> pack_bonus -> unit_bonus -> pack_price -> price) ---
@@ -2509,7 +3159,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     "pack_price",
     "price",
   ];
-  const focusCell = (row, col) => {
+  const focusCell = (row, col, depth = 0) => {
     const map = {
       product: productRefs,
       batch: batchRefs,
@@ -2522,7 +3172,14 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       disc: discRefs,
     };
     const ref = map[col]?.current?.[row];
-    if (!ref) return null;
+    if (!ref) {
+      // Virtualized grid: target row not mounted — shift the window to
+      // it, then focus once it commits (focusSoon retry mechanism).
+      if (depth < 3 && virtualRows.ensureIndex(row)) {
+        focusSoon(() => focusCell(row, col, depth + 1));
+      }
+      return null;
+    }
     const input = ref.querySelector?.("input") || ref;
     if (input?.focus) {
       input.focus();
@@ -2593,6 +3250,26 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     }
   };
 
+  /* Perf: stable row callbacks. The handlers close over the latest
+   * form/products state, so the memoised rows receive useCallback
+   * delegates that always call the current render's handler via a
+   * ref — identical behaviour, stable identity. */
+  const rowHandlersRef = useRef({});
+  rowHandlersRef.current = {
+    removeRow, handleProductSelect, handleBatchSelect, handleItemChange,
+    addRow, fetchProducts, onKeyNav,
+  };
+  const onRemoveRow = useCallback((i) => rowHandlersRef.current.removeRow(i), []);
+  const onProductSelect = useCallback((i, val) => rowHandlersRef.current.handleProductSelect(i, val), []);
+  const onBatchSelect = useCallback((i, val, batchObj) => rowHandlersRef.current.handleBatchSelect(i, val, batchObj), []);
+  const onItemChange = useCallback((i, field, value) => rowHandlersRef.current.handleItemChange(i, field, value), []);
+  const onAddRow = useCallback(() => rowHandlersRef.current.addRow(), []);
+  const onRefreshProducts = useCallback((q, opts) => rowHandlersRef.current.fetchProducts(q, opts), []);
+  const onRowKeyNav = useCallback((e, row, col) => rowHandlersRef.current.onKeyNav(e, row, col), []);
+  const onFocusRow = useCallback((i) => setFocusedRowIndex(i), []);
+  const usedBatchesByRow = useMemo(() => computeUsedBatchesByRow(form.items), [form.items]);
+  const productsById = productIndex(products);
+
   /* ===================== R E N D E R ===================== */
   const selectedCustomer = (customers || []).find(
     (c) => String(c.id) === String(form.customer_id)
@@ -2651,7 +3328,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
               <div>
                 <div className="flex items-center gap-2">
                   <h2 className="text-lg font-extrabold tracking-wide text-white leading-none">
-                    Wholesale Invoice
+                    {distributionMode ? "Distribution Invoice" : "Wholesale Invoice"}
                   </h2>
                   <span
                     className="px-2 py-0.5 rounded-md text-[9px] font-bold tracking-widest text-white"
@@ -2672,7 +3349,9 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                   </span>
                 </div>
                 <p className="text-[11px] text-white/85 mt-0.5">
-                  Named customer required · Pack &amp; Unit price editable on every line · Alt+S save · Enter = next field
+                  {distributionMode
+                    ? "Salesman and town remembered on every bill · Products added with the existing product search · Alt+S save"
+                    : "Named customer required · Pack & Unit price editable on every line · Alt+S save · Enter = next field"}
                 </p>
               </div>
             </div>
@@ -2781,7 +3460,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                   }`}
                 >
                   <label className="flex items-center justify-between text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5">
-                    <span>Wholesale Customer * — named (no Walk-In)</span>
+                    <span>{distributionMode ? "Distribution Customer * — named (no Walk-In)" : "Wholesale Customer * — named (no Walk-In)"}</span>
                     {customPricesCount > 0 && (
                       <span className="text-[9px] font-bold text-emerald-600 dark:text-emerald-400">
                         {customPricesCount} Contracted Rate{customPricesCount === 1 ? "" : "s"}
@@ -2975,6 +3654,21 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                   </div>
                 )}
 
+                {distributionMode && (
+                  <div className="col-span-full">
+                    <DistributionInvoiceHeader
+                      customer={selectedCustomer}
+                      value={form}
+                      onChange={(patch) => setForm((prev) => ({ ...prev, ...patch }))}
+                      towns={distributionTowns}
+                      salesmen={distributionSalesmen}
+                      licenceMode={distribution.licenceMode}
+                      warnDays={distribution.warnDays}
+                      doctorLabel={distribution.doctorLabel}
+                    />
+                  </div>
+                )}
+
                 {/* Row 2: Remarks + Items & Units Counter */}
                 <div className="col-span-2 sm:col-span-4 lg:col-span-10">
                   <label className="block text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5">
@@ -3154,484 +3848,44 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                       <th className="w-6 text-center">+</th>
                     </tr>
                   </thead>
-                  <tbody className="[&>tr>td]:py-1.5 [&>tr>td]:px-1">
-                    {form.items.map((it, i) => {
-                      const totalRowStockNeeded =
-                        Number(it.quantity || 0) + Number(it.bonus || 0);
-                      const isOverStock =
-                        it.product_id &&
-                        totalRowStockNeeded > Number(it.current_quantity || 0);
-                      return (
-                        <tr
-                          key={it.id}
-                          id={invoiceErrors.rowId(i)}
-                          onFocusCapture={() => setFocusedRowIndex(i)}
-                          aria-invalid={invoiceErrors.rowMessages(i).length > 0 || undefined}
-                          className={`invoice-repeater-row ${
-                            invoiceErrors.rowMessages(i).length ? "invoice-row-invalid" : ""
-                          } border-b ${isDark ? "border-slate-700/80" : "border-gray-100"}`}
-                        >
-                          <td className="invoice-cell-del text-center">
-                            <button
-                              type="button"
-                              tabIndex={-1}
-                              onClick={() => removeRow(i)}
-                              aria-label="Remove item"
-                              title="Remove item"
-                              className="sale-item-action sale-item-remove"
-                            >
-                              <TrashIcon aria-hidden="true" />
-                            </button>
-                          </td>
-                          <td
-                            data-label="Item #"
-                            className={`invoice-cell-index text-center font-semibold text-[11px] ${
-                              isDark ? "text-slate-400" : "text-gray-500"
-                            }`}
-                          >
-                            {i + 1}
-                          </td>
-
-                          {/* Product */}
-                          <td data-label="Product *" className="invoice-cell-product">
-                            <InvoiceRowError messages={invoiceErrors.rowMessages(i)} />
-                            <div ref={(el) => (productRefs.current[i] = el)}>
-                              <ProductSearchInput
-                                value={
-                                  productIndex(products).get(String(it.product_id)) ||
-                                  it.product ||
-                                  (it.product_name
-                                    ? { id: it.product_id, name: it.product_name }
-                                    : it.product_id)
-                                }
-                                onChange={(val) => handleProductSelect(i, val)}
-                                onKeyDown={(e) => onKeyNav(e, i, "product")}
-                                products={products}
-                                onRefreshProducts={fetchProducts}
-                                inputProps={{
-                                  autoComplete: "off",
-                                  autoCapitalize: "off",
-                                  autoCorrect: "off",
-                                  spellCheck: false,
-                                }}
-                              />
-                            </div>
-                            <TaxedItemChip product={productIndex(products).get(String(it.product_id)) || it.product} />
-                            {it.price_source === "customer" && !it.is_custom_price && (
-                              <span className="mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-bold bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200">
-                                Customer price
-                              </span>
-                            )}
-                            {it.is_custom_price && Number(it.price) > 0 && (
-                              <span className="mt-1 ml-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-bold bg-blue-100 text-blue-900 dark:bg-blue-900/60 dark:text-blue-200">
-                                Your price — saved for this customer
-                              </span>
-                            )}
-                            {it.missing_wholesale_price && !(Number(it.price) > 0) && (
-                              <span className="mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-bold bg-red-100 text-red-800 dark:bg-red-900/60 dark:text-red-200">
-                                No wholesale price — enter price
-                              </span>
-                            )}
-                          </td>
-
-                          {/* Pack Size */}
-                          <td data-label="Pack Size" className="text-center">
-                            <input
-                              type="text"
-                              readOnly
-                              tabIndex={-1}
-                              value={it.pack_size ?? ""}
-                              placeholder="—"
-                              autoComplete="off"
-                              className="sale-readonly-field w-full h-7 rounded-md px-1 text-center font-mono"
-                            />
-                          </td>
-
-                          {/* Batch */}
-                          <td data-label="Batch">
-                            <div ref={(el) => (batchRefs.current[i] = el)}>
-                              <BatchSearchInput
-                                value={
-                                  it.batch_number
-                                    ? it.batch_number
-                                    : it.is_unbatched
-                                    ? "[Unbatched Stock]"
-                                    : ""
-                                }
-                                onChange={(val, batchObj) => handleBatchSelect(i, val, batchObj)}
-                                batches={(batchesByProduct[it.product_id] || [])
-                                  .filter((b) => (b.available_units ?? 0) > 0)
-                                  .map((b) => ({
-                                    ...b,
-                                    batch_number: b.batch_number || b.batch,
-                                  }))}
-                                usedBatches={form.items
-                                  .filter((row, idx) => idx !== i && eqId(row.product_id, it.product_id))
-                                  .map((row) =>
-                                    row.batch_number
-                                      ? String(row.batch_number).trim()
-                                      : row.is_unbatched
-                                      ? "__unbatched__"
-                                      : ""
-                                  )
-                                  .filter(Boolean)}
-                                onKeyDown={(e) => onKeyNav(e, i, "batch")}
-                                inputProps={{
-                                  autoComplete: "off",
-                                  autoCapitalize: "off",
-                                  autoCorrect: "off",
-                                  spellCheck: false,
-                                }}
-                              />
-                            </div>
-                          </td>
-
-                          {/* Expiry */}
-                          <td data-label="Expiry" className="text-center">
-                            <input
-                              type="text"
-                              value={it.expiry ? String(it.expiry).trim().slice(0, 10).replace(/^(\d{4})-(\d{2})(?:-\d{2})?$/, "$2/$1") : ""}
-                              title={it.expiry ? String(it.expiry).trim().slice(0, 10) : undefined}
-                              readOnly
-                              size={1}
-                              tabIndex={-1}
-                              placeholder="—"
-                              autoComplete="off"
-                              className="sale-readonly-field w-full min-w-0 h-7 rounded-md px-0.5 text-center font-mono text-[10.5px]"
-                            />
-                          </td>
-
-                          {/* Avail (P/U) */}
-                          <td data-label="Avail (P/U)" className="text-center">
-                            <input
-                              type="text"
-                              readOnly
-                              tabIndex={-1}
-                              value={formatAvailBadge(it.current_quantity, it.pack_size)}
-                              title={
-                                it.current_quantity
-                                  ? `${it.current_quantity} total units available`
-                                  : "Available stock"
-                              }
-                              placeholder="—"
-                              autoComplete="off"
-                              className="sale-readonly-field w-full h-7 rounded-md px-1 text-center font-mono text-[10px]"
-                            />
-                          </td>
-
-                          {/* Pack Qty */}
-                          <td data-label="Pack Qty" className="text-center">
-                            <input
-                              ref={(el) => (packQtyRefs.current[i] = el)}
-                              type="text"
-                              name="pack_quantity"
-                              inputMode="decimal"
-                              placeholder="0"
-                              value={zeroToEmpty(it.pack_quantity)}
-                              onChange={(e) =>
-                                handleItemChange(i, "pack_quantity", e.target.value)
-                              }
-                              autoComplete="off"
-                              className={`w-full h-7 border rounded-md px-1.5 text-center font-bold ${
-                                isDark
-                                  ? "bg-slate-700 border-slate-500 text-slate-100"
-                                  : "bg-white border-gray-300 text-gray-900"
-                              } ${isOverStock ? "!border-red-500 ring-1 ring-red-400" : ""}`}
-                              onKeyDown={(e) => onKeyNav(e, i, "pack_quantity")}
-                              onFocus={(e) => e.target.select()}
-                            />
-                          </td>
-
-                          {/* Unit Qty */}
-                          <td data-label="Unit Qty" className="text-center">
-                            <input
-                              ref={(el) => (unitQtyRefs.current[i] = el)}
-                              type="text"
-                              name="unit_quantity"
-                              inputMode="numeric"
-                              placeholder="0"
-                              value={zeroToEmpty(it.unit_quantity)}
-                              onChange={(e) =>
-                                handleItemChange(i, "unit_quantity", e.target.value)
-                              }
-                              autoComplete="off"
-                              className={`w-full h-7 border rounded-md px-1.5 text-center font-bold ${
-                                isDark
-                                  ? "bg-slate-700 border-slate-500 text-slate-100"
-                                  : "bg-white border-gray-300 text-gray-900"
-                              } ${isOverStock ? "!border-red-500 ring-1 ring-red-400" : ""}`}
-                              onKeyDown={(e) => onKeyNav(e, i, "unit_quantity")}
-                              onFocus={(e) => e.target.select()}
-                            />
-                          </td>
-
-                          {/* Disc % (Next to Quantity) */}
-                          <td data-label="Disc %" className="text-center">
-                            <input
-                              ref={(el) => (discRefs.current[i] = el)}
-                              type="text"
-                              name="item_discount_percentage"
-                              inputMode="decimal"
-                              placeholder="0"
-                              value={zeroToEmpty(it.item_discount_percentage)}
-                              onChange={(e) =>
-                                handleItemChange(i, "item_discount_percentage", e.target.value)
-                              }
-                              onBlur={(e) => {
-                                const v = e.target.value;
-                                if (v !== "" && v !== "-" && v !== "-.") {
-                                  const num = Number(v);
-                                  if (Number.isFinite(num)) {
-                                    handleItemChange(
-                                      i,
-                                      "item_discount_percentage",
-                                      num.toFixed(2)
-                                    );
-                                  }
-                                }
-                              }}
-                              autoComplete="off"
-                              className={`w-full h-7 border rounded-md px-1.5 text-center ${
-                                isDark
-                                  ? "bg-slate-700 border-slate-500 text-slate-100"
-                                  : "bg-white border-gray-300 text-gray-900"
-                              }`}
-                              onKeyDown={(e) => onKeyNav(e, i, "disc")}
-                              onFocus={(e) => e.target.select()}
-                            />
-                          </td>
-
-                          {/* Pack Bonus */}
-                          <td data-label="Pack Bonus" className="text-center">
-                            <input
-                              ref={(el) => (packBonusRefs.current[i] = el)}
-                              type="text"
-                              name="pack_bonus"
-                              inputMode="decimal"
-                              placeholder="0"
-                              value={zeroToEmpty(it.pack_bonus)}
-                              onChange={(e) => handleItemChange(i, "pack_bonus", e.target.value)}
-                              autoComplete="off"
-                              className={`w-full h-7 border rounded-md px-1.5 text-center font-semibold ${
-                                Number(it.pack_bonus || 0) > 0
-                                  ? isDark
-                                    ? "bg-emerald-950/60 border-emerald-500 text-emerald-300"
-                                    : "bg-emerald-50 border-emerald-400 text-emerald-800"
-                                  : isDark
-                                  ? "bg-slate-700 border-slate-500 text-slate-100"
-                                  : "bg-white border-gray-300 text-gray-900"
-                              } ${isOverStock ? "!border-red-500 ring-1 ring-red-400" : ""}`}
-                              onKeyDown={(e) => onKeyNav(e, i, "pack_bonus")}
-                              onFocus={(e) => e.target.select()}
-                            />
-                          </td>
-
-                          {/* Unit Bonus */}
-                          <td data-label="Unit Bonus" className="text-center">
-                            <input
-                              ref={(el) => (unitBonusRefs.current[i] = el)}
-                              type="text"
-                              name="unit_bonus"
-                              inputMode="numeric"
-                              placeholder="0"
-                              value={zeroToEmpty(it.unit_bonus)}
-                              onChange={(e) => handleItemChange(i, "unit_bonus", e.target.value)}
-                              autoComplete="off"
-                              className={`w-full h-7 border rounded-md px-1.5 text-center font-semibold ${
-                                Number(it.unit_bonus || 0) > 0
-                                  ? isDark
-                                    ? "bg-emerald-950/60 border-emerald-500 text-emerald-300"
-                                    : "bg-emerald-50 border-emerald-400 text-emerald-800"
-                                  : isDark
-                                  ? "bg-slate-700 border-slate-500 text-slate-100"
-                                  : "bg-white border-gray-300 text-gray-900"
-                              } ${isOverStock ? "!border-red-500 ring-1 ring-red-400" : ""}`}
-                              onKeyDown={(e) => onKeyNav(e, i, "unit_bonus")}
-                              onFocus={(e) => e.target.select()}
-                            />
-                          </td>
-
-                          {/* Total Billed Units (Read-Only) */}
-                          <td data-label="Total Units" className="text-center">
-                            <input
-                              type="text"
-                              readOnly
-                              tabIndex={-1}
-                              value={
-                                Number(it.quantity || 0) > 0
-                                  ? `${it.quantity}${
-                                      Number(it.bonus || 0) > 0 ? `+${it.bonus}` : ""
-                                    }`
-                                  : ""
-                              }
-                              placeholder="0"
-                              title={
-                                Number(it.bonus || 0) > 0
-                                  ? `${it.quantity} billed units + ${it.bonus} bonus units = ${
-                                      Number(it.quantity || 0) + Number(it.bonus || 0)
-                                    } total stock units`
-                                  : "Total billed units"
-                              }
-                              className="sale-readonly-field w-full h-7 rounded-md px-1 text-center font-mono font-bold text-[10.5px]"
-                            />
-                          </td>
-
-                          {/* Pack Wholesale Price (Editable) */}
-                          <td data-label="Pack Price *" className="text-center">
-                            <div className="relative">
-                              <input
-                                ref={(el) => (packPriceRefs.current[i] = el)}
-                                type="text"
-                                name="pack_price"
-                                aria-label={`Row ${i + 1} pack price (editable)`}
-                                data-testid="wholesale-pack-price"
-                                inputMode="decimal"
-                                placeholder="0.00"
-                                value={zeroToEmpty(it.pack_price)}
-                                onChange={(e) =>
-                                  handleItemChange(i, "pack_price", e.target.value)
-                                }
-                                onBlur={(e) => {
-                                  const v = e.target.value;
-                                  if (v !== "") {
-                                    const num = Number(v);
-                                    if (Number.isFinite(num)) {
-                                      handleItemChange(i, "pack_price", num.toFixed(2));
-                                    }
-                                  }
-                                }}
-                                autoComplete="off"
-                                title={
-                                  it.price_source === "customer" && !it.is_custom_price
-                                    ? "Customer price — remembered rate for this customer. Click and type to change it; the new rate is saved for this customer."
-                                    : it.is_custom_price
-                                      ? "Your wholesale pack rate — will be saved for this customer on save"
-                                      : "Editable wholesale pack price — type your own rate; saved for this customer on save"
-                                }
-                                className={`wholesale-price-input w-full h-8 border-2 rounded-md pl-1.5 pr-5 text-right font-mono text-[13px] font-bold ${
-                                  it.is_custom_price
-                                    ? isDark
-                                      ? "bg-amber-950/40 border-amber-500/80 text-amber-200"
-                                      : "bg-amber-50/70 border-amber-400 text-amber-900"
-                                    : isDark
-                                    ? "bg-slate-700 border-slate-500 text-slate-100"
-                                    : "bg-white border-gray-300 text-gray-900"
-                                } ${
-                                  invalidPriceRows[i]
-                                    ? "!border-red-500 ring-1 ring-red-400"
-                                    : ""
-                                }`}
-                                onKeyDown={(e) => onKeyNav(e, i, "pack_price")}
-                                onFocus={(e) => e.target.select()}
-                              />
-                              <span aria-hidden="true" className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-[11px] opacity-60">✎</span>
-                            </div>
-                          </td>
-
-                          {/* Unit Wholesale Price (Editable) */}
-                          <td data-label="Unit Price *" className="text-center">
-                            <div className="relative">
-                            <input
-                              ref={(el) => (priceRefs.current[i] = el)}
-                              type="text"
-                              name="price"
-                              aria-label={`Row ${i + 1} unit price (editable)`}
-                              data-testid="wholesale-unit-price"
-                              title={
-                                it.price_source === "customer" && !it.is_custom_price
-                                  ? "Customer price — remembered rate for this customer. Click and type to change it; the new rate is saved for this customer."
-                                  : it.is_custom_price
-                                    ? "Your wholesale unit rate — will be saved for this customer on save"
-                                    : "Editable wholesale unit price — type your own rate; saved for this customer on save"
-                              }
-                              inputMode="decimal"
-                              placeholder="0.00"
-                              value={zeroToEmpty(it.price)}
-                              onChange={(e) => handleItemChange(i, "price", e.target.value)}
-                              onBlur={(e) => {
-                                const v = e.target.value;
-                                if (v !== "") {
-                                  const num = Number(v);
-                                  if (Number.isFinite(num)) {
-                                    handleItemChange(i, "price", num.toFixed(2));
-                                  }
-                                }
-                              }}
-                              autoComplete="off"
-                              className={`wholesale-price-input w-full h-8 border-2 rounded-md pl-1.5 pr-5 text-right font-mono text-[13px] font-bold ${
-                                it.is_custom_price
-                                  ? isDark
-                                    ? "bg-amber-950/40 border-amber-500/80 text-amber-200"
-                                    : "bg-amber-50/70 border-amber-400 text-amber-900"
-                                  : isDark
-                                  ? "bg-slate-700 border-slate-500 text-slate-100"
-                                  : "bg-white border-gray-300 text-gray-900"
-                              } ${
-                                invalidPriceRows[i] ? "!border-red-500 ring-1 ring-red-400" : ""
-                              }`}
-                              onKeyDown={(e) => onKeyNav(e, i, "price")}
-                              onFocus={(e) => e.target.select()}
-                            />
-                            <span aria-hidden="true" className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-[11px] opacity-60">✎</span>
-                            </div>
-                          </td>
-
-                          {/* Live Margin % (Read-Only) */}
-                          <td data-label="Margin %" className="text-center">
-                            {(() => {
-                              const liveMrg = computeRowMargin(it);
-                              const isNeg = liveMrg !== null && liveMrg < 0;
-                              return (
-                                <input
-                                  type="text"
-                                  readOnly
-                                  tabIndex={-1}
-                                  value={liveMrg !== null ? `${liveMrg}%` : ""}
-                                  placeholder="—"
-                                  title={
-                                    liveMrg !== null
-                                      ? `Margin from Avg Cost (${getRowUnitCost(it).toFixed(2)}/unit): ${liveMrg}%`
-                                      : "Margin %"
-                                  }
-                                  className={`sale-readonly-field w-full h-7 rounded-md px-1 text-center font-mono font-bold text-[10.5px] ${
-                                    isNeg
-                                      ? "!bg-red-100 dark:!bg-red-950/80 !text-red-700 dark:!text-red-300 !border-red-500"
-                                      : liveMrg !== null
-                                      ? "!text-emerald-700 dark:!text-emerald-300"
-                                      : ""
-                                  }`}
-                                />
-                              );
-                            })()}
-                          </td>
-
-                          {/* Sub Total */}
-                          <td data-label="Sub Total" className="invoice-cell-subtotal text-center">
-                            <input
-                              type="text"
-                              readOnly
-                              tabIndex={-1}
-                              value={it.sub_total ?? ""}
-                              placeholder="0.00"
-                              autoComplete="off"
-                              className="sale-readonly-field sale-subtotal-field w-full h-7 rounded-md px-2 text-right font-mono"
-                            />
-                          </td>
-
-                          <td className="invoice-cell-add text-center">
-                            <button
-                              type="button"
-                              onClick={addRow}
-                              aria-label="Add item"
-                              title="Add item"
-                              className="sale-item-action sale-item-add"
-                            >
-                              <PlusIcon aria-hidden="true" />
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
+                  <tbody ref={itemsTbodyRef} className="[&>tr>td]:py-1.5 [&>tr>td]:px-1" onFocusCapture={(e) => { const tr = e.target.closest?.("tr[data-row-index]"); if (tr) virtualRows.noteFocus(Number(tr.dataset.rowIndex)); }}>
+                    {virtualRows.win.topSpacer > 0 && (<tr aria-hidden="true"><td colSpan={18} style={{ height: virtualRows.win.topSpacer, padding: 0, border: 0 }} /></tr>)}
+                    {form.items.slice(virtualRows.win.start, virtualRows.win.end).map((it, sliceIdx) => { const i = virtualRows.win.start + sliceIdx; return (
+                      <WholesaleInvoiceRow
+                        key={it.id}
+                        it={it}
+                        i={i}
+                        isDark={isDark}
+                        rowId={invoiceErrors.rowId(i)}
+                        rowMessages={invoiceErrors.rowMessages(i)}
+                        productValue={productsById.get(String(it.product_id)) || it.product || (it.product_name ? { id: it.product_id, name: it.product_name } : it.product_id)}
+                        taxedProduct={productsById.get(String(it.product_id)) || it.product}
+                        products={products}
+                        batches={mappedRowBatches(batchesByProduct[it.product_id])}
+                        usedBatches={usedBatchesByRow[i] || []}
+                        liveMargin={computeRowMargin(it)}
+                        unitCost={getRowUnitCost(it)}
+                        invalidPrice={Boolean(invalidPriceRows[i])}
+                        productRefs={productRefs}
+                        batchRefs={batchRefs}
+                        packQtyRefs={packQtyRefs}
+                        unitQtyRefs={unitQtyRefs}
+                        discRefs={discRefs}
+                        packBonusRefs={packBonusRefs}
+                        unitBonusRefs={unitBonusRefs}
+                        packPriceRefs={packPriceRefs}
+                        priceRefs={priceRefs}
+                        removeRow={onRemoveRow}
+                        handleProductSelect={onProductSelect}
+                        handleBatchSelect={onBatchSelect}
+                        handleItemChange={onItemChange}
+                        addRow={onAddRow}
+                        fetchProducts={onRefreshProducts}
+                        onKeyNav={onRowKeyNav}
+                        onFocusRow={onFocusRow}
+                      />
+                    ); })}
+                    {virtualRows.win.bottomSpacer > 0 && (<tr aria-hidden="true"><td colSpan={18} style={{ height: virtualRows.win.bottomSpacer, padding: 0, border: 0 }} /></tr>)}
                   </tbody>
                 </table>
               </div>
@@ -4149,6 +4403,18 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
               const fn = rxPrompt?.execute;
               setRxPrompt(null);
               if (fn) fn(rxFields);
+            }}
+          />
+        )}
+        {!!licencePinPrompt?.isOpen && (
+          <ManagerPinModal
+            isOpen={!!licencePinPrompt?.isOpen}
+            message={licencePinPrompt?.message}
+            onClose={() => setLicencePinPrompt(null)}
+            onConfirm={(pinFields) => {
+              const fn = licencePinPrompt?.execute;
+              setLicencePinPrompt(null);
+              if (fn) fn(pinFields);
             }}
           />
         )}

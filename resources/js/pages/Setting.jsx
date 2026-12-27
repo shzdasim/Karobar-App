@@ -6,6 +6,7 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 import { usePermissions } from "@/api/usePermissions.js";
+import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import PageSkeleton from "@/components/PageSkeleton.jsx";
 import useRovingTabs from "@/hooks/useRovingTabs.js";
@@ -29,8 +30,8 @@ import {
   IconSearch as MagnifyingGlassIcon, IconBuildingStore as StoreIcon,
   IconTruckDelivery as TruckIcon, IconPill as PillIcon,
   IconBrandWhatsapp as WhatsAppIcon, IconMapPin as MapPinIcon,
-  IconCalculator as CalculatorIcon, IconMail as MailIcon,
-  IconSparkles as SparklesIcon, IconServer as ServerIcon,
+  IconCalculator as CalculatorIcon, IconMail as MailIcon, IconArrowsExchange as ExchangeIcon,
+  IconSparkles as SparklesIcon, IconServer as ServerIcon, IconDeviceMobile as DeviceMobileIcon,
 } from "@tabler/icons-react";
 
 // One comprehensive Settings page (Malik, 2026-12-27): every module
@@ -43,13 +44,16 @@ import {
 // is the field-by-field map; components with their own save, like
 // WhatsApp and Backup schedule, keep it and are excluded from the
 // page Save so nothing stale can clobber them).
-// Business Mode / Distribution Sales arrive with the paid Distribution
-// add-on module (Phase 1): they will slot in beside Sales — no tab is
-// shown for a module that does not exist yet.
+// Distribution Module 1 (paid add-on): Business Mode tab beside
+// Business Profile; distribution licence/customer-type settings in
+// Sales. Without the add-on only the Business Mode tab explains it
+// plainly — no locked teasers anywhere else.
 const INCLUDE_CITY_CUSTOMER_APP = true; // city-pharmacy branch only
 
 const GeneralSetting = lazy(() => import("@/components/settings/GeneralSetting.jsx"));
 const SaleSystemSetting = lazy(() => import("@/components/settings/SaleSystemSetting.jsx"));
+const BusinessModeSetting = lazy(() => import("@/components/settings/BusinessModeSetting.jsx"));
+const DistributionLicenceSetting = lazy(() => import("@/components/settings/DistributionLicenceSetting.jsx"));
 const LoyaltySetting = lazy(() => import("@/components/settings/LoyaltySetting.jsx"));
 const InsuranceSetting = lazy(() => import("@/components/settings/InsuranceSetting.jsx"));
 const HomeUseSetting = lazy(() => import("@/components/settings/HomeUseSetting.jsx"));
@@ -57,6 +61,13 @@ const PrinterSetting = lazy(() => import("@/components/settings/PrinterSetting.j
 const DocumentSharingSetting = lazy(() => import("@/components/settings/DocumentSharingSetting.jsx"));
 const PurchaseTaxFieldsSetting = lazy(() => import("@/components/settings/PurchaseTaxFieldsSetting.jsx"));
 const PurchaseOcrSetting = lazy(() => import("@/components/settings/PurchaseOcrSetting.jsx"));
+const PhoneUploadSetting = lazy(() => import("@/components/settings/PhoneUploadSetting.jsx"));
+const DistributionModule2Setting = lazy(() => import("@/components/settings/DistributionModule2Setting.jsx"));
+const DistributionModule3Setting = lazy(() => import("@/components/settings/DistributionModule3Setting.jsx"));
+const DistributionModule4Setting = lazy(() => import("@/components/settings/DistributionModule4Setting.jsx"));
+const DistributionModule5Setting = lazy(() => import("@/components/settings/DistributionModule5Setting.jsx"));
+const UrduPrintingSetting = lazy(() =>
+  import("@/components/settings/DistributionModule4Setting.jsx").then((m) => ({ default: m.UrduPrintingSetting })));
 const PharmacyClinicalSetting = lazy(() => import("@/components/settings/PharmacyClinicalSetting.jsx"));
 const RefillSetting = lazy(() => import("@/components/settings/RefillSetting.jsx"));
 const ImageFinderSetting = lazy(() => import("@/components/settings/ImageFinderSetting.jsx"));
@@ -78,8 +89,8 @@ const UserManual = lazy(() => import("@/pages/UserManual.jsx"));
 const CustomerAppSetting = lazy(() => import("@/components/settings/CustomerAppSetting.jsx"));
 
 const TAB_ICONS = {
-  general: StoreIcon, sales: ShoppingCartIcon, purchases: TruckIcon,
-  products: PillIcon, printing: PrinterIcon, whatsapp: WhatsAppIcon,
+  general: StoreIcon, "business-mode": ExchangeIcon, sales: ShoppingCartIcon, purchases: TruckIcon,
+  products: PillIcon, printing: PrinterIcon, whatsapp: WhatsAppIcon, "phone-upload": DeviceMobileIcon, distribution: TruckIcon,
   "customer-app": ShoppingCartIcon, bookers: MapPinIcon, tax: CalculatorIcon,
   smtp: MailIcon, ai: SparklesIcon, security: KeyIcon, backup: ServerIcon,
   navigation: Bars3Icon, license: DocumentTextIcon, "user-manual": BookOpenIcon,
@@ -88,7 +99,7 @@ const TAB_ICONS = {
 // Tabs whose fields the page Save posts. WhatsApp / Backup / Bookers /
 // Customer App / License / Help save through their own components.
 const PAGE_SAVE_TABS = new Set([
-  "general", "sales", "purchases", "products", "printing",
+  "general", "business-mode", "distribution", "sales", "purchases", "phone-upload", "products", "printing",
   "tax", "smtp", "ai", "security", "navigation",
 ]);
 
@@ -122,14 +133,27 @@ export default function Setting() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const { isDark, theme } = useTheme();
-  const { loading: permsLoading, canFor, has } = usePermissions();
+  const { loading: permsLoading, canFor, has, roles } = usePermissions();
+  // Business Mode change is Admin-only on the server (setting.update
+  // alone is denied); mirror it here so non-admins see it locked.
+  const isAdminUser = ["Admin", "admin", "super-admin"].some((r) => roles?.has(r));
 
   const allTabs = useMemo(
     () => settingsTabs({ includeCity: INCLUDE_CITY_CUSTOMER_APP }), []);
+  // Fix A-04: the Distribution settings tab exists only with the
+  // add-on (trial / grace / read-only / grandfathered / active all
+  // count as entitled). Without it there is no locked teaser — the
+  // Business Mode tab explains the add-on plainly. While the sale
+  // system context is still loading, keep the tab hidden rather
+  // than flashing it at a retail-only shop.
+  const saleSystemCtx = useSaleSystem();
+  const distributionEntitled = Boolean(saleSystemCtx?.distributionEntitled);
   const visibleTabs = useMemo(() => {
-    if (permsLoading) return allTabs;
-    return allTabs.filter((t) => t.perms.some((p) => has(p)));
-  }, [allTabs, permsLoading, has]);
+    const entitledTabs = allTabs.filter(
+      (t) => t.id !== "distribution" || distributionEntitled);
+    if (permsLoading) return entitledTabs;
+    return entitledTabs.filter((t) => t.perms.some((p) => has(p)));
+  }, [allTabs, permsLoading, has, distributionEntitled]);
 
   const [activeTab, setActiveTab] = useState(() => resolveRequestedTab(searchParams));
   const [settingsSearch, setSettingsSearch] = useState("");
@@ -188,10 +212,11 @@ export default function Setting() {
 
   // ---- Search: every setting, permission-filtered ----
   const searchIndex = useMemo(() => {
-    const index = buildSettingsSearchIndex({ includeCity: INCLUDE_CITY_CUSTOMER_APP });
+    const index = buildSettingsSearchIndex({ includeCity: INCLUDE_CITY_CUSTOMER_APP })
+      .filter((e) => e.tab !== "distribution" || distributionEntitled);
     if (permsLoading) return index;
     return index.filter((e) => e.perms.some((p) => has(p)));
-  }, [permsLoading, has]);
+  }, [permsLoading, has, distributionEntitled]);
   const searchResults = useMemo(
     () => searchSettings(settingsSearch, searchIndex), [settingsSearch, searchIndex]);
   const shownResults = searchResults.slice(0, 12);
@@ -622,6 +647,9 @@ export default function Setting() {
               themeColors={themeColors} primaryTextColor={primaryTextColor}
             />
           )}
+          {activeTabMeta.id === "business-mode" && (
+            <BusinessModeSetting form={form} setForm={setForm} disableInputs={disableInputs || !isAdminUser} adminOnly={!isAdminUser} />
+          )}
           {activeTabMeta.id === "sales" && (
             <div className="space-y-4">
               <SaleSystemSetting
@@ -635,6 +663,7 @@ export default function Setting() {
               <LoyaltySetting form={form} setForm={setForm} disableInputs={disableInputs} />
               <InsuranceSetting form={form} setForm={setForm} disableInputs={disableInputs} />
               <HomeUseSetting form={form} setForm={setForm} disableInputs={disableInputs} />
+              <DistributionLicenceSetting form={form} setForm={setForm} disableInputs={disableInputs} />
             </div>
           )}
           {activeTabMeta.id === "purchases" && (
@@ -642,6 +671,17 @@ export default function Setting() {
               <PurchaseTaxFieldsSetting form={form} setForm={setForm} disableInputs={disableInputs} />
               <PurchaseOcrSetting form={form} setForm={setForm} disableInputs={disableInputs} />
             </div>
+          )}
+          {activeTabMeta.id === "distribution" && (
+            <div className="space-y-4">
+              <DistributionModule5Setting form={form} setForm={setForm} disableInputs={disableInputs} />
+              <DistributionModule4Setting form={form} setForm={setForm} disableInputs={disableInputs} />
+              <DistributionModule3Setting form={form} setForm={setForm} disableInputs={disableInputs} />
+              <DistributionModule2Setting form={form} setForm={setForm} disableInputs={disableInputs} />
+            </div>
+          )}
+          {activeTabMeta.id === "phone-upload" && (
+            <PhoneUploadSetting form={form} setForm={setForm} disableInputs={disableInputs} />
           )}
           {activeTabMeta.id === "products" && (
             <div className="space-y-4">
@@ -653,6 +693,7 @@ export default function Setting() {
           )}
           {activeTabMeta.id === "printing" && (
             <div className="space-y-4">
+              <UrduPrintingSetting form={form} setForm={setForm} disableInputs={disableInputs} />
               <PrinterSetting
                 form={form} handleChange={handleChange}
                 disableInputs={disableInputs} saving={saving}

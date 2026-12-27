@@ -124,6 +124,20 @@ export const FINANCIAL_MUTATION_PATTERNS = [
   { method: "POST", pattern: new RegExp(`^/api/insurance/claims/${ID}/transition$`) },
   { method: "POST", pattern: new RegExp(`^/api/insurance/claims/${ID}/payments/${ID}/cheque-status$`) },
   { method: "POST", pattern: new RegExp(`^/api/loyalty/customers/${ID}/adjust$`) },
+  // Distribution money writers (mirror server Modules 2-3).
+  { method: "POST", pattern: new RegExp(`^/api/distribution/claims/${ID}/settle$`) },
+  { method: "POST", pattern: new RegExp(`^/api/distribution/claims/settlements/${ID}/apply$`) },
+  { method: "POST", pattern: new RegExp(`^/api/distribution/claims/settlements/${ID}/cancel$`) },
+  { method: "POST", pattern: /^\/api\/distribution\/recovery\/collect$/ },
+  { method: "POST", pattern: /^\/api\/distribution\/books\/close$/ },
+  { method: "POST", pattern: /^\/api\/distribution\/gatepasses$/ },
+  { method: "POST", pattern: new RegExp(`^/api/distribution/gatepasses/${ID}/freight$`) },
+  { method: "POST", pattern: new RegExp(`^/api/distribution/gatepasses/${ID}/issue$`) },
+  { method: "POST", pattern: new RegExp(`^/api/distribution/gatepasses/${ID}/close$`) },
+  { method: "POST", pattern: new RegExp(`^/api/distribution/gatepasses/${ID}/cancel$`) },
+  { method: "POST", pattern: new RegExp(`^/api/distribution/rest-bonus/${ID}/settle-end$`) },
+  { method: "POST", pattern: /^\/api\/distribution\/late-discounts$/ },
+  { method: "POST", pattern: new RegExp(`^/api/distribution/late-discounts/${ID}/approve$`) },
 ];
 
 // Entity-column idempotency endpoints the generic server middleware does
