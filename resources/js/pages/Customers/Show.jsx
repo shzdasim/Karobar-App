@@ -171,7 +171,7 @@ export default function ShowCustomer() {
                 >
                   {status === "on_hold" ? "ON HOLD" : status.toUpperCase()}
                 </span>
-                {customer.is_regular && (
+                {!!customer.is_regular && (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-700">
                     <BellAlertIcon className="w-3.5 h-3.5" />
                     <span>Regular Customer</span>
@@ -202,7 +202,7 @@ export default function ShowCustomer() {
               </button>
             )}
 
-            {customer.is_regular && (
+            {!!customer.is_regular && (
               <>
                 <button
                   type="button"

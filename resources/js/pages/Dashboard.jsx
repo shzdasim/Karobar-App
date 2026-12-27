@@ -7,6 +7,9 @@ import AsyncSelect from "react-select/async";
 import { Link, useNavigate } from "react-router-dom";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
+import { DistributionWidgets } from "@/pages/Distribution/Module2.jsx";
+import { DistributionAddonBanner } from "@/pages/Distribution/Module5.jsx";
+import { Module4Reminders } from "@/pages/Distribution/Module4.jsx";
 import {
   AreaChart,
   Area,
@@ -941,6 +944,13 @@ export default function Dashboard() {
           </button>
         </div>
       </div>
+
+      {/* Module 5 trial/expiry banner (quiet, never blocks billing) */}
+      <DistributionAddonBanner />
+      {/* Distribution Module 2 widgets (hidden in Retail except dead stock) */}
+      <DistributionWidgets />
+      {/* Module 4: month-close + Excel pack reminders (never block billing) */}
+      <Module4Reminders />
 
       {loadError && (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200">

@@ -14,6 +14,9 @@ import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { useTheme } from "@/context/ThemeContext";
 import { GlassCard, GlassInput } from "@/components/Glass.jsx";
 import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
+import LicenceBadge from "@/components/distribution/LicenceBadge.jsx";
+import { customerTypeLabel, licenceStatus } from "@/components/distribution/licenceStatus.js";
+import { masterName, useDistributionContext, useDistributionMasters } from "@/components/distribution/useDistribution.js";
 
 const PAGE_SIZE_OPTIONS = [
   { value: 10, label: "10 per page" },
@@ -66,6 +69,13 @@ export default function CustomersIndex() {
   // Search & Filter state
   const [q, setQ] = useState("");
   const [customerFilter, setCustomerFilter] = useState("all");
+  const distribution = useDistributionContext();
+  const { towns: distributionTowns, salesmen: distributionSalesmen } =
+    useDistributionMasters(distribution.hasDistribution);
+  const [distTown, setDistTown] = useState("");
+  const [distSalesman, setDistSalesman] = useState("");
+  const [distType, setDistType] = useState("");
+  const [distLicence, setDistLicence] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
 
@@ -417,13 +427,25 @@ export default function CustomersIndex() {
   const filtered = useMemo(() => {
     const needle = norm(q);
     return customers.filter((c) => {
-      if (
-        needle &&
-        ![c.name, c.email, c.phone, c.address].some((f) =>
-          norm(f).includes(needle)
-        )
-      ) {
+      const searchFields = distribution.hasDistribution
+        ? [c.name, c.email, c.phone, c.address, c.mobile, c.proprietor_name,
+           c.contact_person, c.drug_licence_no, c.registration_no,
+           c.tax_number, c.strn, c.area_name,
+           c.town_name || masterName(distributionTowns, c.town_id),
+           c.salesman_name || masterName(distributionSalesmen, c.distribution_salesman_id)]
+        : [c.name, c.email, c.phone, c.address];
+      if (needle && !searchFields.some((f) => norm(f).includes(needle))) {
         return false;
+      }
+      if (distribution.hasDistribution) {
+        if (distTown && String(c.town_id ?? "") !== distTown) return false;
+        if (distSalesman && String(c.distribution_salesman_id ?? "") !== distSalesman) return false;
+        if (distType && String(c.distribution_customer_type ?? "") !== distType) return false;
+        if (
+          distLicence &&
+          licenceStatus(c, { warnDays: distribution.warnDays, doctorLabel: distribution.doctorLabel }).status !== distLicence
+        )
+          return false;
       }
 
       if (customerFilter === "regular_all" && !c.is_regular) return false;
@@ -449,7 +471,7 @@ export default function CustomersIndex() {
 
       return true;
     });
-  }, [customers, q, customerFilter]);
+  }, [customers, q, customerFilter, distribution.hasDistribution, distribution.warnDays, distribution.doctorLabel, distributionTowns, distributionSalesmen, distTown, distSalesman, distType, distLicence]);
 
   const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page, pageCount);
@@ -542,7 +564,11 @@ export default function CustomersIndex() {
                 setPage(1);
               }}
               aria-label="Search customers"
-              placeholder="Search customers by name, phone, email, or address..."
+              placeholder={
+                distribution.hasDistribution
+                  ? "Search name, mobile, licence, NTN..."
+                  : "Search customers by name, phone, email, or address..."
+              }
               className="w-full pl-9 h-[38px]"
             />
           </div>
@@ -587,6 +613,49 @@ export default function CustomersIndex() {
           </div>
         </div>
       </div>
+
+      {distribution.hasDistribution && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3" data-distribution-customer-filters>
+          {[
+            {
+              id: "customers-filter-town", label: "Town: All", value: distTown, set: setDistTown,
+              options: distributionTowns.map((t) => ({ value: String(t.id), label: t.name })),
+            },
+            {
+              id: "customers-filter-salesman", label: "Salesman: All", value: distSalesman, set: setDistSalesman,
+              options: distributionSalesmen.map((x) => ({ value: String(x.id), label: x.name })),
+            },
+            {
+              id: "customers-filter-type", label: "Type: All", value: distType, set: setDistType,
+              options: distribution.customerTypes.map((t) => ({ value: t.value, label: t.label })),
+            },
+            {
+              id: "customers-filter-licence", label: "Licence: All", value: distLicence, set: setDistLicence,
+              options: [
+                { value: "valid", label: "Licence valid" },
+                { value: "expiring", label: `Expiring in ${distribution.warnDays} days` },
+                { value: "expired", label: "Licence expired" },
+                { value: "missing", label: "Licence missing" },
+              ],
+            },
+          ].map((f) => (
+            <div key={f.id}>
+              <label htmlFor={f.id} className="sr-only">{f.label}</label>
+              <select
+                id={f.id}
+                value={f.value}
+                onChange={(e) => { f.set(e.target.value); setPage(1); }}
+                className="w-full h-[38px] px-2 text-xs rounded-[5px] border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0E7490]"
+              >
+                <option value="">{f.label}</option>
+                {f.options.map((o) => (
+                  <option key={o.value} value={o.value}>{o.label}</option>
+                ))}
+              </select>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Regular Customers Due for Prior WhatsApp Reminder Callout Banner */}
       {dueRegularCustomers.length > 0 && (
@@ -672,6 +741,14 @@ export default function CustomersIndex() {
                 <tr className="border-b border-slate-200/70 dark:border-slate-700 text-left text-xs uppercase text-slate-500 dark:text-slate-300">
                   <th className="px-3 py-2.5">Customer</th>
                   <th className="px-3 py-2.5">Contact</th>
+                  {distribution.hasDistribution && (
+                    <>
+                      <th className="px-3 py-2.5">Type</th>
+                      <th className="px-3 py-2.5">Town</th>
+                      <th className="px-3 py-2.5">Salesman</th>
+                      <th className="px-3 py-2.5">Licence / Registration</th>
+                    </>
+                  )}
                   <th className="px-3 py-2.5">
                     Regular Refill Schedule & Stock Readiness
                   </th>
@@ -688,7 +765,7 @@ export default function CustomersIndex() {
                   <tr>
                     <td
                       className="px-3 py-10 text-center text-slate-500"
-                      colSpan={hasActions ? 7 : 6}
+                      colSpan={(hasActions ? 7 : 6) + (distribution.hasDistribution ? 4 : 0)}
                     >
                       No customers found.
                     </td>
@@ -730,7 +807,7 @@ export default function CustomersIndex() {
                           >
                             {c.name}
                           </Link>
-                          {c.is_regular && (
+                          {!!c.is_regular && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-700">
                               <BellAlertIcon className="w-3 h-3" />
                               <span>Regular • {cycleLabel}</span>
@@ -752,6 +829,30 @@ export default function CustomersIndex() {
                           </div>
                         )}
                       </td>
+
+                      {distribution.hasDistribution && (
+                        <>
+                          <td className="px-3 py-2.5 text-xs">
+                            {c.distribution_customer_type ? (
+                              <span className="inline-block px-2 py-0.5 text-[10px] font-semibold rounded-full border bg-cyan-50 text-[#0E7490] dark:bg-cyan-950/40 dark:text-cyan-300 border-cyan-200 dark:border-cyan-800 whitespace-nowrap">
+                                {customerTypeLabel(c.distribution_customer_type, distribution.customerTypes)}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 text-xs text-slate-600 dark:text-slate-300">
+                            {c.town_name || c.town?.name || masterName(distributionTowns, c.town_id) || "—"}
+                            {c.area_name ? <div className="text-[11px] text-slate-400">{c.area_name}</div> : null}
+                          </td>
+                          <td className="px-3 py-2.5 text-xs text-slate-600 dark:text-slate-300">
+                            {c.salesman_name || c.distribution_salesman?.name || masterName(distributionSalesmen, c.distribution_salesman_id) || "—"}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <LicenceBadge customer={c} warnDays={distribution.warnDays} doctorLabel={distribution.doctorLabel} />
+                          </td>
+                        </>
+                      )}
 
                       <td className="px-3 py-2.5 text-xs">
                         {c.is_regular ? (
@@ -878,7 +979,7 @@ export default function CustomersIndex() {
                               <ViewIcon className="w-4 h-4" />
                             </Link>
 
-                            {c.is_regular && itemsCount > 0 && (
+                            {!!c.is_regular && itemsCount > 0 && (
                               <button
                                 type="button"
                                 onClick={() =>
@@ -894,7 +995,7 @@ export default function CustomersIndex() {
                               </button>
                             )}
 
-                            {c.is_regular && (
+                            {!!c.is_regular && (
                               <>
                                 <button
                                   type="button"
