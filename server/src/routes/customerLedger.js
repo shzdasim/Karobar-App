@@ -13,6 +13,7 @@ const custLedgerScope = (q) => `print:customer_ledger:${Number(q.customer_id)||0
 const { checkStringLengths } = require('../crud');
 const { recordPayment, reversePayment, applyPartyCredits } = require('../services/payments');
 const { deposit, withdraw, syncCashDrawer } = require('./accounts');
+const periodLock = require('../services/periodLock');
 
 const router = express.Router();
 
@@ -558,6 +559,7 @@ router.get('/', requirePerm('customer-ledger.view'), async (req, res, next) => {
       ? null
       : (Number.isInteger(recentRaw) && recentRaw > 0 ? Math.min(recentRaw, 5000) : null);
     const view = await buildLedgerView(pool, customerId, req.query.from || null, req.query.to || null, recent);
+    await periodLock.attachPeriodLock(view.data, 'entry_date', pool); // Module 4 locked badge
     res.json(serialize(view));
   } catch (e) { next(e); }
 });

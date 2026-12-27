@@ -36,6 +36,8 @@ const backupService = require('../services/backupService');
 const {
   DRIVER, formatBytes, stamp, getScheduleRow, publicBackup, createBackup,
   runScheduledBackup, testRestoreBackup, restoreSqliteBackup,
+  restoreCustomerDocuments, deleteCustomerDocumentsSidecar,
+  validateCustomerDocumentsSidecar,
   validateSqlDump, assertSafeBackupDirectory, inspectSqliteBackup,
   defaultBackupDir, resolveBackupPath, nextRunAfter,
   encryptionStatus, setupEncryption, confirmEncryption, disableEncryption,
@@ -192,10 +194,19 @@ async function restoreBackupFile(backup, filepath, secret) {
     if (backup.type === 'settings' || /\.json$/i.test(effectiveName)) {
       const payload = JSON.parse(await fs.promises.readFile(decrypted.path, 'utf8'));
       await restoreSettingsPayload(payload);
-    } else if (DRIVER !== 'mysql' && /\.sqlite$/i.test(effectiveName)) {
+      return;
+    }
+    // Validate the customer-document bundle BEFORE rewinding the
+    // database: a damaged/tampered sidecar (or wrong secret for it)
+    // must fail with live data untouched, never half-restored.
+    await validateCustomerDocumentsSidecar(pool, filepath, secret || null);
+    if (DRIVER !== 'mysql' && /\.sqlite$/i.test(effectiveName)) {
       await restoreSqliteBackup(pool, decrypted.path);
+      // Customer licence/NTN document files ride beside the backup.
+      await restoreCustomerDocuments(pool, filepath, secret || null);
     } else {
       await restoreSqlFile(decrypted.path);
+      await restoreCustomerDocuments(pool, filepath, secret || null);
     }
   } finally {
     await decrypted.cleanup();
@@ -685,9 +696,11 @@ router.delete('/backups/:id', requirePerm('backup.delete'), async (req, res, nex
     const [rows] = await pool.query('SELECT * FROM backup_logs WHERE id = ? LIMIT 1', [req.params.id]);
     if (!rows.length) return res.status(404).json({ message: 'Backup not found' });
     try { await fs.promises.unlink(backupFilePath(rows[0].path)); } catch { /* file may be gone */ }
+    await deleteCustomerDocumentsSidecar(backupFilePath(rows[0].path)).catch(() => {});
     const meta = publicBackup(rows[0]).metadata;
     if (meta && meta.offsite && meta.offsite.status === 'success' && meta.offsite.path) {
       try { await fs.promises.unlink(meta.offsite.path); } catch { /* file may be gone */ }
+      await deleteCustomerDocumentsSidecar(meta.offsite.path).catch(() => {});
     }
     await pool.query('DELETE FROM backup_logs WHERE id = ?', [req.params.id]);
     res.json({ message: 'Backup deleted successfully' });

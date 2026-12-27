@@ -173,7 +173,30 @@ CREATE TABLE IF NOT EXISTS customers (
   wholesale_credit_limit NUMERIC(15,2) NULL,
   wholesale_credit_days INTEGER NULL,
   atl_status VARCHAR(16) NOT NULL DEFAULT 'unknown',
-  atl_verified_at TEXT NULL
+  atl_verified_at TEXT NULL,
+  distribution_customer_type VARCHAR(100) NULL,
+  proprietor_name VARCHAR(255) NULL,
+  landmark VARCHAR(255) NULL,
+  mobile VARCHAR(60) NULL,
+  contact_person VARCHAR(255) NULL,
+  contact_mobile VARCHAR(60) NULL,
+  town_id INTEGER NULL,
+  area_id INTEGER NULL,
+  area_name VARCHAR(255) NULL,
+  distribution_salesman_id INTEGER NULL,
+  supply_day VARCHAR(32) NULL,
+  price_list VARCHAR(100) NULL,
+  drug_licence_no VARCHAR(100) NULL,
+  drug_licence_category VARCHAR(100) NULL,
+  drug_licence_expiry TEXT NULL,
+  registration_no VARCHAR(100) NULL,
+  registration_expiry TEXT NULL,
+  strn VARCHAR(100) NULL,
+  cnic VARCHAR(50) NULL,
+  specialisation VARCHAR(255) NULL,
+  urdu_name VARCHAR(255) NULL,
+  urdu_address TEXT NULL,
+  print_language VARCHAR(16) NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS customers_name_unique ON customers ("name");
 CREATE UNIQUE INDEX IF NOT EXISTS customers_email_unique ON customers ("email");
@@ -371,6 +394,56 @@ CREATE TABLE IF NOT EXISTS settings (
   thermal_template VARCHAR(255) NOT NULL DEFAULT 'standard',
   navigation_style VARCHAR(255) NOT NULL DEFAULT 'sidebar',
   sale_system VARCHAR(255) NOT NULL DEFAULT 'retail_wholesale',
+  business_mode VARCHAR(32) NULL,
+  distribution_licence_mode VARCHAR(16) NOT NULL DEFAULT 'warn',
+  distribution_licence_warn_days INT NOT NULL DEFAULT 30,
+  distribution_customer_types TEXT NULL,
+  distribution_doctor_label VARCHAR(255) NULL DEFAULT 'PMDC Registration',
+  distribution_print_licence_ntn TINYINT(1) NOT NULL DEFAULT 1,
+  distribution_grandfathered TINYINT(1) NOT NULL DEFAULT 0,
+  phone_upload_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  phone_upload_document_approval VARCHAR(16) NOT NULL DEFAULT 'approval',
+  distribution_claims_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  distribution_claim_approval_required TINYINT(1) NOT NULL DEFAULT 0,
+  distribution_claim_types TEXT NULL,
+  distribution_claim_expiry_window_days INT NOT NULL DEFAULT 90,
+  distribution_claim_settlement_default VARCHAR(32) NOT NULL DEFAULT 'credit_note',
+  distribution_recovery_print_default VARCHAR(16) NOT NULL DEFAULT 'a4',
+  distribution_recovery_urdu_headings TINYINT(1) NOT NULL DEFAULT 0,
+  distribution_recovery_show_zero_balance TINYINT(1) NOT NULL DEFAULT 0,
+  distribution_collection_allocation_default VARCHAR(16) NOT NULL DEFAULT 'oldest_first',
+  distribution_dead_stock_days INT NOT NULL DEFAULT 90,
+  distribution_report_compare_default VARCHAR(32) NOT NULL DEFAULT 'previous_month',
+  distribution_gatepass_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  distribution_gatepass_cartons_mode VARCHAR(16) NOT NULL DEFAULT 'warn',
+  distribution_gatepass_freight_mode VARCHAR(16) NOT NULL DEFAULT 'warn',
+  distribution_gatepass_number_prefix VARCHAR(16) NOT NULL DEFAULT 'GP',
+  distribution_gatepass_number_next INT NOT NULL DEFAULT 1,
+  distribution_gatepass_print_a4_copies INT NOT NULL DEFAULT 2,
+  distribution_gatepass_print_thermal_copies INT NOT NULL DEFAULT 1,
+  distribution_schemes_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  distribution_scheme_auto_apply TINYINT(1) NOT NULL DEFAULT 1,
+  distribution_scheme_approval_required TINYINT(1) NOT NULL DEFAULT 0,
+  distribution_scheme_manual_override_permission VARCHAR(100) NOT NULL DEFAULT 'schemes.manual-override',
+  distribution_scheme_rest_end_rule VARCHAR(24) NOT NULL DEFAULT 'carry_forward',
+  distribution_late_discount_approval_required TINYINT(1) NOT NULL DEFAULT 1,
+  distribution_period_lock_policy VARCHAR(16) NOT NULL DEFAULT 'off',
+  distribution_period_stock_count_required TINYINT(1) NOT NULL DEFAULT 0,
+  distribution_period_close_reminder TINYINT(1) NOT NULL DEFAULT 1,
+  distribution_period_backup_max_age_days INT NOT NULL DEFAULT 7,
+  distribution_excel_reminder_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  distribution_excel_auto_send_enabled TINYINT(1) NOT NULL DEFAULT 0,
+  distribution_excel_recovery_sheet_default TINYINT(1) NOT NULL DEFAULT 0,
+  distribution_print_language VARCHAR(16) NOT NULL DEFAULT 'english',
+  distribution_urdu_font_size INT NOT NULL DEFAULT 100,
+  distribution_print_previous_balance TINYINT(1) NOT NULL DEFAULT 1,
+  distribution_trial_started_at TEXT NULL,
+  distribution_trial_ends_at TEXT NULL,
+  distribution_trial_used TINYINT(1) NOT NULL DEFAULT 0,
+  distribution_setup_state TEXT NULL,
+  distribution_request_whatsapp_number VARCHAR(60) NULL,
+  distribution_request_whatsapp_message TEXT NULL,
+  distribution_help_language VARCHAR(16) NOT NULL DEFAULT 'english',
   a4_template VARCHAR(255) NULL DEFAULT 'standard',
   shop_type VARCHAR(255) NOT NULL DEFAULT 'pharmacy',
   currency_code VARCHAR(255) NOT NULL DEFAULT 'PKR',
@@ -767,6 +840,16 @@ CREATE TABLE IF NOT EXISTS sale_invoices (
   advance_tax_mode VARCHAR(16) NULL,
   advance_tax_cpr_no VARCHAR(100) NULL,
   delivery_fee NUMERIC(15,2) NOT NULL DEFAULT 0,
+  distribution_town_id INTEGER NULL,
+  distribution_area_id INTEGER NULL,
+  distribution_salesman_id INTEGER NULL,
+  distribution_town_name VARCHAR(255) NULL,
+  distribution_area_name VARCHAR(255) NULL,
+  distribution_salesman_name VARCHAR(255) NULL,
+  customer_licence_no VARCHAR(100) NULL,
+  customer_licence_expiry TEXT NULL,
+  customer_ntn VARCHAR(100) NULL,
+  distribution_customer_type VARCHAR(100) NULL,
   CONSTRAINT sale_invoices_customer_id_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
   CONSTRAINT sale_invoices_doctor_id_fk FOREIGN KEY (doctor_id) REFERENCES doctors (id) ON DELETE SET NULL,
   CONSTRAINT sale_invoices_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL,
@@ -3288,3 +3371,489 @@ CREATE TABLE IF NOT EXISTS ocr_corrections (
   CONSTRAINT ocr_correction_supplier_fk FOREIGN KEY (supplier_id) REFERENCES suppliers (id) ON DELETE CASCADE
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ocr_corrections_unique ON ocr_corrections ("supplier_id", "normalized", "field", "scanned_value");
+
+-- ---------- Distribution Module 1 (2026-12-27): towns/areas/salesmen/companies + customer documents ----------
+CREATE TABLE IF NOT EXISTS distribution_salesmen (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        name VARCHAR(255) NOT NULL, mobile VARCHAR(60) NULL,
+        role VARCHAR(32) NOT NULL DEFAULT 'salesman',
+        commission_percent NUMERIC(5,2) NULL,
+        user_id INTEGER NULL, is_active TINYINT(1) NOT NULL DEFAULT 1,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT dist_salesmen_user_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL);
+CREATE TABLE IF NOT EXISTS distribution_towns (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        name VARCHAR(255) NOT NULL, code VARCHAR(50) NULL,
+        supply_days VARCHAR(255) NULL, default_salesman_id INTEGER NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT dist_towns_salesman_fk FOREIGN KEY (default_salesman_id)
+          REFERENCES distribution_salesmen (id) ON DELETE SET NULL);
+CREATE TABLE IF NOT EXISTS distribution_areas (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        town_id INTEGER NOT NULL, name VARCHAR(255) NOT NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT dist_areas_town_fk FOREIGN KEY (town_id) REFERENCES distribution_towns (id) ON DELETE CASCADE,
+        CONSTRAINT dist_areas_unique UNIQUE (town_id, name));
+CREATE TABLE IF NOT EXISTS distribution_salesman_towns (
+        salesman_id INTEGER NOT NULL, town_id INTEGER NOT NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (salesman_id, town_id),
+        CONSTRAINT dist_st_salesman_fk FOREIGN KEY (salesman_id) REFERENCES distribution_salesmen (id) ON DELETE CASCADE,
+        CONSTRAINT dist_st_town_fk FOREIGN KEY (town_id) REFERENCES distribution_towns (id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS distribution_companies (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        name VARCHAR(255) NOT NULL, code VARCHAR(50) NULL,
+        default_supplier_id INTEGER NULL, claim_contact VARCHAR(255) NULL,
+        expiry_claim_policy TEXT NULL, notes TEXT NULL,
+        email VARCHAR(255) NULL, whatsapp VARCHAR(60) NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT dist_companies_supplier_fk FOREIGN KEY (default_supplier_id)
+          REFERENCES suppliers (id) ON DELETE SET NULL);
+CREATE TABLE IF NOT EXISTS distribution_company_brands (
+        company_id INTEGER NOT NULL, brand_id INTEGER NOT NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (company_id, brand_id),
+        CONSTRAINT dist_cb_company_fk FOREIGN KEY (company_id) REFERENCES distribution_companies (id) ON DELETE CASCADE,
+        CONSTRAINT dist_cb_brand_fk FOREIGN KEY (brand_id) REFERENCES brands (id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS customer_documents (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        customer_id INTEGER NOT NULL, slot VARCHAR(32) NOT NULL,
+        original_name VARCHAR(255) NOT NULL, stored_path VARCHAR(500) NOT NULL,
+        mime_type VARCHAR(100) NOT NULL, size_bytes INTEGER NOT NULL DEFAULT 0,
+        uploaded_by INTEGER NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT cust_docs_customer_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
+        CONSTRAINT cust_docs_unique UNIQUE (customer_id, slot));
+CREATE INDEX IF NOT EXISTS idx_customers_town ON customers (town_id);
+CREATE INDEX IF NOT EXISTS idx_customers_dist_salesman ON customers (distribution_salesman_id);
+CREATE INDEX IF NOT EXISTS idx_sale_inv_dist_salesman ON sale_invoices (distribution_salesman_id);
+CREATE INDEX IF NOT EXISTS idx_sale_inv_dist_town ON sale_invoices (distribution_town_id);
+
+CREATE TABLE IF NOT EXISTS phone_upload_inbox (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        client_upload_id VARCHAR(80) NOT NULL,
+        section VARCHAR(40) NOT NULL,
+        status VARCHAR(20) NOT NULL DEFAULT 'receiving',
+        customer_id INTEGER NULL, supplier_id INTEGER NULL,
+        target_label VARCHAR(255) NULL, note TEXT NULL,
+        phone_id VARCHAR(80) NULL, phone_name VARCHAR(120) NULL,
+        paired_by INTEGER NULL,
+        file_count INTEGER NOT NULL DEFAULT 0,
+        combined_sha256 VARCHAR(80) NULL, duplicate_of_id INTEGER NULL,
+        direct_saved TINYINT(1) NOT NULL DEFAULT 0,
+        reject_reason TEXT NULL, ocr_result TEXT NULL, ocr_error TEXT NULL,
+        decided_by INTEGER NULL, decided_at TEXT NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT phone_upload_client_unique UNIQUE (client_upload_id));
+CREATE TABLE IF NOT EXISTS phone_upload_files (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        inbox_id INTEGER NOT NULL, page_no INTEGER NOT NULL DEFAULT 1,
+        original_name VARCHAR(255) NOT NULL, stored_path VARCHAR(500) NOT NULL,
+        mime_type VARCHAR(100) NOT NULL, size_bytes INTEGER NOT NULL DEFAULT 0,
+        sha256 VARCHAR(80) NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT phone_upload_file_inbox_fk FOREIGN KEY (inbox_id)
+          REFERENCES phone_upload_inbox (id) ON DELETE CASCADE,
+        CONSTRAINT phone_upload_file_page_unique UNIQUE (inbox_id, page_no));
+CREATE INDEX IF NOT EXISTS idx_phone_upload_status ON phone_upload_inbox (status);
+
+-- ---------- Distribution Module 2 (2026-12-27): claims / recovery / books / dead stock ----------
+CREATE TABLE IF NOT EXISTS distribution_claims (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        claim_number VARCHAR(40) NOT NULL, company_id INTEGER NOT NULL,
+        supplier_id INTEGER NULL, claim_type VARCHAR(100) NOT NULL DEFAULT 'Expiry',
+        status VARCHAR(20) NOT NULL DEFAULT 'draft',
+        claim_date TEXT NOT NULL, sent_date TEXT NULL, approved_date TEXT NULL,
+        settled_date TEXT NULL, rejected_date TEXT NULL,
+        company_reference VARCHAR(255) NULL, purchase_invoice_id INTEGER NULL,
+        claim_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+        expected_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+        approved_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+        settled_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+        revision INTEGER NOT NULL DEFAULT 1, is_opening TINYINT(1) NOT NULL DEFAULT 0,
+        internally_approved TINYINT(1) NOT NULL DEFAULT 0,
+        notes TEXT NULL, created_by INTEGER NULL, approved_by INTEGER NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT dist_claims_number_unique UNIQUE (claim_number),
+        CONSTRAINT dist_claims_company_fk FOREIGN KEY (company_id)
+          REFERENCES distribution_companies (id) ON DELETE RESTRICT);
+CREATE TABLE IF NOT EXISTS distribution_claim_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        claim_id INTEGER NOT NULL, product_id INTEGER NULL,
+        product_name VARCHAR(255) NULL, batch_id INTEGER NULL,
+        batch_number VARCHAR(255) NULL, expiry_date TEXT NULL,
+        quantity NUMERIC(15,3) NOT NULL DEFAULT 0,
+        rate NUMERIC(15,2) NOT NULL DEFAULT 0,
+        claim_percent NUMERIC(7,2) NOT NULL DEFAULT 100,
+        amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+        expected_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT dist_claim_items_claim_fk FOREIGN KEY (claim_id)
+          REFERENCES distribution_claims (id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS distribution_claim_documents (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        claim_id INTEGER NOT NULL, phone_upload_inbox_id INTEGER NULL,
+        source VARCHAR(20) NOT NULL DEFAULT 'upload',
+        original_name VARCHAR(255) NOT NULL, stored_path VARCHAR(500) NULL,
+        mime_type VARCHAR(100) NULL, size_bytes INTEGER NOT NULL DEFAULT 0,
+        uploaded_by INTEGER NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT dist_claim_docs_claim_fk FOREIGN KEY (claim_id)
+          REFERENCES distribution_claims (id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS distribution_claim_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        claim_id INTEGER NOT NULL, event VARCHAR(40) NOT NULL,
+        from_status VARCHAR(20) NULL, to_status VARCHAR(20) NULL,
+        amount NUMERIC(15,2) NULL, note TEXT NULL, user_id INTEGER NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT dist_claim_events_claim_fk FOREIGN KEY (claim_id)
+          REFERENCES distribution_claims (id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS distribution_claim_settlements (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        claim_id INTEGER NOT NULL, settlement_type VARCHAR(32) NOT NULL,
+        amount NUMERIC(15,2) NOT NULL, applied_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+        settlement_date TEXT NOT NULL, supplier_id INTEGER NULL,
+        account_id INTEGER NULL, payment_id INTEGER NULL,
+        account_transaction_id INTEGER NULL, purchase_invoice_id INTEGER NULL,
+        status VARCHAR(20) NOT NULL DEFAULT 'posted',
+        reference VARCHAR(255) NULL, notes TEXT NULL, created_by INTEGER NULL,
+        cancelled_by INTEGER NULL, cancelled_at TEXT NULL, cancel_reason TEXT NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT dist_claim_settle_claim_fk FOREIGN KEY (claim_id)
+          REFERENCES distribution_claims (id) ON DELETE RESTRICT);
+CREATE TABLE IF NOT EXISTS distribution_recovery_collections (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        payment_id INTEGER NOT NULL, customer_id INTEGER NOT NULL,
+        salesman_id INTEGER NULL, collection_date TEXT NOT NULL,
+        amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+        advance_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+        method VARCHAR(50) NOT NULL DEFAULT 'cash', notes TEXT NULL,
+        created_by INTEGER NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT dist_recovery_payment_unique UNIQUE (payment_id));
+CREATE TABLE IF NOT EXISTS distribution_saved_reports (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        user_id INTEGER NULL, name VARCHAR(255) NOT NULL,
+        report_type VARCHAR(32) NOT NULL, group_by VARCHAR(32) NOT NULL,
+        compare_mode VARCHAR(32) NOT NULL DEFAULT 'previous_month',
+        filters TEXT NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS distribution_day_closes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        close_date TEXT NOT NULL, account_id INTEGER NOT NULL,
+        expected_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+        counted_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+        difference NUMERIC(15,2) NOT NULL DEFAULT 0,
+        difference_posted TINYINT(1) NOT NULL DEFAULT 0,
+        account_transaction_id INTEGER NULL, note TEXT NULL,
+        closed_by INTEGER NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT dist_day_close_unique UNIQUE (close_date, account_id));
+CREATE TABLE IF NOT EXISTS distribution_action_drafts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        kind VARCHAR(32) NOT NULL, status VARCHAR(20) NOT NULL DEFAULT 'draft',
+        product_ids TEXT NULL, supplier_id INTEGER NULL, company_id INTEGER NULL,
+        linked_type VARCHAR(40) NULL, linked_id INTEGER NULL,
+        total_value NUMERIC(15,2) NOT NULL DEFAULT 0, notes TEXT NULL,
+        created_by INTEGER NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_dist_claims_company_status ON distribution_claims (company_id, status);
+CREATE INDEX IF NOT EXISTS idx_dist_claims_status_sent ON distribution_claims (status, sent_date);
+CREATE INDEX IF NOT EXISTS idx_dist_claim_items_claim ON distribution_claim_items (claim_id);
+CREATE INDEX IF NOT EXISTS idx_dist_claim_settle_claim ON distribution_claim_settlements (claim_id, status);
+CREATE INDEX IF NOT EXISTS idx_dist_recovery_date ON distribution_recovery_collections (collection_date, salesman_id);
+
+-- Distribution Module 3 (2026-12-27): gatepass/supply + schemes & rates.
+CREATE TABLE IF NOT EXISTS distribution_gatepasses (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        gatepass_number VARCHAR(40) NOT NULL,
+        customer_id INTEGER NOT NULL,
+        town_id INTEGER NULL,
+        area_id INTEGER NULL,
+        salesman_id INTEGER NULL,
+        vehicle_no VARCHAR(50) NULL,
+        driver_name VARCHAR(255) NULL,
+        status VARCHAR(20) NOT NULL DEFAULT 'booked',
+        supply_date TEXT NOT NULL,
+        packed_at TEXT NULL,
+        issued_at TEXT NULL,
+        out_at TEXT NULL,
+        closed_at TEXT NULL,
+        cancelled_at TEXT NULL,
+        cartons INTEGER NOT NULL DEFAULT 0,
+        goods_value NUMERIC(15,2) NOT NULL DEFAULT 0,
+        to_collect NUMERIC(15,2) NOT NULL DEFAULT 0,
+        collected_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+        advance_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+        short_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+        transporter VARCHAR(255) NULL,
+        builty_no VARCHAR(100) NULL,
+        freight_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+        freight_bearer VARCHAR(20) NOT NULL DEFAULT 'customer',
+        freight_paid TINYINT(1) NOT NULL DEFAULT 0,
+        freight_expense_id INTEGER NULL,
+        builty_document_id INTEGER NULL,
+        builty_document_name VARCHAR(255) NULL,
+        notes TEXT NULL,
+        cancel_reason VARCHAR(255) NULL,
+        created_by INTEGER NULL,
+        closed_by INTEGER NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT dist_gatepass_number_unique UNIQUE (gatepass_number));
+CREATE INDEX IF NOT EXISTS idx_dist_gatepass_status_date ON distribution_gatepasses (status, supply_date);
+CREATE INDEX IF NOT EXISTS idx_dist_gatepass_customer ON distribution_gatepasses (customer_id, supply_date);
+CREATE TABLE IF NOT EXISTS distribution_gatepass_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        gatepass_id INTEGER NOT NULL,
+        invoice_id INTEGER NOT NULL,
+        invoice_item_id INTEGER NULL,
+        product_id INTEGER NULL,
+        product_name VARCHAR(255) NULL,
+        batch_number VARCHAR(255) NULL,
+        expiry TEXT NULL,
+        qty NUMERIC(15,3) NOT NULL DEFAULT 0,
+        bonus_qty NUMERIC(15,3) NOT NULL DEFAULT 0,
+        packed_qty NUMERIC(15,3) NOT NULL DEFAULT 0,
+        carton_no VARCHAR(50) NULL,
+        packed TINYINT(1) NOT NULL DEFAULT 0,
+        short_qty NUMERIC(15,3) NOT NULL DEFAULT 0,
+        short_reason VARCHAR(255) NULL,
+        delivered_qty NUMERIC(15,3) NOT NULL DEFAULT 0,
+        returned_good_qty NUMERIC(15,3) NOT NULL DEFAULT 0,
+        returned_damaged_qty NUMERIC(15,3) NOT NULL DEFAULT 0,
+        backorder_qty NUMERIC(15,3) NOT NULL DEFAULT 0,
+        unit_price NUMERIC(15,2) NOT NULL DEFAULT 0,
+        line_value NUMERIC(15,2) NOT NULL DEFAULT 0,
+        sale_return_id INTEGER NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT distribution_gatepass_items_gatepass_id_fk FOREIGN KEY (gatepass_id) REFERENCES distribution_gatepasses (id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS idx_dist_gp_items_gatepass ON distribution_gatepass_items (gatepass_id);
+CREATE INDEX IF NOT EXISTS idx_dist_gp_items_invoice_item ON distribution_gatepass_items (invoice_item_id);
+CREATE TABLE IF NOT EXISTS distribution_gatepass_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        gatepass_id INTEGER NOT NULL,
+        event VARCHAR(40) NOT NULL,
+        from_status VARCHAR(20) NULL,
+        to_status VARCHAR(20) NULL,
+        amount NUMERIC(15,2) NULL,
+        note TEXT NULL,
+        user_id INTEGER NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT distribution_gatepass_events_gatepass_id_fk FOREIGN KEY (gatepass_id) REFERENCES distribution_gatepasses (id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS idx_dist_gp_events_gatepass ON distribution_gatepass_events (gatepass_id);
+CREATE TABLE IF NOT EXISTS distribution_backorders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        customer_id INTEGER NOT NULL,
+        gatepass_id INTEGER NULL,
+        gatepass_item_id INTEGER NULL,
+        invoice_id INTEGER NULL,
+        product_id INTEGER NULL,
+        product_name VARCHAR(255) NULL,
+        qty NUMERIC(15,3) NOT NULL DEFAULT 0,
+        fulfilled_qty NUMERIC(15,3) NOT NULL DEFAULT 0,
+        status VARCHAR(20) NOT NULL DEFAULT 'open',
+        reason VARCHAR(255) NULL,
+        created_by INTEGER NULL,
+        cancelled_by INTEGER NULL,
+        cancelled_at TEXT NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_dist_backorder_customer ON distribution_backorders (customer_id, status);
+CREATE TABLE IF NOT EXISTS distribution_quarantine_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        gatepass_id INTEGER NULL,
+        gatepass_item_id INTEGER NULL,
+        product_id INTEGER NULL,
+        product_name VARCHAR(255) NULL,
+        batch_number VARCHAR(255) NULL,
+        expiry TEXT NULL,
+        qty NUMERIC(15,3) NOT NULL DEFAULT 0,
+        reason VARCHAR(255) NULL,
+        status VARCHAR(24) NOT NULL DEFAULT 'quarantined',
+        created_by INTEGER NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_dist_quarantine_status ON distribution_quarantine_items (status);
+CREATE TABLE IF NOT EXISTS distribution_scheme_declarations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        scheme_number VARCHAR(40) NOT NULL,
+        name VARCHAR(255) NOT NULL,
+        company_id INTEGER NULL,
+        applies_scope VARCHAR(20) NOT NULL DEFAULT 'product',
+        applies_id INTEGER NULL,
+        customer_type VARCHAR(100) NULL,
+        customer_id INTEGER NULL,
+        kind VARCHAR(20) NOT NULL DEFAULT 'bonus',
+        buy_qty NUMERIC(15,3) NOT NULL DEFAULT 0,
+        get_qty NUMERIC(15,3) NOT NULL DEFAULT 0,
+        percent NUMERIC(7,2) NOT NULL DEFAULT 0,
+        rs_off NUMERIC(15,2) NOT NULL DEFAULT 0,
+        special_rate NUMERIC(15,2) NOT NULL DEFAULT 0,
+        valid_from TEXT NULL,
+        valid_to TEXT NULL,
+        approval_status VARCHAR(20) NOT NULL DEFAULT 'approved',
+        combinable TINYINT(1) NOT NULL DEFAULT 0,
+        rest_end_rule VARCHAR(24) NOT NULL DEFAULT 'carry_forward',
+        is_active TINYINT(1) NOT NULL DEFAULT 1,
+        notes TEXT NULL,
+        created_by INTEGER NULL,
+        approved_by INTEGER NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT dist_scheme_number_unique UNIQUE (scheme_number));
+CREATE INDEX IF NOT EXISTS idx_dist_scheme_active ON distribution_scheme_declarations (is_active, approval_status, kind);
+CREATE TABLE IF NOT EXISTS distribution_rest_bonus_balances (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        customer_id INTEGER NOT NULL,
+        product_id INTEGER NOT NULL,
+        scheme_id INTEGER NOT NULL,
+        progress_qty NUMERIC(15,3) NOT NULL DEFAULT 0,
+        owed_units NUMERIC(15,3) NOT NULL DEFAULT 0,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT dist_rest_bonus_unique UNIQUE (customer_id, product_id, scheme_id));
+CREATE INDEX IF NOT EXISTS idx_dist_rest_customer ON distribution_rest_bonus_balances (customer_id);
+CREATE TABLE IF NOT EXISTS distribution_scheme_applications (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        invoice_id INTEGER NOT NULL,
+        invoice_item_id INTEGER NULL,
+        customer_id INTEGER NULL,
+        product_id INTEGER NULL,
+        scheme_id INTEGER NULL,
+        kind VARCHAR(20) NOT NULL,
+        rate_source VARCHAR(20) NOT NULL DEFAULT 'default',
+        paid_qty NUMERIC(15,3) NOT NULL DEFAULT 0,
+        bonus_units NUMERIC(15,3) NOT NULL DEFAULT 0,
+        bonus_clawed NUMERIC(15,3) NOT NULL DEFAULT 0,
+        discount_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+        bonus_value NUMERIC(15,2) NOT NULL DEFAULT 0,
+        rest_before NUMERIC(15,3) NOT NULL DEFAULT 0,
+        rest_after NUMERIC(15,3) NOT NULL DEFAULT 0,
+        last_progress NUMERIC(15,3) NOT NULL DEFAULT 0,
+        returned_qty NUMERIC(15,3) NOT NULL DEFAULT 0,
+        status VARCHAR(24) NOT NULL DEFAULT 'applied',
+        manual_override TINYINT(1) NOT NULL DEFAULT 0,
+        created_by INTEGER NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_dist_scheme_app_invoice ON distribution_scheme_applications (invoice_id);
+CREATE INDEX IF NOT EXISTS idx_dist_scheme_app_scheme ON distribution_scheme_applications (scheme_id, status);
+CREATE TABLE IF NOT EXISTS distribution_scheme_audit (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        invoice_id INTEGER NULL,
+        customer_id INTEGER NULL,
+        product_id INTEGER NULL,
+        scheme_id INTEGER NULL,
+        event VARCHAR(40) NOT NULL,
+        detail TEXT NULL,
+        user_id INTEGER NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_dist_scheme_audit_invoice ON distribution_scheme_audit (invoice_id);
+CREATE TABLE IF NOT EXISTS distribution_late_discounts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        document_number VARCHAR(40) NOT NULL,
+        customer_id INTEGER NOT NULL,
+        company_id INTEGER NULL,
+        scheme_id INTEGER NULL,
+        discount_date TEXT NOT NULL,
+        kind VARCHAR(20) NOT NULL DEFAULT 'percent',
+        percent NUMERIC(7,2) NOT NULL DEFAULT 0,
+        amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+        bonus_units NUMERIC(15,3) NOT NULL DEFAULT 0,
+        status VARCHAR(20) NOT NULL DEFAULT 'draft',
+        payment_id INTEGER NULL,
+        claim_id INTEGER NULL,
+        notes TEXT NULL,
+        created_by INTEGER NULL,
+        approved_by INTEGER NULL,
+        posted_at TEXT NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT dist_late_discount_number_unique UNIQUE (document_number));
+CREATE INDEX IF NOT EXISTS idx_dist_late_customer ON distribution_late_discounts (customer_id, status);
+CREATE TABLE IF NOT EXISTS distribution_late_discount_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        late_discount_id INTEGER NOT NULL,
+        invoice_id INTEGER NULL,
+        product_id INTEGER NULL,
+        base_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+        amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+        bonus_units NUMERIC(15,3) NOT NULL DEFAULT 0,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT distribution_late_discount_items_late_discount_id_fk FOREIGN KEY (late_discount_id) REFERENCES distribution_late_discounts (id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS idx_dist_late_items_doc ON distribution_late_discount_items (late_discount_id);
+CREATE TABLE IF NOT EXISTS distribution_periods (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        period VARCHAR(7) NOT NULL,
+        status VARCHAR(20) NOT NULL DEFAULT 'open',
+        closed_by INTEGER NULL,
+        closed_at TEXT NULL,
+        reopened_by INTEGER NULL,
+        reopened_at TEXT NULL,
+        unlock_authorized_by INTEGER NULL,
+        unlock_reason TEXT NULL,
+        close_count INTEGER NOT NULL DEFAULT 0,
+        unlock_count INTEGER NOT NULL DEFAULT 0,
+        receivable_total NUMERIC(15,2) NOT NULL DEFAULT 0,
+        payable_total NUMERIC(15,2) NOT NULL DEFAULT 0,
+        stock_value_total NUMERIC(15,2) NOT NULL DEFAULT 0,
+        cash_bank_total NUMERIC(15,2) NOT NULL DEFAULT 0,
+        claims_waiting_total NUMERIC(15,2) NOT NULL DEFAULT 0,
+        opening_snapshot TEXT NULL,
+        backup_ref VARCHAR(255) NULL,
+        notes TEXT NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT dist_period_unique UNIQUE (period));
+CREATE INDEX IF NOT EXISTS idx_dist_period_status ON distribution_periods (status, period);
+CREATE TABLE IF NOT EXISTS distribution_period_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        period VARCHAR(7) NOT NULL,
+        event VARCHAR(40) NOT NULL,
+        user_id INTEGER NULL,
+        authorizer_id INTEGER NULL,
+        reason TEXT NULL,
+        before_snapshot TEXT NULL,
+        after_snapshot TEXT NULL,
+        detail TEXT NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_dist_period_events_period ON distribution_period_events (period, id);
+CREATE TABLE IF NOT EXISTS distribution_year_closes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        year INTEGER NOT NULL,
+        closed_by INTEGER NULL,
+        closed_at TEXT NULL,
+        opening_snapshot TEXT NULL,
+        notes TEXT NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT dist_year_close_unique UNIQUE (year));
+CREATE TABLE IF NOT EXISTS distribution_excel_pack_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+        company_id INTEGER NULL,
+        company_name VARCHAR(255) NULL,
+        period_from TEXT NULL,
+        period_to TEXT NULL,
+        sheets VARCHAR(255) NULL,
+        channel VARCHAR(20) NOT NULL DEFAULT 'download',
+        recipient VARCHAR(255) NULL,
+        totals TEXT NULL,
+        generated_by INTEGER NULL,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_dist_excel_pack_company ON distribution_excel_pack_logs (company_id, created_at);

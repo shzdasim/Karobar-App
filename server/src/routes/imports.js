@@ -448,7 +448,7 @@ function registerImport(resource, cfg) {
       const ctx = cfg.loadContext ? await cfg.loadContext(pool) : {};
       const checked = validateRows(cfg, rows, ctx);
       const valid = checked.filter((r) => r.valid);
-      const invalid = checked.length - valid;
+      const invalid = checked.length - valid.length;
       if (invalid > 0 && !insertValidOnly) {
         return res.status(422).json({ message: 'Import aborted due to validation error.', stats: { total: checked.length, valid: valid.length, invalid, committed: 0, new: 0, existing: 0 } });
       }

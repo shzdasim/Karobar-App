@@ -153,6 +153,14 @@ function statusOf(rec) {
   // Prefer the stored status column (post-migration truth).
   if (rec.status && ['valid', 'pending', 'invalid', 'expired'].includes(rec.status)) {
     if (rec.status === 'valid' && rec.expires_at && new Date(rec.expires_at).getTime() < Date.now()) return 'expired';
+    // Column-default 'pending' on a verified signed key (SQLite
+    // store paths that do not write status) is still valid.
+    if (rec.status === 'pending' && Number(rec.valid) === 1
+        && String(rec.license_key || '').startsWith('KRBL.')
+        && isSignedKeyFormat(rec.license_key)) {
+      if (rec.expires_at && new Date(rec.expires_at).getTime() < Date.now()) return 'expired';
+      return 'valid';
+    }
     return rec.status;
   }
   // Legacy rows (migration not applied): a row is only "valid" if it looks
@@ -225,7 +233,19 @@ function throttle(req, res, next) {
 router.get('/license/status', requirePerm('setting.view'), async (req, res, next) => {
   try {
     const rec = await latestLicenseRow();
-    res.json(publicStatus(rec));
+    const status = publicStatus(rec);
+    // Module 5: Distribution add-on card data rides on licence
+    // status (status/expiry/seats/bookers/trial/warning). No price.
+    try {
+      const m5 = require('../services/distributionModule5');
+      const addon = await m5.addonStateFor(pool);
+      status.distribution_addon = {
+        ...addon,
+        whatsapp_request_link: m5.whatsappRequestLink(addon,
+          { licenceMasked: status.license_key_masked }),
+      };
+    } catch (_) { status.distribution_addon = null; }
+    res.json(status);
   } catch (e) { next(e); }
 });
 
@@ -252,6 +272,28 @@ router.post('/license/activate', throttle, requirePerm('setting.update'), async 
           license_key_masked: maskKey(canonicalKey),
         });
       }
+      // Module 5 shop-match: a key issued to another shop is
+      // refused plainly and the old licence keeps running (nothing
+      // is stored). Only checked when both names are present.
+      const keyShop = String(payload.shop_name || payload.licensed_to
+        || payload.owner_name || '').trim();
+      if (keyShop) {
+        let shopName = '';
+        try {
+          const [srows] = await pool.query(
+            'SELECT store_name FROM settings WHERE id = 1 LIMIT 1');
+          shopName = String(srows[0]?.store_name || '').trim();
+        } catch (_) { shopName = ''; }
+        const norm = (v) => v.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        if (shopName && norm(keyShop) !== norm(shopName)) {
+          return res.status(422).json({
+            ok: false, valid: false, status: 'invalid',
+            reason: `This licence key belongs to another shop (${keyShop}). Your current licence is unchanged.`,
+            code: 'licence_other_shop',
+            license_key_masked: maskKey(canonicalKey),
+          });
+        }
+      }
       const tier = resolveTier(payload);
       const expiresAt = payloadExpiryISO(payload);
       await storeLicense({
@@ -263,6 +305,9 @@ router.post('/license/activate', throttle, requirePerm('setting.update'), async 
         tier, tier_label: TIERS[tier].label, modules: resolveModules(payload),
         seats: Number.isInteger(payload.seats) ? payload.seats : TIERS[tier].default_seats,
         expires_at: expiresAt, license_key_masked: maskKey(canonicalKey),
+        distribution_addon: await require('../services/distributionModule5')
+          .addonStateFor(pool).catch(() => null),
+        backup_reminder: 'Upgrading keeps the same install and data. Keep a fresh backup before changing licence keys.',
       });
     }
 

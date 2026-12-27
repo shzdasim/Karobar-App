@@ -140,6 +140,31 @@ CREATE TABLE IF NOT EXISTS customers (
   wholesale_credit_days INTEGER NULL,
   atl_status VARCHAR(16) NOT NULL DEFAULT 'unknown',
   atl_verified_at DATETIME NULL,
+  distribution_customer_type VARCHAR(100) NULL,
+  proprietor_name VARCHAR(255) NULL,
+  landmark VARCHAR(255) NULL,
+  mobile VARCHAR(60) NULL,
+  contact_person VARCHAR(255) NULL,
+  contact_mobile VARCHAR(60) NULL,
+  town_id BIGINT UNSIGNED NULL,
+  area_id BIGINT UNSIGNED NULL,
+  area_name VARCHAR(255) NULL,
+  distribution_salesman_id BIGINT UNSIGNED NULL,
+  supply_day VARCHAR(32) NULL,
+  price_list VARCHAR(100) NULL,
+  drug_licence_no VARCHAR(100) NULL,
+  drug_licence_category VARCHAR(100) NULL,
+  drug_licence_expiry DATE NULL,
+  registration_no VARCHAR(100) NULL,
+  registration_expiry DATE NULL,
+  strn VARCHAR(100) NULL,
+  cnic VARCHAR(50) NULL,
+  specialisation VARCHAR(255) NULL,
+  urdu_name VARCHAR(255) NULL,
+  urdu_address TEXT NULL,
+  print_language VARCHAR(16) NULL,
+  KEY idx_customers_town (town_id),
+  KEY idx_customers_dist_salesman (distribution_salesman_id),
   UNIQUE KEY customers_name_unique (name),
   UNIQUE KEY customers_email_unique (email),
   KEY idx_customers_name (name),
@@ -311,6 +336,56 @@ CREATE TABLE IF NOT EXISTS settings (
   thermal_template VARCHAR(255) NOT NULL DEFAULT 'standard',
   navigation_style VARCHAR(255) NOT NULL DEFAULT 'sidebar',
   sale_system VARCHAR(255) NOT NULL DEFAULT 'retail_wholesale',
+  business_mode VARCHAR(32) NULL,
+  distribution_licence_mode VARCHAR(16) NOT NULL DEFAULT 'warn',
+  distribution_licence_warn_days INT NOT NULL DEFAULT 30,
+  distribution_customer_types TEXT NULL,
+  distribution_doctor_label VARCHAR(255) NULL DEFAULT 'PMDC Registration',
+  distribution_print_licence_ntn TINYINT(1) NOT NULL DEFAULT 1,
+  distribution_grandfathered TINYINT(1) NOT NULL DEFAULT 0,
+  phone_upload_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  phone_upload_document_approval VARCHAR(16) NOT NULL DEFAULT 'approval',
+  distribution_claims_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  distribution_claim_approval_required TINYINT(1) NOT NULL DEFAULT 0,
+  distribution_claim_types TEXT NULL,
+  distribution_claim_expiry_window_days INT NOT NULL DEFAULT 90,
+  distribution_claim_settlement_default VARCHAR(32) NOT NULL DEFAULT 'credit_note',
+  distribution_recovery_print_default VARCHAR(16) NOT NULL DEFAULT 'a4',
+  distribution_recovery_urdu_headings TINYINT(1) NOT NULL DEFAULT 0,
+  distribution_recovery_show_zero_balance TINYINT(1) NOT NULL DEFAULT 0,
+  distribution_collection_allocation_default VARCHAR(16) NOT NULL DEFAULT 'oldest_first',
+  distribution_dead_stock_days INT NOT NULL DEFAULT 90,
+  distribution_report_compare_default VARCHAR(32) NOT NULL DEFAULT 'previous_month',
+  distribution_gatepass_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  distribution_gatepass_cartons_mode VARCHAR(16) NOT NULL DEFAULT 'warn',
+  distribution_gatepass_freight_mode VARCHAR(16) NOT NULL DEFAULT 'warn',
+  distribution_gatepass_number_prefix VARCHAR(16) NOT NULL DEFAULT 'GP',
+  distribution_gatepass_number_next INT NOT NULL DEFAULT 1,
+  distribution_gatepass_print_a4_copies INT NOT NULL DEFAULT 2,
+  distribution_gatepass_print_thermal_copies INT NOT NULL DEFAULT 1,
+  distribution_schemes_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  distribution_scheme_auto_apply TINYINT(1) NOT NULL DEFAULT 1,
+  distribution_scheme_approval_required TINYINT(1) NOT NULL DEFAULT 0,
+  distribution_scheme_manual_override_permission VARCHAR(100) NOT NULL DEFAULT 'schemes.manual-override',
+  distribution_scheme_rest_end_rule VARCHAR(24) NOT NULL DEFAULT 'carry_forward',
+  distribution_late_discount_approval_required TINYINT(1) NOT NULL DEFAULT 1,
+  distribution_period_lock_policy VARCHAR(16) NOT NULL DEFAULT 'off',
+  distribution_period_stock_count_required TINYINT(1) NOT NULL DEFAULT 0,
+  distribution_period_close_reminder TINYINT(1) NOT NULL DEFAULT 1,
+  distribution_period_backup_max_age_days INT NOT NULL DEFAULT 7,
+  distribution_excel_reminder_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  distribution_excel_auto_send_enabled TINYINT(1) NOT NULL DEFAULT 0,
+  distribution_excel_recovery_sheet_default TINYINT(1) NOT NULL DEFAULT 0,
+  distribution_print_language VARCHAR(16) NOT NULL DEFAULT 'english',
+  distribution_urdu_font_size INT NOT NULL DEFAULT 100,
+  distribution_print_previous_balance TINYINT(1) NOT NULL DEFAULT 1,
+  distribution_trial_started_at TEXT NULL,
+  distribution_trial_ends_at TEXT NULL,
+  distribution_trial_used TINYINT(1) NOT NULL DEFAULT 0,
+  distribution_setup_state TEXT NULL,
+  distribution_request_whatsapp_number VARCHAR(60) NULL,
+  distribution_request_whatsapp_message TEXT NULL,
+  distribution_help_language VARCHAR(16) NOT NULL DEFAULT 'english',
   a4_template VARCHAR(255) NULL DEFAULT 'standard',
   shop_type VARCHAR(255) NOT NULL DEFAULT 'pharmacy',
   currency_code VARCHAR(255) NOT NULL DEFAULT 'PKR',
@@ -675,6 +750,18 @@ CREATE TABLE IF NOT EXISTS sale_invoices (
   advance_tax_mode VARCHAR(16) NULL,
   advance_tax_cpr_no VARCHAR(100) NULL,
   delivery_fee DECIMAL(15,2) NOT NULL DEFAULT 0,
+  distribution_town_id BIGINT UNSIGNED NULL,
+  distribution_area_id BIGINT UNSIGNED NULL,
+  distribution_salesman_id BIGINT UNSIGNED NULL,
+  distribution_town_name VARCHAR(255) NULL,
+  distribution_area_name VARCHAR(255) NULL,
+  distribution_salesman_name VARCHAR(255) NULL,
+  customer_licence_no VARCHAR(100) NULL,
+  customer_licence_expiry DATE NULL,
+  customer_ntn VARCHAR(100) NULL,
+  distribution_customer_type VARCHAR(100) NULL,
+  KEY idx_sale_inv_dist_town (distribution_town_id),
+  KEY idx_sale_inv_dist_salesman (distribution_salesman_id),
   KEY idx_sale_invoices_terminal_id (terminal_id),
   UNIQUE KEY sale_invoices_posted_number_unique (posted_number),
   UNIQUE KEY sale_invoices_idempotency_key_unique (idempotency_key),
@@ -2663,7 +2750,7 @@ CREATE TABLE IF NOT EXISTS advance_tax_entries (
   invoice_type VARCHAR(24) NOT NULL,
   invoice_id INTEGER NULL,
   invoice_number VARCHAR(255) NULL,
-  entry_date TEXT NOT NULL,
+  entry_date DATE NOT NULL,
   section VARCHAR(16) NOT NULL DEFAULT '236H',
   atl_status VARCHAR(16) NULL,
   rate DECIMAL(5,2) NULL,
@@ -2673,7 +2760,7 @@ CREATE TABLE IF NOT EXISTS advance_tax_entries (
   cpr_no VARCHAR(100) NULL,
   challan_no VARCHAR(100) NULL,
   deposited_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
-  deposit_date TEXT NULL,
+  deposit_date DATE NULL,
   account_id INTEGER NULL,
   status VARCHAR(16) NOT NULL DEFAULT 'pending',
   notes TEXT NULL,
@@ -2687,7 +2774,7 @@ CREATE TABLE IF NOT EXISTS advance_tax_entries (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE TABLE IF NOT EXISTS advance_tax_deposits (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-  deposit_date TEXT NOT NULL,
+  deposit_date DATE NOT NULL,
   amount DECIMAL(15,2) NOT NULL DEFAULT 0,
   challan_no VARCHAR(100) NULL,
   cpr_no VARCHAR(100) NULL,
@@ -3047,3 +3134,536 @@ CREATE TABLE IF NOT EXISTS ocr_corrections (
   updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY ocr_corrections_unique (supplier_id, normalized, field, scanned_value)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------- Distribution Module 1 (2026-12-27): towns/areas/salesmen/companies + customer documents ----------
+CREATE TABLE IF NOT EXISTS distribution_salesmen (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      name VARCHAR(255) NOT NULL, mobile VARCHAR(60) NULL,
+      role VARCHAR(32) NOT NULL DEFAULT 'salesman',
+      commission_percent DECIMAL(5,2) NULL,
+      user_id BIGINT UNSIGNED NULL, is_active TINYINT(1) NOT NULL DEFAULT 1,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      KEY idx_dist_salesmen_user (user_id),
+      CONSTRAINT dist_salesmen_user_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_towns (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      name VARCHAR(255) NOT NULL, code VARCHAR(50) NULL,
+      supply_days VARCHAR(255) NULL, default_salesman_id BIGINT UNSIGNED NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      KEY idx_dist_towns_salesman (default_salesman_id),
+      CONSTRAINT dist_towns_salesman_fk FOREIGN KEY (default_salesman_id)
+        REFERENCES distribution_salesmen (id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_areas (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      town_id BIGINT UNSIGNED NOT NULL, name VARCHAR(255) NOT NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY dist_areas_unique (town_id, name),
+      CONSTRAINT dist_areas_town_fk FOREIGN KEY (town_id) REFERENCES distribution_towns (id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_salesman_towns (
+      salesman_id BIGINT UNSIGNED NOT NULL, town_id BIGINT UNSIGNED NOT NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (salesman_id, town_id),
+      KEY idx_dist_st_town (town_id),
+      CONSTRAINT dist_st_salesman_fk FOREIGN KEY (salesman_id) REFERENCES distribution_salesmen (id) ON DELETE CASCADE,
+      CONSTRAINT dist_st_town_fk FOREIGN KEY (town_id) REFERENCES distribution_towns (id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_companies (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      name VARCHAR(255) NOT NULL, code VARCHAR(50) NULL,
+      default_supplier_id BIGINT UNSIGNED NULL, claim_contact VARCHAR(255) NULL,
+      expiry_claim_policy TEXT NULL, notes TEXT NULL,
+      email VARCHAR(255) NULL, whatsapp VARCHAR(60) NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      KEY idx_dist_companies_supplier (default_supplier_id),
+      CONSTRAINT dist_companies_supplier_fk FOREIGN KEY (default_supplier_id)
+        REFERENCES suppliers (id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_company_brands (
+      company_id BIGINT UNSIGNED NOT NULL, brand_id BIGINT UNSIGNED NOT NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (company_id, brand_id),
+      KEY idx_dist_cb_brand (brand_id),
+      CONSTRAINT dist_cb_company_fk FOREIGN KEY (company_id) REFERENCES distribution_companies (id) ON DELETE CASCADE,
+      CONSTRAINT dist_cb_brand_fk FOREIGN KEY (brand_id) REFERENCES brands (id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS customer_documents (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      customer_id BIGINT UNSIGNED NOT NULL, slot VARCHAR(32) NOT NULL,
+      original_name VARCHAR(255) NOT NULL, stored_path VARCHAR(500) NOT NULL,
+      mime_type VARCHAR(100) NOT NULL, size_bytes BIGINT NOT NULL DEFAULT 0,
+      uploaded_by BIGINT UNSIGNED NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY cust_docs_unique (customer_id, slot),
+      CONSTRAINT cust_docs_customer_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS phone_upload_inbox (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      client_upload_id VARCHAR(80) NOT NULL,
+      section VARCHAR(40) NOT NULL,
+      status VARCHAR(20) NOT NULL DEFAULT 'receiving',
+      customer_id BIGINT UNSIGNED NULL, supplier_id BIGINT UNSIGNED NULL,
+      target_label VARCHAR(255) NULL, note TEXT NULL,
+      phone_id VARCHAR(80) NULL, phone_name VARCHAR(120) NULL,
+      paired_by BIGINT UNSIGNED NULL,
+      file_count INT NOT NULL DEFAULT 0,
+      combined_sha256 VARCHAR(80) NULL, duplicate_of_id BIGINT UNSIGNED NULL,
+      direct_saved TINYINT(1) NOT NULL DEFAULT 0,
+      reject_reason TEXT NULL, ocr_result MEDIUMTEXT NULL, ocr_error TEXT NULL,
+      decided_by BIGINT UNSIGNED NULL, decided_at DATETIME NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY phone_upload_client_unique (client_upload_id),
+      KEY idx_phone_upload_status (status)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS phone_upload_files (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      inbox_id BIGINT UNSIGNED NOT NULL, page_no INT NOT NULL DEFAULT 1,
+      original_name VARCHAR(255) NOT NULL, stored_path VARCHAR(500) NOT NULL,
+      mime_type VARCHAR(100) NOT NULL, size_bytes BIGINT NOT NULL DEFAULT 0,
+      sha256 VARCHAR(80) NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY phone_upload_file_page_unique (inbox_id, page_no),
+      CONSTRAINT phone_upload_file_inbox_fk FOREIGN KEY (inbox_id)
+        REFERENCES phone_upload_inbox (id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------- Distribution Module 2 (2026-12-27): claims / recovery / books / dead stock ----------
+CREATE TABLE IF NOT EXISTS distribution_claims (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, 
+      claim_number VARCHAR(40) NOT NULL, company_id BIGINT UNSIGNED NOT NULL,
+      supplier_id BIGINT UNSIGNED NULL, claim_type VARCHAR(100) NOT NULL DEFAULT 'Expiry',
+      status VARCHAR(20) NOT NULL DEFAULT 'draft',
+      claim_date DATE NOT NULL, sent_date DATE NULL, approved_date DATE NULL,
+      settled_date DATE NULL, rejected_date DATE NULL,
+      company_reference VARCHAR(255) NULL, purchase_invoice_id BIGINT UNSIGNED NULL,
+      claim_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+      expected_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+      approved_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+      settled_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+      revision INT NOT NULL DEFAULT 1, is_opening TINYINT(1) NOT NULL DEFAULT 0,
+      internally_approved TINYINT(1) NOT NULL DEFAULT 0,
+      notes TEXT NULL, created_by BIGINT UNSIGNED NULL, approved_by BIGINT UNSIGNED NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      , UNIQUE KEY dist_claims_number_unique (claim_number),
+      KEY idx_dist_claims_company_status (company_id, status),
+      KEY idx_dist_claims_status_sent (status, sent_date),
+      CONSTRAINT dist_claims_company_fk FOREIGN KEY (company_id)
+        REFERENCES distribution_companies (id) ON DELETE RESTRICT
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_claim_items (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, 
+      claim_id BIGINT UNSIGNED NOT NULL, product_id BIGINT UNSIGNED NULL,
+      product_name VARCHAR(255) NULL, batch_id BIGINT UNSIGNED NULL,
+      batch_number VARCHAR(255) NULL, expiry_date DATE NULL,
+      quantity DECIMAL(15,3) NOT NULL DEFAULT 0,
+      rate DECIMAL(15,2) NOT NULL DEFAULT 0,
+      claim_percent DECIMAL(7,2) NOT NULL DEFAULT 100,
+      amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+      expected_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      , KEY idx_dist_claim_items_claim (claim_id),
+      CONSTRAINT dist_claim_items_claim_fk FOREIGN KEY (claim_id)
+        REFERENCES distribution_claims (id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_claim_documents (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, 
+      claim_id BIGINT UNSIGNED NOT NULL, phone_upload_inbox_id BIGINT UNSIGNED NULL,
+      source VARCHAR(20) NOT NULL DEFAULT 'upload',
+      original_name VARCHAR(255) NOT NULL, stored_path VARCHAR(500) NULL,
+      mime_type VARCHAR(100) NULL, size_bytes BIGINT NOT NULL DEFAULT 0,
+      uploaded_by BIGINT UNSIGNED NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      , KEY idx_dist_claim_docs_claim (claim_id),
+      CONSTRAINT dist_claim_docs_claim_fk FOREIGN KEY (claim_id)
+        REFERENCES distribution_claims (id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_claim_events (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, 
+      claim_id BIGINT UNSIGNED NOT NULL, event VARCHAR(40) NOT NULL,
+      from_status VARCHAR(20) NULL, to_status VARCHAR(20) NULL,
+      amount DECIMAL(15,2) NULL, note TEXT NULL, user_id BIGINT UNSIGNED NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      , KEY idx_dist_claim_events_claim (claim_id),
+      CONSTRAINT dist_claim_events_claim_fk FOREIGN KEY (claim_id)
+        REFERENCES distribution_claims (id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_claim_settlements (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, 
+      claim_id BIGINT UNSIGNED NOT NULL, settlement_type VARCHAR(32) NOT NULL,
+      amount DECIMAL(15,2) NOT NULL, applied_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+      settlement_date DATE NOT NULL, supplier_id BIGINT UNSIGNED NULL,
+      account_id BIGINT UNSIGNED NULL, payment_id BIGINT UNSIGNED NULL,
+      account_transaction_id BIGINT UNSIGNED NULL,
+      purchase_invoice_id BIGINT UNSIGNED NULL,
+      status VARCHAR(20) NOT NULL DEFAULT 'posted',
+      reference VARCHAR(255) NULL, notes TEXT NULL, created_by BIGINT UNSIGNED NULL,
+      cancelled_by BIGINT UNSIGNED NULL, cancelled_at DATETIME NULL,
+      cancel_reason TEXT NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      , KEY idx_dist_claim_settle_claim (claim_id, status),
+      CONSTRAINT dist_claim_settle_claim_fk FOREIGN KEY (claim_id)
+        REFERENCES distribution_claims (id) ON DELETE RESTRICT
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_recovery_collections (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, 
+      payment_id BIGINT UNSIGNED NOT NULL, customer_id BIGINT UNSIGNED NOT NULL,
+      salesman_id BIGINT UNSIGNED NULL, collection_date DATE NOT NULL,
+      amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+      advance_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+      method VARCHAR(50) NOT NULL DEFAULT 'cash', notes TEXT NULL,
+      created_by BIGINT UNSIGNED NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      , UNIQUE KEY dist_recovery_payment_unique (payment_id),
+      KEY idx_dist_recovery_date (collection_date, salesman_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_saved_reports (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, 
+      user_id BIGINT UNSIGNED NULL, name VARCHAR(255) NOT NULL,
+      report_type VARCHAR(32) NOT NULL, group_by VARCHAR(32) NOT NULL,
+      compare_mode VARCHAR(32) NOT NULL DEFAULT 'previous_month',
+      filters TEXT NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_day_closes (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, 
+      close_date DATE NOT NULL, account_id BIGINT UNSIGNED NOT NULL,
+      expected_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+      counted_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+      difference DECIMAL(15,2) NOT NULL DEFAULT 0,
+      difference_posted TINYINT(1) NOT NULL DEFAULT 0,
+      account_transaction_id BIGINT UNSIGNED NULL, note TEXT NULL,
+      closed_by BIGINT UNSIGNED NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      , UNIQUE KEY dist_day_close_unique (close_date, account_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_action_drafts (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, 
+      kind VARCHAR(32) NOT NULL, status VARCHAR(20) NOT NULL DEFAULT 'draft',
+      product_ids TEXT NULL, supplier_id BIGINT UNSIGNED NULL,
+      company_id BIGINT UNSIGNED NULL, linked_type VARCHAR(40) NULL,
+      linked_id BIGINT UNSIGNED NULL,
+      total_value DECIMAL(15,2) NOT NULL DEFAULT 0, notes TEXT NULL,
+      created_by BIGINT UNSIGNED NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Distribution Module 3 (2026-12-27): gatepass/supply + schemes & rates.
+CREATE TABLE IF NOT EXISTS distribution_gatepasses (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      gatepass_number VARCHAR(40) NOT NULL,
+      customer_id BIGINT UNSIGNED NOT NULL,
+      town_id BIGINT UNSIGNED NULL,
+      area_id BIGINT UNSIGNED NULL,
+      salesman_id BIGINT UNSIGNED NULL,
+      vehicle_no VARCHAR(50) NULL,
+      driver_name VARCHAR(255) NULL,
+      status VARCHAR(20) NOT NULL DEFAULT 'booked',
+      supply_date DATE NOT NULL,
+      packed_at DATETIME NULL,
+      issued_at DATETIME NULL,
+      out_at DATETIME NULL,
+      closed_at DATETIME NULL,
+      cancelled_at DATETIME NULL,
+      cartons INT NOT NULL DEFAULT 0,
+      goods_value DECIMAL(15,2) NOT NULL DEFAULT 0,
+      to_collect DECIMAL(15,2) NOT NULL DEFAULT 0,
+      collected_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+      advance_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+      short_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+      transporter VARCHAR(255) NULL,
+      builty_no VARCHAR(100) NULL,
+      freight_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+      freight_bearer VARCHAR(20) NOT NULL DEFAULT 'customer',
+      freight_paid TINYINT(1) NOT NULL DEFAULT 0,
+      freight_expense_id BIGINT UNSIGNED NULL,
+      builty_document_id BIGINT UNSIGNED NULL,
+      builty_document_name VARCHAR(255) NULL,
+      notes TEXT NULL,
+      cancel_reason VARCHAR(255) NULL,
+      created_by BIGINT UNSIGNED NULL,
+      closed_by BIGINT UNSIGNED NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY dist_gatepass_number_unique (gatepass_number),
+      KEY idx_dist_gatepass_status_date (status, supply_date),
+      KEY idx_dist_gatepass_customer (customer_id, supply_date)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_gatepass_items (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      gatepass_id BIGINT UNSIGNED NOT NULL,
+      invoice_id BIGINT UNSIGNED NOT NULL,
+      invoice_item_id BIGINT UNSIGNED NULL,
+      product_id BIGINT UNSIGNED NULL,
+      product_name VARCHAR(255) NULL,
+      batch_number VARCHAR(255) NULL,
+      expiry DATE NULL,
+      qty DECIMAL(15,3) NOT NULL DEFAULT 0,
+      bonus_qty DECIMAL(15,3) NOT NULL DEFAULT 0,
+      packed_qty DECIMAL(15,3) NOT NULL DEFAULT 0,
+      carton_no VARCHAR(50) NULL,
+      packed TINYINT(1) NOT NULL DEFAULT 0,
+      short_qty DECIMAL(15,3) NOT NULL DEFAULT 0,
+      short_reason VARCHAR(255) NULL,
+      delivered_qty DECIMAL(15,3) NOT NULL DEFAULT 0,
+      returned_good_qty DECIMAL(15,3) NOT NULL DEFAULT 0,
+      returned_damaged_qty DECIMAL(15,3) NOT NULL DEFAULT 0,
+      backorder_qty DECIMAL(15,3) NOT NULL DEFAULT 0,
+      unit_price DECIMAL(15,2) NOT NULL DEFAULT 0,
+      line_value DECIMAL(15,2) NOT NULL DEFAULT 0,
+      sale_return_id BIGINT UNSIGNED NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      KEY idx_dist_gp_items_gatepass (gatepass_id),
+      KEY idx_dist_gp_items_invoice_item (invoice_item_id),
+      CONSTRAINT distribution_gatepass_items_gatepass_id_fk FOREIGN KEY (gatepass_id) REFERENCES distribution_gatepasses (id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_gatepass_events (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      gatepass_id BIGINT UNSIGNED NOT NULL,
+      event VARCHAR(40) NOT NULL,
+      from_status VARCHAR(20) NULL,
+      to_status VARCHAR(20) NULL,
+      amount DECIMAL(15,2) NULL,
+      note TEXT NULL,
+      user_id BIGINT UNSIGNED NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      KEY idx_dist_gp_events_gatepass (gatepass_id),
+      CONSTRAINT distribution_gatepass_events_gatepass_id_fk FOREIGN KEY (gatepass_id) REFERENCES distribution_gatepasses (id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_backorders (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      customer_id BIGINT UNSIGNED NOT NULL,
+      gatepass_id BIGINT UNSIGNED NULL,
+      gatepass_item_id BIGINT UNSIGNED NULL,
+      invoice_id BIGINT UNSIGNED NULL,
+      product_id BIGINT UNSIGNED NULL,
+      product_name VARCHAR(255) NULL,
+      qty DECIMAL(15,3) NOT NULL DEFAULT 0,
+      fulfilled_qty DECIMAL(15,3) NOT NULL DEFAULT 0,
+      status VARCHAR(20) NOT NULL DEFAULT 'open',
+      reason VARCHAR(255) NULL,
+      created_by BIGINT UNSIGNED NULL,
+      cancelled_by BIGINT UNSIGNED NULL,
+      cancelled_at DATETIME NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      KEY idx_dist_backorder_customer (customer_id, status)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_quarantine_items (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      gatepass_id BIGINT UNSIGNED NULL,
+      gatepass_item_id BIGINT UNSIGNED NULL,
+      product_id BIGINT UNSIGNED NULL,
+      product_name VARCHAR(255) NULL,
+      batch_number VARCHAR(255) NULL,
+      expiry DATE NULL,
+      qty DECIMAL(15,3) NOT NULL DEFAULT 0,
+      reason VARCHAR(255) NULL,
+      status VARCHAR(24) NOT NULL DEFAULT 'quarantined',
+      created_by BIGINT UNSIGNED NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      KEY idx_dist_quarantine_status (status)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_scheme_declarations (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      scheme_number VARCHAR(40) NOT NULL,
+      name VARCHAR(255) NOT NULL,
+      company_id BIGINT UNSIGNED NULL,
+      applies_scope VARCHAR(20) NOT NULL DEFAULT 'product',
+      applies_id BIGINT UNSIGNED NULL,
+      customer_type VARCHAR(100) NULL,
+      customer_id BIGINT UNSIGNED NULL,
+      kind VARCHAR(20) NOT NULL DEFAULT 'bonus',
+      buy_qty DECIMAL(15,3) NOT NULL DEFAULT 0,
+      get_qty DECIMAL(15,3) NOT NULL DEFAULT 0,
+      percent DECIMAL(7,2) NOT NULL DEFAULT 0,
+      rs_off DECIMAL(15,2) NOT NULL DEFAULT 0,
+      special_rate DECIMAL(15,2) NOT NULL DEFAULT 0,
+      valid_from DATE NULL,
+      valid_to DATE NULL,
+      approval_status VARCHAR(20) NOT NULL DEFAULT 'approved',
+      combinable TINYINT(1) NOT NULL DEFAULT 0,
+      rest_end_rule VARCHAR(24) NOT NULL DEFAULT 'carry_forward',
+      is_active TINYINT(1) NOT NULL DEFAULT 1,
+      notes TEXT NULL,
+      created_by BIGINT UNSIGNED NULL,
+      approved_by BIGINT UNSIGNED NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY dist_scheme_number_unique (scheme_number),
+      KEY idx_dist_scheme_active (is_active, approval_status, kind)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_rest_bonus_balances (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      customer_id BIGINT UNSIGNED NOT NULL,
+      product_id BIGINT UNSIGNED NOT NULL,
+      scheme_id BIGINT UNSIGNED NOT NULL,
+      progress_qty DECIMAL(15,3) NOT NULL DEFAULT 0,
+      owed_units DECIMAL(15,3) NOT NULL DEFAULT 0,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY dist_rest_bonus_unique (customer_id, product_id, scheme_id),
+      KEY idx_dist_rest_customer (customer_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_scheme_applications (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      invoice_id BIGINT UNSIGNED NOT NULL,
+      invoice_item_id BIGINT UNSIGNED NULL,
+      customer_id BIGINT UNSIGNED NULL,
+      product_id BIGINT UNSIGNED NULL,
+      scheme_id BIGINT UNSIGNED NULL,
+      kind VARCHAR(20) NOT NULL,
+      rate_source VARCHAR(20) NOT NULL DEFAULT 'default',
+      paid_qty DECIMAL(15,3) NOT NULL DEFAULT 0,
+      bonus_units DECIMAL(15,3) NOT NULL DEFAULT 0,
+      bonus_clawed DECIMAL(15,3) NOT NULL DEFAULT 0,
+      discount_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+      bonus_value DECIMAL(15,2) NOT NULL DEFAULT 0,
+      rest_before DECIMAL(15,3) NOT NULL DEFAULT 0,
+      rest_after DECIMAL(15,3) NOT NULL DEFAULT 0,
+      last_progress DECIMAL(15,3) NOT NULL DEFAULT 0,
+      returned_qty DECIMAL(15,3) NOT NULL DEFAULT 0,
+      status VARCHAR(24) NOT NULL DEFAULT 'applied',
+      manual_override TINYINT(1) NOT NULL DEFAULT 0,
+      created_by BIGINT UNSIGNED NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      KEY idx_dist_scheme_app_invoice (invoice_id),
+      KEY idx_dist_scheme_app_scheme (scheme_id, status)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_scheme_audit (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      invoice_id BIGINT UNSIGNED NULL,
+      customer_id BIGINT UNSIGNED NULL,
+      product_id BIGINT UNSIGNED NULL,
+      scheme_id BIGINT UNSIGNED NULL,
+      event VARCHAR(40) NOT NULL,
+      detail TEXT NULL,
+      user_id BIGINT UNSIGNED NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      KEY idx_dist_scheme_audit_invoice (invoice_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_late_discounts (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      document_number VARCHAR(40) NOT NULL,
+      customer_id BIGINT UNSIGNED NOT NULL,
+      company_id BIGINT UNSIGNED NULL,
+      scheme_id BIGINT UNSIGNED NULL,
+      discount_date DATE NOT NULL,
+      kind VARCHAR(20) NOT NULL DEFAULT 'percent',
+      percent DECIMAL(7,2) NOT NULL DEFAULT 0,
+      amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+      bonus_units DECIMAL(15,3) NOT NULL DEFAULT 0,
+      status VARCHAR(20) NOT NULL DEFAULT 'draft',
+      payment_id BIGINT UNSIGNED NULL,
+      claim_id BIGINT UNSIGNED NULL,
+      notes TEXT NULL,
+      created_by BIGINT UNSIGNED NULL,
+      approved_by BIGINT UNSIGNED NULL,
+      posted_at DATETIME NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY dist_late_discount_number_unique (document_number),
+      KEY idx_dist_late_customer (customer_id, status)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_late_discount_items (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      late_discount_id BIGINT UNSIGNED NOT NULL,
+      invoice_id BIGINT UNSIGNED NULL,
+      product_id BIGINT UNSIGNED NULL,
+      base_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+      amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+      bonus_units DECIMAL(15,3) NOT NULL DEFAULT 0,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      KEY idx_dist_late_items_doc (late_discount_id),
+      CONSTRAINT distribution_late_discount_items_late_discount_id_fk FOREIGN KEY (late_discount_id) REFERENCES distribution_late_discounts (id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_periods (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      period VARCHAR(7) NOT NULL,
+      status VARCHAR(20) NOT NULL DEFAULT 'open',
+      closed_by BIGINT UNSIGNED NULL,
+      closed_at DATETIME NULL,
+      reopened_by BIGINT UNSIGNED NULL,
+      reopened_at DATETIME NULL,
+      unlock_authorized_by BIGINT UNSIGNED NULL,
+      unlock_reason TEXT NULL,
+      close_count INT NOT NULL DEFAULT 0,
+      unlock_count INT NOT NULL DEFAULT 0,
+      receivable_total DECIMAL(15,2) NOT NULL DEFAULT 0,
+      payable_total DECIMAL(15,2) NOT NULL DEFAULT 0,
+      stock_value_total DECIMAL(15,2) NOT NULL DEFAULT 0,
+      cash_bank_total DECIMAL(15,2) NOT NULL DEFAULT 0,
+      claims_waiting_total DECIMAL(15,2) NOT NULL DEFAULT 0,
+      opening_snapshot TEXT NULL,
+      backup_ref VARCHAR(255) NULL,
+      notes TEXT NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY dist_period_unique (period),
+      KEY idx_dist_period_status (status, period)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_period_events (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      period VARCHAR(7) NOT NULL,
+      event VARCHAR(40) NOT NULL,
+      user_id BIGINT UNSIGNED NULL,
+      authorizer_id BIGINT UNSIGNED NULL,
+      reason TEXT NULL,
+      before_snapshot TEXT NULL,
+      after_snapshot TEXT NULL,
+      detail TEXT NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      KEY idx_dist_period_events_period (period, id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_year_closes (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      year INT NOT NULL,
+      closed_by BIGINT UNSIGNED NULL,
+      closed_at DATETIME NULL,
+      opening_snapshot TEXT NULL,
+      notes TEXT NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY dist_year_close_unique (year)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS distribution_excel_pack_logs (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      company_id BIGINT UNSIGNED NULL,
+      company_name VARCHAR(255) NULL,
+      period_from DATE NULL,
+      period_to DATE NULL,
+      sheets VARCHAR(255) NULL,
+      channel VARCHAR(20) NOT NULL DEFAULT 'download',
+      recipient VARCHAR(255) NULL,
+      totals TEXT NULL,
+      generated_by BIGINT UNSIGNED NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      KEY idx_dist_excel_pack_company (company_id, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

@@ -66,7 +66,7 @@ function makeCrud(cfg) {
       // 250 (was 10,000 = multi-MB payloads). Typing searches server-
       // side, so anyone past the cap is still findable.
       const limit = Math.max(1, Math.min(parseInt(req.query.limit, 10) || 50, 250));
-      let sql = `SELECT ${searchSelect} FROM ${table}`;
+      let sql = `SELECT ${searchSelect} FROM ${cfg.searchFrom || table}`;
       const params = [];
       if (q !== '') {
         const like = searchWhere ? searchWhere(q) : { sql: `${searchCols.map((c) => `${c} LIKE ?`).join(' OR ')}`, params: searchCols.map(() => `%${q}%`) };
