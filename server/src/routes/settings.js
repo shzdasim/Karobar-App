@@ -3,7 +3,7 @@
 const express = require('express');
 const { pool } = require('../db');
 const { serialize, validationError, isCalendarDate } = require('../helpers');
-const { authMiddleware, requirePerm } = require('../auth');
+const { authMiddleware, requirePerm, isAdmin } = require('../auth');
 const { checkStringLengths } = require('../crud');
 const { testSmtp } = require('../services/mailer');
 const { testCubeAi } = require('../services/cubeAi');
@@ -12,6 +12,11 @@ const whatsappBot = require('../services/whatsappBot');
 const whatsappBotModel = require('../services/whatsappBotModel');
 const { signedStorageUrl } = require('../services/signedUrls');
 const { invalidateSettingsCache } = require('../services/settingsCache');
+const distribution = require('../services/distribution');
+const distributionModule2 = require('../services/distributionModule2');
+const distributionModule3 = require('../services/distributionModule3');
+const periodLock = require('../services/periodLock');
+const distributionModule5 = require('../services/distributionModule5');
 const {
   isCustomTemplateId, parseCustomTemplates, normalizeTemplateList,
   PrintTemplateValidationError, templatesForPaper,
@@ -19,6 +24,11 @@ const {
 
 const router = express.Router();
 router.use(authMiddleware);
+// PUT /api/settings is an alias of the historical POST update.
+router.use((req, res, next) => {
+  if (req.method === 'PUT' && req.path === '/settings') req.method = 'POST';
+  next();
+});
 
 // SWEEP2-A1-BUG-03: GET/POST /api/settings returned every secret in
 // plaintext. Secrets are never returned — the response carries the value as
@@ -57,6 +67,66 @@ function maskSecrets(row) {
   // Settings UI renders the saved logo from logo_url; without it the
   // upload appeared to vanish on save/reload (logo_path was stored).
   out.logo_url = out.logo_path ? signedStorageUrl(String(out.logo_path).replace(/^\/+/, '')) : null;
+  // Distribution Module 1: customer types always leave as an array.
+  out.distribution_customer_types = distribution.parseCustomerTypes(out.distribution_customer_types);
+  out.distribution_licence_mode = distribution.normalizeLicenceMode(out.distribution_licence_mode);
+  out.distribution_licence_warn_days = distribution.normalizeWarnDays(out.distribution_licence_warn_days ?? 30);
+  out.distribution_doctor_label = String(out.distribution_doctor_label || '').trim() || distribution.DEFAULT_DOCTOR_LABEL;
+  out.distribution_print_licence_ntn = Number(out.distribution_print_licence_ntn ?? 1) === 1 ? 1 : 0;
+  out.distribution_grandfathered = Number(out.distribution_grandfathered || 0) === 1 ? 1 : 0;
+  // Phone Upload hub: on by default, documents need approval.
+  out.phone_upload_enabled = Number(out.phone_upload_enabled ?? 1) === 1 ? 1 : 0;
+  out.phone_upload_document_approval = String(out.phone_upload_document_approval) === 'direct' ? 'direct' : 'approval';
+  // Distribution Module 2 (Settings > Distribution tab): one shape out.
+  const m2s = distributionModule2.module2Settings(out);
+  out.distribution_claims_enabled = m2s.claims_enabled ? 1 : 0;
+  out.distribution_claim_approval_required = m2s.claim_approval_required ? 1 : 0;
+  out.distribution_claim_types = m2s.claim_types;
+  out.distribution_claim_expiry_window_days = m2s.claim_expiry_window_days;
+  out.distribution_claim_settlement_default = m2s.claim_settlement_default;
+  out.distribution_recovery_print_default = m2s.recovery_print_default;
+  out.distribution_recovery_urdu_headings = m2s.recovery_urdu_headings ? 1 : 0;
+  out.distribution_recovery_show_zero_balance = m2s.recovery_show_zero_balance ? 1 : 0;
+  out.distribution_collection_allocation_default = m2s.collection_allocation_default;
+  out.distribution_dead_stock_days = m2s.dead_stock_days;
+  out.distribution_report_compare_default = m2s.report_compare_default;
+  // Distribution Module 3 (gatepass + schemes): one shape out.
+  const m3s = distributionModule3.module3Settings(out);
+  out.distribution_gatepass_enabled = m3s.gatepass_enabled ? 1 : 0;
+  out.distribution_gatepass_cartons_mode = m3s.gatepass_cartons_mode;
+  out.distribution_gatepass_freight_mode = m3s.gatepass_freight_mode;
+  out.distribution_gatepass_number_prefix = m3s.gatepass_number_prefix;
+  out.distribution_gatepass_number_next = m3s.gatepass_number_next;
+  out.distribution_gatepass_print_a4_copies = m3s.gatepass_print_a4_copies;
+  out.distribution_gatepass_print_thermal_copies = m3s.gatepass_print_thermal_copies;
+  out.distribution_schemes_enabled = m3s.schemes_enabled ? 1 : 0;
+  out.distribution_scheme_auto_apply = m3s.scheme_auto_apply ? 1 : 0;
+  out.distribution_scheme_approval_required = m3s.scheme_approval_required ? 1 : 0;
+  out.distribution_scheme_manual_override_permission = m3s.scheme_manual_override_permission;
+  out.distribution_scheme_rest_end_rule = m3s.scheme_rest_end_rule;
+  out.distribution_late_discount_approval_required = m3s.late_discount_approval_required ? 1 : 0;
+  // Distribution Module 4 (period lock / Excel pack / Urdu print).
+  const m4s = periodLock.module4Settings(out);
+  out.distribution_period_lock_policy = m4s.period_lock_policy;
+  out.distribution_period_stock_count_required = m4s.period_stock_count_required ? 1 : 0;
+  out.distribution_period_close_reminder = m4s.period_close_reminder ? 1 : 0;
+  out.distribution_period_backup_max_age_days = m4s.period_backup_max_age_days;
+  out.distribution_excel_reminder_enabled = m4s.excel_reminder_enabled ? 1 : 0;
+  out.distribution_excel_auto_send_enabled = m4s.excel_auto_send_enabled ? 1 : 0;
+  out.distribution_excel_recovery_sheet_default = m4s.excel_recovery_sheet_default ? 1 : 0;
+  out.distribution_print_language = m4s.print_language;
+  out.distribution_urdu_font_size = m4s.urdu_font_size;
+  out.distribution_print_previous_balance = m4s.print_previous_balance ? 1 : 0;
+  // Distribution Module 5: blank/configurable request contact (no
+  // hardcoded price/number), help language. Trial/setup internals
+  // are not settings-form fields and never leave as editable.
+  out.distribution_request_whatsapp_number = String(out.distribution_request_whatsapp_number || '').trim() || null;
+  out.distribution_request_whatsapp_message = String(out.distribution_request_whatsapp_message || '').trim() || null;
+  out.distribution_help_language = String(out.distribution_help_language || 'english') === 'urdu' ? 'urdu' : 'english';
+  delete out.distribution_trial_started_at;
+  delete out.distribution_trial_ends_at;
+  delete out.distribution_trial_used;
+  delete out.distribution_setup_state;
   for (const f of SECRET_FIELDS) {
     out[`has_${f}`] = !!out[f];
     out[f] = null;
@@ -68,6 +138,56 @@ const SETTING_DEFAULTS = {
   printer_type: 'thermal', thermal_template: 'standard', a4_template: 'standard',
   share_paper_size: 'a4', share_show_logo: 1, navigation_style: 'sidebar',
   sale_system: 'retail_wholesale', shop_type: 'pharmacy', currency_code: 'PKR',
+  // Distribution Module 1: fresh rows carry an explicit mode with
+  // grandfathered = 0 (legacy rows derive + grandfather on first read).
+  business_mode: 'both', distribution_licence_mode: 'warn',
+  distribution_licence_warn_days: 30,
+  distribution_customer_types: JSON.stringify(distribution.DEFAULT_CUSTOMER_TYPES),
+  distribution_doctor_label: distribution.DEFAULT_DOCTOR_LABEL,
+  distribution_print_licence_ntn: 1, distribution_grandfathered: 0,
+  // Distribution Module 2 defaults (Malik decisions 2026-12-27).
+  distribution_claims_enabled: 1, distribution_claim_approval_required: 0,
+  distribution_claim_types: JSON.stringify(distributionModule2.DEFAULT_CLAIM_TYPES),
+  distribution_claim_expiry_window_days: 90,
+  distribution_claim_settlement_default: 'credit_note',
+  distribution_recovery_print_default: 'a4',
+  distribution_recovery_urdu_headings: 0,
+  distribution_recovery_show_zero_balance: 0,
+  distribution_collection_allocation_default: 'oldest_first',
+  distribution_dead_stock_days: 90,
+  distribution_report_compare_default: 'previous_month',
+  // Distribution Module 3 defaults (Malik decisions 2026-12-27).
+  distribution_gatepass_enabled: 1,
+  distribution_gatepass_cartons_mode: 'warn',
+  distribution_gatepass_freight_mode: 'warn',
+  distribution_gatepass_number_prefix: 'GP',
+  distribution_gatepass_number_next: 1,
+  distribution_gatepass_print_a4_copies: 2,
+  distribution_gatepass_print_thermal_copies: 1,
+  distribution_schemes_enabled: 1,
+  distribution_scheme_auto_apply: 1,
+  distribution_scheme_approval_required: 0,
+  distribution_scheme_manual_override_permission: 'schemes.manual-override',
+  distribution_scheme_rest_end_rule: 'carry_forward',
+  distribution_late_discount_approval_required: 1,
+  // Distribution Module 4 defaults (Malik decisions 2026-12-27):
+  // lock Off, stock count optional, Excel recovery off, auto-send
+  // OFF (reminder only), Urdu product names English, English digits.
+  distribution_period_lock_policy: 'off',
+  distribution_period_stock_count_required: 0,
+  distribution_period_close_reminder: 1,
+  distribution_period_backup_max_age_days: 7,
+  distribution_excel_reminder_enabled: 1,
+  distribution_excel_auto_send_enabled: 0,
+  distribution_excel_recovery_sheet_default: 0,
+  distribution_print_language: 'english',
+  distribution_urdu_font_size: 100,
+  distribution_print_previous_balance: 1,
+  // Module 5 defaults: no request number/message until owner sets
+  // them (price confirmed on WhatsApp, never hardcoded).
+  distribution_request_whatsapp_number: null,
+  distribution_request_whatsapp_message: null,
+  distribution_help_language: 'english',
   currency_symbol: 'Rs.', currency_position: 'before', currency_decimal_places: 2,
   expiry_warning_days: 90, cube_ai_enabled: 1, cube_groq_enabled: 1,
   whatsapp_media_retention_days: 90,
@@ -128,6 +248,7 @@ const SETTING_DEFAULTS = {
   // Advance income tax u/s 236H (2026-12-14): off by default.
   advance_tax_enabled: 0, advance_tax_shop_atl: 0,
   purchase_ocr_enabled: 0, smart_ocr_enabled: 0,
+  phone_upload_enabled: 1, phone_upload_document_approval: 'approval',
   purchase_tax_fields_enabled: 1, purchase_tax_gst_default: 1, purchase_tax_further_default: 1, purchase_tax_adv_default: 1, purchase_tax_fed_default: 1, purchase_tax_wht_default: 1,
   advance_tax_atl_rate: 0.5, advance_tax_non_atl_rate: 2.5,
   advance_tax_wholesale_mode: 'charge', advance_tax_purchase_record: 1,
@@ -254,6 +375,24 @@ const EXTRA_SETTINGS_COLUMNS = [
   ['zakat_anniversary_date', 'TEXT NULL'],
   // Home use HU- (migration 2026-12-14-home-use).
   ['home_issue_pin_threshold', 'DECIMAL(15,2) NOT NULL DEFAULT 2000'],
+  // Distribution Module 1 (migration 2026-12-27-distribution-module1).
+  ['business_mode', 'VARCHAR(32) NULL'],
+  ['distribution_licence_mode', "VARCHAR(16) NOT NULL DEFAULT 'warn'"],
+  ['distribution_licence_warn_days', 'INT NOT NULL DEFAULT 30'],
+  ['distribution_customer_types', 'TEXT NULL'],
+  ['distribution_doctor_label', "VARCHAR(255) NULL DEFAULT 'PMDC Registration'"],
+  ['distribution_print_licence_ntn', 'TINYINT(1) NOT NULL DEFAULT 1'],
+  ['distribution_grandfathered', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  // Phone Upload hub (migration 2026-12-27-phone-upload).
+  ['phone_upload_enabled', 'TINYINT(1) NOT NULL DEFAULT 1'],
+  ['phone_upload_document_approval', "VARCHAR(16) NOT NULL DEFAULT 'approval'"],
+  // Distribution Module 2 (migration 2026-12-27-distribution-module2).
+  ...distributionModule2.MODULE2_SETTINGS_COLUMNS,
+  // Distribution Module 3 (migration 2026-12-27-distribution-module3).
+  ...distributionModule3.MODULE3_SETTINGS_COLUMNS,
+  // Distribution Module 4 (migration 2026-12-27-distribution-module4).
+  ...periodLock.MODULE4_SETTINGS_COLUMNS,
+  ...distributionModule5.MODULE5_SETTINGS_COLUMNS,
   // WhatsApp AI reply assistant (migration 2026-12-25-whatsapp-ai-bot).
   ...whatsappBot.BOT_SETTING_COLUMNS,
 ];
@@ -287,6 +426,9 @@ router.get('/settings', requirePerm('setting.view'), async (req, res, next) => {
       await pool.query(`INSERT INTO settings (id, ${cols.join(', ')}) VALUES (1, ${cols.map(() => '?').join(', ')})`, cols.map((c) => SETTING_DEFAULTS[c]));
       s = (await pool.query('SELECT * FROM settings WHERE id = 1 LIMIT 1'))[0][0];
     }
+    if (!distribution.normalizeBusinessMode(s.business_mode)) {
+      s = await distribution.loadSettingsRow();
+    }
     res.json(maskSecrets(s));
   } catch (e) { next(e); }
 });
@@ -298,6 +440,29 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
     const b = req.body || {};
     const allowed = ['store_name', 'logo_path', 'phone_number', 'address', 'license_number', 'note',
       'printer_type', 'thermal_template', 'navigation_style', 'sale_system', 'a4_template', 'shop_type',
+      'business_mode', 'distribution_licence_mode', 'distribution_licence_warn_days',
+      'distribution_customer_types', 'distribution_doctor_label', 'distribution_print_licence_ntn',
+      'distribution_claims_enabled', 'distribution_claim_approval_required',
+      'distribution_claim_types', 'distribution_claim_expiry_window_days',
+      'distribution_claim_settlement_default', 'distribution_recovery_print_default',
+      'distribution_recovery_urdu_headings', 'distribution_recovery_show_zero_balance',
+      'distribution_collection_allocation_default', 'distribution_dead_stock_days',
+      'distribution_report_compare_default',
+      'distribution_gatepass_enabled', 'distribution_gatepass_cartons_mode',
+      'distribution_gatepass_freight_mode', 'distribution_gatepass_number_prefix',
+      'distribution_gatepass_number_next', 'distribution_gatepass_print_a4_copies',
+      'distribution_gatepass_print_thermal_copies', 'distribution_schemes_enabled',
+      'distribution_scheme_auto_apply', 'distribution_scheme_approval_required',
+      'distribution_scheme_manual_override_permission',
+      'distribution_scheme_rest_end_rule',
+      'distribution_late_discount_approval_required',
+      'distribution_period_lock_policy', 'distribution_period_stock_count_required',
+      'distribution_period_close_reminder', 'distribution_period_backup_max_age_days',
+      'distribution_excel_reminder_enabled', 'distribution_excel_auto_send_enabled',
+      'distribution_excel_recovery_sheet_default', 'distribution_print_language',
+      'distribution_urdu_font_size', 'distribution_print_previous_balance',
+      'distribution_request_whatsapp_number', 'distribution_request_whatsapp_message',
+      'distribution_help_language',
       'currency_code', 'currency_symbol', 'currency_position', 'currency_decimal_places',
       'expiry_warning_days', 'smtp_enabled', 'smtp_host', 'smtp_port', 'smtp_username', 'smtp_password',
       'smtp_encryption', 'smtp_from_address', 'smtp_from_name', 'cube_ai_enabled', 'cube_groq_enabled',
@@ -331,7 +496,7 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'refill_enabled', 'refill_exclude_controlled', 'refill_exclude_antibiotics',
       'refill_default_cycle_days', 'refill_reminder_lead_days',
       'refill_whatsapp_template',
-      'advance_tax_enabled', 'advance_tax_shop_atl', 'advance_tax_atl_rate', 'purchase_ocr_enabled','smart_ocr_enabled','purchase_tax_fields_enabled','purchase_tax_gst_default','purchase_tax_further_default','purchase_tax_adv_default','purchase_tax_fed_default','purchase_tax_wht_default',
+      'advance_tax_enabled', 'advance_tax_shop_atl', 'advance_tax_atl_rate', 'purchase_ocr_enabled','smart_ocr_enabled','phone_upload_enabled','phone_upload_document_approval','purchase_tax_fields_enabled','purchase_tax_gst_default','purchase_tax_further_default','purchase_tax_adv_default','purchase_tax_fed_default','purchase_tax_wht_default',
       'advance_tax_non_atl_rate', 'advance_tax_wholesale_mode',
       'advance_tax_purchase_record',
       'zakat_enabled', 'zakat_valuation_basis', 'zakat_nisab_basis',
@@ -396,6 +561,229 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
         });
       }
       updates.sale_system = mode;
+    }
+    // Distribution Module 1 settings validation (loud 422, plain words).
+    if (updates.business_mode !== undefined) {
+      const mode = distribution.normalizeBusinessMode(updates.business_mode);
+      if (!mode) {
+        return res.status(422).json({
+          message: 'The business_mode must be retail, distribution or both.',
+          errors: { business_mode: ['Must be retail, distribution or both.'] },
+        });
+      }
+      updates.business_mode = mode;
+    }
+    if (updates.distribution_licence_mode !== undefined) {
+      const mode = String(updates.distribution_licence_mode || '').toLowerCase();
+      if (!distribution.LICENCE_MODES.includes(mode)) {
+        return res.status(422).json({
+          message: 'The distribution licence rule must be off, warn or enforce.',
+          errors: { distribution_licence_mode: ['Must be off, warn or enforce.'] },
+        });
+      }
+      updates.distribution_licence_mode = mode;
+    }
+    if (updates.distribution_licence_warn_days !== undefined
+      && updates.distribution_licence_warn_days !== null && updates.distribution_licence_warn_days !== '') {
+      const v = Number(updates.distribution_licence_warn_days);
+      if (!Number.isInteger(v) || v < 0 || v > 3650) {
+        return res.status(422).json({
+          message: 'The licence warning days must be a whole number between 0 and 3650.',
+          errors: { distribution_licence_warn_days: ['Out of range.'] },
+        });
+      }
+      updates.distribution_licence_warn_days = v;
+    }
+    if (updates.distribution_customer_types !== undefined) {
+      let types = updates.distribution_customer_types;
+      if (typeof types === 'string') {
+        try { types = JSON.parse(types); } catch (_) { types = null; }
+      }
+      if (!Array.isArray(types) || !types.length || types.length > 50
+        || types.some((t) => typeof t !== 'string' || !t.trim() || t.trim().length > 100)) {
+        return res.status(422).json({
+          message: 'Customer types must be a list of names (at most 50, each at most 100 characters).',
+          errors: { distribution_customer_types: ['Must be a list of customer type names.'] },
+        });
+      }
+      updates.distribution_customer_types = JSON.stringify(
+        [...new Set(types.map((t) => t.trim()))]);
+    }
+    if (updates.distribution_doctor_label !== undefined) {
+      const v = String(updates.distribution_doctor_label || '').trim();
+      if (!v || v.length > 255) {
+        return res.status(422).json({
+          message: 'The doctor registration label must be text of at most 255 characters.',
+          errors: { distribution_doctor_label: ['Invalid label.'] },
+        });
+      }
+      updates.distribution_doctor_label = v;
+    }
+    if (updates.phone_upload_document_approval !== undefined) {
+      const mode = String(updates.phone_upload_document_approval || '').toLowerCase();
+      if (!['approval', 'direct'].includes(mode)) {
+        return res.status(422).json({
+          message: 'Phone document saving must be approval or direct.',
+          errors: { phone_upload_document_approval: ['Must be approval or direct.'] },
+        });
+      }
+      updates.phone_upload_document_approval = mode;
+    }
+    // Distribution Module 2 settings validation (loud 422, plain words).
+    if (updates.distribution_claim_types !== undefined) {
+      let types = updates.distribution_claim_types;
+      if (typeof types === 'string') {
+        try { types = JSON.parse(types); } catch (_) { types = types.split(','); }
+      }
+      if (!Array.isArray(types) || !types.length || types.length > 50
+        || types.some((t) => typeof t !== 'string' || !t.trim() || t.trim().length > 100)) {
+        return res.status(422).json({
+          message: 'Claim types must be a list of names (at most 50, each at most 100 characters).',
+          errors: { distribution_claim_types: ['Must be a list of claim type names.'] },
+        });
+      }
+      updates.distribution_claim_types = JSON.stringify([...new Set(types.map((t) => t.trim()))]);
+    }
+    for (const [field, label] of [
+      ['distribution_claim_expiry_window_days', 'Expiry claim window days'],
+      ['distribution_dead_stock_days', 'Dead stock days'],
+    ]) {
+      if (updates[field] !== undefined && updates[field] !== null && updates[field] !== '') {
+        const v = Number(updates[field]);
+        if (!Number.isInteger(v) || v < 0 || v > 3650) {
+          return res.status(422).json({
+            message: `${label} must be a whole number between 0 and 3650.`,
+            errors: { [field]: ['Out of range.'] },
+          });
+        }
+        updates[field] = v;
+      }
+    }
+    for (const [field, allowedValues, label] of [
+      ['distribution_claim_settlement_default', distributionModule2.SETTLEMENT_TYPES, 'Default claim settlement'],
+      ['distribution_recovery_print_default', ['a4', 'thermal'], 'Recovery sheet print'],
+      ['distribution_collection_allocation_default', ['oldest_first', 'manual'], 'Collection adjustment'],
+      ['distribution_report_compare_default', distributionModule2.COMPARE_MODES, 'Report compare default'],
+    ]) {
+      if (updates[field] !== undefined) {
+        const v = String(updates[field] || '').toLowerCase();
+        if (!allowedValues.includes(v)) {
+          return res.status(422).json({
+            message: `${label} must be one of: ${allowedValues.join(', ')}.`,
+            errors: { [field]: ['Invalid choice.'] },
+          });
+        }
+        updates[field] = v;
+      }
+    }
+    // Distribution Module 3 settings validation (loud 422, plain words).
+    for (const [field, allowedValues, label] of [
+      ['distribution_gatepass_cartons_mode', distributionModule3.MODES, 'Cartons required'],
+      ['distribution_gatepass_freight_mode', distributionModule3.MODES, 'Freight / builty required'],
+      ['distribution_scheme_rest_end_rule', distributionModule3.REST_END_RULES, 'Rest-bonus at scheme end'],
+    ]) {
+      if (updates[field] !== undefined) {
+        const v = String(updates[field] || '').toLowerCase();
+        if (!allowedValues.includes(v)) {
+          return res.status(422).json({
+            message: `${label} must be one of: ${allowedValues.join(', ')}.`,
+            errors: { [field]: ['Invalid choice.'] },
+          });
+        }
+        updates[field] = v;
+      }
+    }
+    for (const [field, label, min, max] of [
+      ['distribution_gatepass_number_next', 'Gatepass next number', 1, 999999999],
+      ['distribution_gatepass_print_a4_copies', 'Gatepass A4 print copies', 0, 10],
+      ['distribution_gatepass_print_thermal_copies', 'Gatepass thermal print copies', 0, 10],
+    ]) {
+      if (updates[field] !== undefined && updates[field] !== null && updates[field] !== '') {
+        const v = Number(updates[field]);
+        if (!Number.isInteger(v) || v < min || v > max) {
+          return res.status(422).json({
+            message: `${label} must be a whole number between ${min} and ${max}.`,
+            errors: { [field]: ['Out of range.'] },
+          });
+        }
+        updates[field] = v;
+      }
+    }
+    if (updates.distribution_gatepass_number_prefix !== undefined) {
+      const v = String(updates.distribution_gatepass_number_prefix || '').trim()
+        .replace(/[^A-Za-z0-9-]/g, '').slice(0, 16);
+      if (!v) {
+        return res.status(422).json({
+          message: 'Gatepass number prefix cannot be empty (for example GP).',
+          errors: { distribution_gatepass_number_prefix: ['Prefix is required.'] },
+        });
+      }
+      updates.distribution_gatepass_number_prefix = v;
+    }
+    if (updates.distribution_scheme_manual_override_permission !== undefined) {
+      const v = String(updates.distribution_scheme_manual_override_permission || '').trim();
+      if (!/^[a-z0-9_.-]{3,100}$/i.test(v)) {
+        return res.status(422).json({
+          message: 'Manual rate override permission must be a permission name like schemes.manual-override.',
+          errors: { distribution_scheme_manual_override_permission: ['Invalid permission name.'] },
+        });
+      }
+      updates.distribution_scheme_manual_override_permission = v;
+    }
+    // Distribution Module 4 settings validation (loud 422, plain words).
+    if (updates.distribution_period_lock_policy !== undefined) {
+      const v = String(updates.distribution_period_lock_policy || '').toLowerCase();
+      if (!periodLock.LOCK_POLICIES.includes(v)) {
+        return res.status(422).json({
+          message: 'Period lock must be off, warn or enforce.',
+          errors: { distribution_period_lock_policy: ['Must be off, warn or enforce.'] },
+        });
+      }
+      updates.distribution_period_lock_policy = v;
+    }
+    if (updates.distribution_print_language !== undefined) {
+      const v = String(updates.distribution_print_language || '').toLowerCase();
+      if (!periodLock.PRINT_LANGUAGES.includes(v)) {
+        return res.status(422).json({
+          message: 'Print language must be english, urdu or both.',
+          errors: { distribution_print_language: ['Must be english, urdu or both.'] },
+        });
+      }
+      updates.distribution_print_language = v;
+    }
+    if (updates.distribution_help_language !== undefined) {
+      const v = String(updates.distribution_help_language || '').toLowerCase();
+      if (!['english', 'urdu'].includes(v)) {
+        return res.status(422).json({
+          message: 'Help language must be english or urdu.',
+          errors: { distribution_help_language: ['Must be english or urdu.'] },
+        });
+      }
+      updates.distribution_help_language = v;
+    }
+    if (updates.distribution_request_whatsapp_number !== undefined
+        && updates.distribution_request_whatsapp_number !== null
+        && String(updates.distribution_request_whatsapp_number).trim() !== ''
+        && !/^[+\d][\d\s-]{6,19}$/.test(String(updates.distribution_request_whatsapp_number).trim())) {
+      return res.status(422).json({
+        message: 'WhatsApp request number must be a phone number, or leave it blank.',
+        errors: { distribution_request_whatsapp_number: ['Invalid phone number.'] },
+      });
+    }
+    for (const [field, label, min, max] of [
+      ['distribution_period_backup_max_age_days', 'Backup max age days', 0, 3650],
+      ['distribution_urdu_font_size', 'Urdu font size', 50, 200],
+    ]) {
+      if (updates[field] !== undefined && updates[field] !== null && updates[field] !== '') {
+        const v = Number(updates[field]);
+        if (!Number.isInteger(v) || v < min || v > max) {
+          return res.status(422).json({
+            message: `${label} must be a whole number between ${min} and ${max}.`,
+            errors: { [field]: ['Out of range.'] },
+          });
+        }
+        updates[field] = v;
+      }
     }
     for (const modeField of ['rx_enforcement_mode', 'clinical_check_mode']) {
       if (updates[modeField] !== undefined) {
@@ -695,7 +1083,12 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'loyalty_enabled', 'loyalty_exclude_controlled', 'insurance_enabled',
       'refill_enabled', 'refill_exclude_controlled', 'refill_exclude_antibiotics',
       'advance_tax_enabled', 'advance_tax_shop_atl', 'advance_tax_purchase_record','purchase_ocr_enabled','smart_ocr_enabled','purchase_tax_fields_enabled','purchase_tax_gst_default','purchase_tax_further_default','purchase_tax_adv_default','purchase_tax_fed_default','purchase_tax_wht_default',
-      'zakat_enabled', 'zakat_include_advance_tax',
+      'zakat_enabled', 'zakat_include_advance_tax', 'distribution_print_licence_ntn', 'phone_upload_enabled',
+      'distribution_claims_enabled', 'distribution_claim_approval_required',
+      'distribution_recovery_urdu_headings', 'distribution_recovery_show_zero_balance',
+      'distribution_gatepass_enabled', 'distribution_schemes_enabled',
+      'distribution_scheme_auto_apply', 'distribution_scheme_approval_required',
+      'distribution_late_discount_approval_required',
       'wa_bot_enabled', 'wa_bot_kill_switch', 'wa_bot_model_enabled',
       'wa_bot_auto_shop_info', 'wa_bot_auto_app_offer', 'wa_bot_auto_product',
       'wa_bot_auto_order_status', 'wa_bot_auto_delivery',
@@ -903,6 +1296,79 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
         await pool.query(`INSERT INTO settings (id, ${cols.join(', ')}) VALUES (1, ${cols.map(() => '?').join(', ')})`, cols.map((c) => SETTING_DEFAULTS[c]));
       }
     }
+    // Business Mode gate + sale_system sync: changing the mode is
+    // Admin-only (setting.update alone is not enough — a manager must
+    // not switch the shop between Retail/Distribution). Re-saving the
+    // current mode is always allowed (Settings posts whole tabs). The
+    // legacy sale_system field is a mirror of the mode, so it goes
+    // through the exact same Admin gate.
+    // Fix B (Malik pricing decision, 2026-12-27): plain legacy
+    // wholesale (sale_system retail_wholesale toggle + wholesale
+    // invoice channel) was free before Distribution existed and stays
+    // free — switching mode/sale_system is NOT paywalled (that was a
+    // one-way door). The paid add-on gates the Distribution modules,
+    // pages and API (towns/claims/gatepass/schemes/recovery/reports/
+    // excel-pack) via distributionAddonGuard + nav/route guards.
+    {
+      const cur = await distribution.loadSettingsRow();
+      const currentMode = distribution.normalizeBusinessMode(cur.business_mode)
+        || distribution.businessModeFromSaleSystem(cur.sale_system);
+      const requestedMode = updates.business_mode !== undefined
+        ? updates.business_mode
+        : (updates.sale_system !== undefined
+          ? distribution.businessModeFromSaleSystem(updates.sale_system)
+          : undefined);
+      if (requestedMode !== undefined && requestedMode !== currentMode) {
+        if (!isAdmin(req.user)) {
+          return res.status(403).json({
+            message: 'Only an Admin can change the Business Mode. '
+              + 'Ask the shop owner/Admin to switch between Retail and Distribution.',
+            errors: { business_mode: ['Only an Admin can change the Business Mode.'] },
+          });
+        }
+      }
+      if (updates.business_mode !== undefined) {
+        updates.sale_system = distribution.saleSystemFromBusinessMode(updates.business_mode);
+      } else if (updates.sale_system !== undefined) {
+        updates.business_mode = distribution.businessModeFromSaleSystem(updates.sale_system);
+      }
+    }
+    // Fix E-B3: weakening the period lock (Enforce -> Warn/Off, or
+    // Warn -> Off) needs an Admin/Manager PIN + reason and is audited
+    // — setting.update alone must not silently disarm the lock.
+    // Strengthening (Off -> Warn/Enforce) stays a normal setting save.
+    let policyWeakening = null;
+    if (updates.distribution_period_lock_policy !== undefined) {
+      const curRow = (await pool.query('SELECT distribution_period_lock_policy FROM settings WHERE id = 1 LIMIT 1').catch(() => [[]]))[0][0] || {};
+      const rank = { off: 0, warn: 1, enforce: 2 };
+      const from = String(curRow.distribution_period_lock_policy || 'off').toLowerCase();
+      const to = updates.distribution_period_lock_policy;
+      if ((rank[to] ?? 0) < (rank[from] ?? 0)) {
+        const reason = String(b.period_lock_policy_reason || '').trim();
+        const pin = b.period_lock_policy_pin || b.manager_pin || b.operator_pin;
+        const m4 = require('../services/distributionModule4');
+        if (m4.unlockPinLocked(req.user?.id)) {
+          return res.status(429).json({
+            message: 'Too many wrong manager PINs. Wait 15 minutes, then try again.',
+            errors: { period_lock_policy_pin: ['Too many wrong PIN attempts.'] },
+            code: 'manager_pin_rate_limited', requires_manager_pin: true,
+          });
+        }
+        const authorizer = await m4.resolveUnlockPinAuthorizer(pool, pin);
+        m4.recordUnlockPinResult(req.user?.id, !!authorizer);
+        if (!authorizer || reason.length < 3) {
+          return res.status(422).json({
+            message: 'Turning the period lock down needs a manager PIN and a reason (for the audit record).',
+            errors: {
+              period_lock_policy_pin: ['Manager PIN is not correct.'],
+              period_lock_policy_reason: ['Write the reason.'],
+            },
+            code: 'manager_pin_required', requires_manager_pin: true,
+          });
+        }
+        policyWeakening = { from, to, reason, authorizer };
+      }
+    }
     const filteredEntries = Object.entries(updates).filter(([k]) => existingCols.has(k));
     if (filteredEntries.length) {
       const sets = filteredEntries.map(([k]) => `\`${k}\` = ?`).join(', ');
@@ -910,6 +1376,18 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       // Share/print read settings through a short-TTL cache: a save
       // must apply to the very next document.
       invalidateSettingsCache();
+    }
+    if (policyWeakening) {
+      const periodLockSvc = require('../services/periodLock');
+      await periodLockSvc.ensureModule4Schema().catch(() => {});
+      await periodLockSvc.recordPeriodEvent(pool, {
+        period: new Date().toISOString().slice(0, 7),
+        event: 'lock_policy_weakened',
+        userId: req.user?.id || null,
+        authorizerId: policyWeakening.authorizer.id,
+        reason: policyWeakening.reason,
+        detail: { from: policyWeakening.from, to: policyWeakening.to },
+      }).catch(() => {});
     }
     // Kill switch / bot off / model off: stop the local AI sidecar
     // immediately so its RAM returns to the shop PC at once.
@@ -992,6 +1470,30 @@ router.get('/sale-system', async (req, res, next) => {
           })(),
         };
       })(),
+      ...(await (async () => {
+        const ctx = await distribution.distributionContext();
+        return {
+          business_mode: ctx.business_mode,
+          distribution_entitled: ctx.entitled,
+          entitled: ctx.entitled,
+          distribution_grandfathered: ctx.grandfathered,
+          grandfathered: ctx.grandfathered,
+          distribution_licence_mode: ctx.licence_mode,
+          distribution_licence_warn_days: ctx.warn_days,
+          distribution_customer_types: ctx.customer_types,
+          distribution_doctor_label: ctx.doctor_label,
+          distribution_print_licence_ntn: ctx.print_licence_ntn,
+          distribution_addon_status: ctx.addon_status,
+          distribution_can_write: ctx.can_write_distribution,
+          distribution_read_only: ctx.distribution_read_only,
+          distribution_addon_expires_at: ctx.addon_expires_at,
+          distribution_addon_days_left: ctx.addon_days_left,
+          distribution_addon_warning_level: ctx.addon_warning_level,
+          distribution_addon_message: ctx.addon_message,
+          distribution_trial: ctx.trial,
+          distribution_bookers_included: ctx.bookers_included,
+        };
+      })()),
       fbr_enabled: Number(s.fbr_enabled ?? 0) === 1,
       fbr_environment: s.fbr_environment || 'sandbox',
       fbr_mode: s.fbr_mode || 'digital_invoicing',

@@ -616,6 +616,143 @@ async function writeDatabaseSnapshot(pool, type, filepath) {
   return { driver: 'sqlite', ...info, source: path.basename(sqlitePath()) };
 }
 
+
+// ---- Customer documents sidecar (Distribution Module 1) ----
+// Licence/NTN document files live under <storage>/customer-documents/,
+// outside the database, so a database-only backup would restore rows
+// pointing at missing files. Every non-settings backup therefore also
+// writes a sidecar bundle beside the backup file:
+//   <backup filename>.customer-documents.json      (plain backup)
+//   <backup filename>.customer-documents.json.enc  (encrypted backup,
+//     same master key/wraps as the database file — never plaintext
+//     licence copies beside an encrypted backup)
+// Restore copies the bundle back into storage; retention pruning and
+// backup deletion remove it with its backup. A sidecar write failure
+// fails the backup loudly instead of silently shipping an incomplete one.
+function storageRootDir() {
+  return process.env.KAROBAR_STORAGE_DIR
+    || path.join(__dirname, '..', '..', 'public', 'storage');
+}
+function customerDocumentsDir() {
+  return path.join(storageRootDir(), 'customer-documents');
+}
+// Module 2 claim documents ride in the same sidecar bundle (folder
+// field per file; old bundles without it restore as customer docs).
+const DOCUMENT_FOLDERS = ['customer-documents', 'claim-documents'];
+function documentsSidecarPaths(backupFilepath) {
+  return {
+    plain: `${backupFilepath}.customer-documents.json`,
+    encrypted: `${backupFilepath}.customer-documents.json.enc`,
+  };
+}
+async function writeCustomerDocumentsSidecar(backupFilepath, { masterKey = null, encConfig = null } = {}) {
+  const files = [];
+  let bytes = 0;
+  for (const folder of DOCUMENT_FOLDERS) {
+    const dir = path.join(storageRootDir(), folder);
+    let names = [];
+    try {
+      names = (await fs.promises.readdir(dir)).filter((n) => !n.startsWith('.'));
+    } catch (_) { names = []; } // no documents yet: bundle is empty, still written
+    for (const name of names.sort()) {
+      const full = path.join(dir, name);
+      const stat = await fs.promises.stat(full).catch(() => null);
+      if (!stat || !stat.isFile()) continue;
+      const data = await fs.promises.readFile(full);
+      bytes += data.length;
+      files.push({ folder, name, size: data.length, data_base64: data.toString('base64') });
+    }
+  }
+  const payload = JSON.stringify({
+    kind: 'karobar-customer-documents', version: 1,
+    exported_at: new Date().toISOString(), files,
+  });
+  const paths = documentsSidecarPaths(backupFilepath);
+  if (masterKey && encConfig) {
+    // Plaintext bundle temp lives in the OS temp dir, never beside the
+    // backup: a crash must not leave readable licence copies in the
+    // backup/offsite folder next to an encrypted backup.
+    const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'karobar-docs-'));
+    const tmp = path.join(tmpDir, path.basename(paths.plain));
+    await fs.promises.writeFile(tmp, payload, { encoding: 'utf8', mode: 0o600 });
+    try {
+      await backupCrypto.encryptBackupFile(tmp, paths.encrypted, {
+        masterKey,
+        keyId: encConfig.key_id,
+        wraps: {
+          mk_by_password: encConfig.mk_by_password,
+          mk_by_recovery: encConfig.mk_by_recovery,
+        },
+        originalFilename: path.basename(paths.plain),
+      });
+    } finally {
+      try { await fs.promises.rm(tmpDir, { recursive: true, force: true }); } catch { /* gone */ }
+    }
+    return { count: files.length, bytes, file: path.basename(paths.encrypted), encrypted: true };
+  }
+  await fs.promises.writeFile(paths.plain, payload, 'utf8');
+  return { count: files.length, bytes, file: path.basename(paths.plain), encrypted: false };
+}
+async function deleteCustomerDocumentsSidecar(backupFilepath) {
+  const paths = documentsSidecarPaths(backupFilepath);
+  for (const f of [paths.plain, paths.encrypted]) {
+    try { await fs.promises.unlink(f); } catch { /* gone */ }
+  }
+}
+// Load + validate a backup's document bundle without touching storage.
+// Returns the payload, or null when the backup predates document
+// bundles. Throws on a damaged/tampered bundle or wrong secret —
+// restore validates this BEFORE rewinding the database, so a bad
+// bundle never leaves a half-restored shop behind.
+async function loadCustomerDocumentsPayload(pool, backupFilepath, secret = null) {
+  const paths = documentsSidecarPaths(backupFilepath);
+  let payloadText = null;
+  if (fs.existsSync(paths.encrypted)) {
+    const decrypted = await decryptBackupToTemp(pool, paths.encrypted, secret);
+    try {
+      payloadText = await fs.promises.readFile(decrypted.path, 'utf8');
+    } finally {
+      await decrypted.cleanup();
+    }
+  } else if (fs.existsSync(paths.plain)) {
+    payloadText = await fs.promises.readFile(paths.plain, 'utf8');
+  } else {
+    return null;
+  }
+  let payload = null;
+  try { payload = JSON.parse(payloadText); } catch (_) { payload = null; }
+  if (!payload || payload.kind !== 'karobar-customer-documents' || !Array.isArray(payload.files)) {
+    throw new Error('Customer documents bundle in this backup is damaged. '
+      + 'Nothing was restored — use another backup or check the backup password.');
+  }
+  return payload;
+}
+async function validateCustomerDocumentsSidecar(pool, backupFilepath, secret = null) {
+  const payload = await loadCustomerDocumentsPayload(pool, backupFilepath, secret);
+  return payload ? payload.files.length : null;
+}
+// Copy a backup's document bundle back into storage (merge/overwrite by
+// filename; files not in the bundle are left alone). Returns the count
+// restored, or null when the backup predates document bundles.
+async function restoreCustomerDocuments(pool, backupFilepath, secret = null) {
+  const payload = await loadCustomerDocumentsPayload(pool, backupFilepath, secret);
+  if (!payload) return null;
+  let restored = 0;
+  for (const f of payload.files) {
+    const name = path.basename(String(f.name || ''));
+    if (!name || name.startsWith('.')) continue;
+    const folder = DOCUMENT_FOLDERS.includes(f.folder) ? f.folder : 'customer-documents';
+    const dir = path.join(storageRootDir(), folder);
+    // eslint-disable-next-line no-await-in-loop
+    await fs.promises.mkdir(dir, { recursive: true });
+    const data = Buffer.from(String(f.data_base64 || ''), 'base64');
+    // eslint-disable-next-line no-await-in-loop
+    await fs.promises.writeFile(path.join(dir, name), data);
+    restored += 1;
+  }
+  return restored;
+}
+
 // Create a backup row + file. Throws (with err.backup = failed row) on error.
 async function createBackup(pool, { type = 'full', userId = null, isAutomated = false,
   customBackupPath = null, offsitePath = null, retentionDays = null, encrypt = null } = {}) {
@@ -645,9 +782,11 @@ async function createBackup(pool, { type = 'full', userId = null, isAutomated = 
     const encConfig = await getEncryptionConfig(pool).catch(() => null);
     const wantEncrypt = encrypt === true
       || (encrypt === null && Boolean(encConfig && encConfig.enabled));
+    let sidecarMasterKey = null;
     if (wantEncrypt) {
       if (!encConfig) throw new Error('Backup encryption is not configured.');
       const masterKey = await masterKeyForCreation(pool, encConfig);
+      sidecarMasterKey = masterKey;
       const encPath = await uniqueFilepath(dir, `${path.basename(filepath)}.enc`);
       const header = await backupCrypto.encryptBackupFile(filepath, encPath, {
         masterKey,
@@ -672,6 +811,13 @@ async function createBackup(pool, { type = 'full', userId = null, isAutomated = 
     } else if (encrypt === false && encConfig && encConfig.enabled) {
       metadata.plain_override = true;
     }
+    // Customer documents bundle beside the database file (see
+    // writeCustomerDocumentsSidecar). Settings-only backups skip it.
+    if (type !== 'settings') {
+      metadata.customer_documents = await writeCustomerDocumentsSidecar(filepath, {
+        masterKey: sidecarMasterKey, encConfig: sidecarMasterKey ? encConfig : null,
+      });
+    }
     metadata.sha256 = await sha256File(filepath);
     const finalFilename = path.basename(filepath);
     const finalStoredPath = dir === defaultBackupDir() ? finalFilename : filepath;
@@ -688,6 +834,16 @@ async function createBackup(pool, { type = 'full', userId = null, isAutomated = 
         await fs.promises.mkdir(offsitePath, { recursive: true });
         const target = await uniqueFilepath(offsitePath, finalFilename);
         await fs.promises.copyFile(filepath, target);
+        if (metadata.customer_documents) {
+          const sidecarSrc = path.join(dir, metadata.customer_documents.file);
+          // Name the offsite sidecar after the OFFSITE backup file
+          // (uniqueFilepath may have renamed it on a collision), so a
+          // restore from the offsite copy still finds its bundle.
+          const sidecarDest = metadata.customer_documents.encrypted
+            ? `${target}.customer-documents.json.enc`
+            : `${target}.customer-documents.json`;
+          await fs.promises.copyFile(sidecarSrc, sidecarDest);
+        }
         const copiedHash = await sha256File(target);
         if (copiedHash !== metadata.sha256) throw new Error('Offsite copy checksum mismatch.');
         remoteStatus = 'success';
@@ -714,6 +870,7 @@ async function createBackup(pool, { type = 'full', userId = null, isAutomated = 
     return publicBackup(rows[0]);
   } catch (e) {
     try { await fs.promises.unlink(filepath); } catch { /* already gone */ }
+    await deleteCustomerDocumentsSidecar(filepath).catch(() => {});
     const [ins] = await pool.query(
       `INSERT INTO backup_logs
          (filename, type, size, path, metadata, created_by, is_automated, storage_destination,
@@ -747,9 +904,11 @@ async function pruneRetention(pool, schedule, now = new Date()) {
     if (!tooOld && !tooMany) continue;
     const backup = publicBackup(rows[i]);
     try { await fs.promises.unlink(resolveBackupPath(backup.path)); } catch { /* gone */ }
+    await deleteCustomerDocumentsSidecar(resolveBackupPath(backup.path)).catch(() => {});
     const offsite = backup.metadata && backup.metadata.offsite && backup.metadata.offsite.path;
     if (offsite && backup.metadata.offsite.status === 'success') {
       try { await fs.promises.unlink(offsite); } catch { /* gone */ }
+      await deleteCustomerDocumentsSidecar(offsite).catch(() => {});
     }
     await pool.query('DELETE FROM backup_logs WHERE id = ?', [backup.id]);
     pruned += 1;
@@ -1102,4 +1261,10 @@ module.exports = {
   rotateRecoveryKey,
   decryptBackupToTemp,
   machineKeyPath,
+  customerDocumentsDir,
+  documentsSidecarPaths,
+  writeCustomerDocumentsSidecar,
+  deleteCustomerDocumentsSidecar,
+  validateCustomerDocumentsSidecar,
+  restoreCustomerDocuments,
 };

@@ -72,6 +72,9 @@ const loyalty = require('../services/loyalty');
 const channelSep = require('../services/channelSeparation');
 const insurance = require('../services/insurance');
 const advanceTax = require('../services/advanceTax');
+const distribution = require('../services/distribution');
+const distributionModule3 = require('../services/distributionModule3');
+const periodLock = require('../services/periodLock');
 
 const router = express.Router();
 router.param('id', (req, res, next, val) => {
@@ -264,6 +267,12 @@ router.get('/:id/print', requireSignedOrBearer((req) => salePrintScope(req.param
       partyName: cust.name || 'Walk-in Customer',
       partyPhone: cust.phone || '',
       partyAddress: cust.address || '',
+      // Distribution invoice: customer licence/NTN snapshot (Settings
+      // toggle, default on). Never CNIC.
+      partyLicenceLine: (inv.sale_type === 'wholesale' && Number(setting.distribution_print_licence_ntn ?? 1) !== 0)
+        ? [inv.customer_licence_no ? `Drug Licence No: ${inv.customer_licence_no}` : '',
+           inv.customer_ntn ? `NTN: ${inv.customer_ntn}` : ''].filter(Boolean).join(' \u2022 ')
+        : '',
       modeLabel: 'Type',
       modeValue: `${inv.invoice_type || 'cash'} / ${inv.sale_type || 'retail'}`,
       doctorName: inv.doctor_name || '',
@@ -324,6 +333,24 @@ router.get('/:id/print', requireSignedOrBearer((req) => salePrintScope(req.param
         dosage: it.default_dosage || '',
       })),
     };
+    // Fix E-B1: honour print language on the real print route.
+    // Explicit ?lang= wins; absent lang falls back to the customer's
+    // saved choice, then the shop default (Settings). Urdu/Both render
+    // the RTL template from the same payload/totals as English.
+    const { normalizePrintLang, urduInvoicePrintHtml } = require('../services/urduPrintHtml');
+    const requestedLang = normalizePrintLang(req.query.lang);
+    const customerLang = normalizePrintLang(cust.print_language);
+    const shopLang = normalizePrintLang(setting.distribution_print_language);
+    const printLang = requestedLang || customerLang || shopLang || 'en';
+    if (printLang === 'ur' || printLang === 'both') {
+      const m4 = require('../services/distributionModule4');
+      const payload = await m4.invoicePrintPayload(
+        pool, Number(inv.id), { language: printLang === 'ur' ? 'urdu' : 'both' });
+      return res.type('html').send(urduInvoicePrintHtml(payload, {
+        language: printLang, paper,
+        fontScale: payload.print?.urdu_font_size || setting.distribution_urdu_font_size || 100,
+      }));
+    }
     const { renderInvoiceHtml } = require('./printPreviews');
     res.type('html').send(renderInvoiceHtml({ doc, setting, template, paper, isSample: false }));
   } catch (e) { next(e); }
@@ -1281,6 +1308,11 @@ router.get('/:saleInvoice/print-url', requirePerm('sale-invoice.view', 'sale-inv
     const q = {};
     if (req.query.type) q.type = String(req.query.type).toLowerCase();
     if (req.query.template) q.template = String(req.query.template).toLowerCase();
+    // Fix E-B1: carry the print language into the minted URL so the
+    // popup preview/print honours English / Urdu / Both. (Language is
+    // not part of the signed scope: switching it only re-renders the
+    // same invoice in another language, totals unchanged.)
+    if (req.query.lang) q.lang = String(req.query.lang).toLowerCase();
     const qs = Object.keys(q).length ? `?${new URLSearchParams(q).toString()}` : '';
     const url = signedUrl(`${req.protocol}://${req.get('host')}/api/sale-invoices/${req.params.saleInvoice}/print${qs}`,
       salePrintScope(req.params.saleInvoice, q));
@@ -1299,6 +1331,10 @@ router.put('/:saleInvoice/meta', requirePerm('report.sale-detail.edit'), async (
     // record changed after reversal); a bogus doctor_id FK-500'd.
     if (inv.status === 'reversed') {
       return res.status(422).json({ message: 'Reversed invoice cannot be edited' });
+    }
+    try { await distribution.assertWholesaleWritable(pool, inv); } catch (e) {
+      if (e.status && e.body) return res.status(e.status).json(e.body);
+      throw e;
     }
     if (req.body?.doctor_id) {
       const [docRows] = await pool.query('SELECT id FROM doctors WHERE id = ? LIMIT 1', [req.body.doctor_id]).catch(() => [[]]);
@@ -1406,6 +1442,7 @@ router.get('/', requirePerm('sale-invoice.view'), async (req, res, next) => {
       `SELECT si.* FROM sale_invoices si${whereSql} ORDER BY si.id DESC LIMIT ? OFFSET ?`,
       [...params, perPage, offset]);
     const out = (await attachCustomers(pool, rows)).map(stripSaleIdempotency);
+    await periodLock.attachPeriodLock(out, 'date', pool); // Module 4 locked badge
     res.json(paginate(req, Number(cnt.n), out, perPage, page));
   } catch (e) { next(e); }
 });
@@ -1415,7 +1452,14 @@ router.get('/:id', requirePerm('sale-invoice.view'), async (req, res, next) => {
   try {
     const inv = await loadInvoice(pool, req.params.id);
     if (!inv) return res.status(404).json({ message: 'Not found' });
-    res.json(serializeSaleInvoice(inv));
+    const out = serializeSaleInvoice(inv);
+    // Module 3: scheme line tags (bonus / discount / manual rate).
+    try {
+      await distributionModule3.ensureModule3Schema();
+      out.scheme_tags = await distributionModule3.invoiceSchemeTags(pool, Number(req.params.id));
+    } catch (_) { out.scheme_tags = []; }
+    await periodLock.attachPeriodLock(out, 'date', pool); // Module 4 locked badge
+    res.json(out);
   } catch (e) { next(e); }
 });
 
@@ -1426,6 +1470,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     await clinicalChecks.ensureClinicalSchema().catch(() => {});
     await channelSep.ensureChannelSchema().catch(() => {});
     await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
+    await distribution.ensureDistributionSchema().catch(() => {});
     const body = req.body || {};
     const data = { ...body };
     data._channel = await channelSep.enforceChannel(pool, { saleType: data.sale_type || 'retail', user: req.user });
@@ -1479,6 +1524,11 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       idempotency_key: data.idempotency_key,
     })) return;
     await validateSalePayload(pool, data, false, null);
+    // Module 3 schemes: resolve declared bonus/rate per line BEFORE calc
+    // (product search modal untouched; scheme applies after qty chosen).
+    // Nothing persists here — applySchemePlan runs inside the save tx.
+    await distributionModule3.ensureModule3Schema().catch(() => {});
+    await distributionModule3.prepareSchemeItems(pool, data, req.user);
     const calc = await calculateAndValidateSale(data, req.user, req.body?.discount_override === true);
     data.gross_amount = calc.gross_amount;
     data.item_discount = calc.item_discount;
@@ -1661,6 +1711,10 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       data._clinical = await clinicalChecks.validateClinicalChecks(conn, {
         data, user: req.user, via: 'create',
       });
+      // Distribution Module 1: snapshot town/area/salesman + customer
+      // licence/NTN onto the invoice; licence Enforce gate (wholesale
+      // only, manager PIN override). Retail returns an empty snapshot.
+      data._distribution = await distribution.prepareDistributionSale(conn, { data });
       await validateSaleAvailability(conn, calc.items, null, {
         user: req.user, expiredOverride: req.body?.expired_override === true, canOverrideExpired,
       });
@@ -1709,7 +1763,11 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
              'insurance_insurer_amount', 'insurance_copay_percent', 'insurance_payer_name',
              'insurance_member_no', 'insurance_pre_auth_no', 'insurance_claim_no',
              'advance_tax_rate', 'advance_tax_amount', 'advance_tax_section',
-             'advance_tax_mode', 'advance_tax_cpr_no')`
+             'advance_tax_mode', 'advance_tax_cpr_no',
+             'distribution_town_id', 'distribution_area_id', 'distribution_salesman_id',
+             'distribution_town_name', 'distribution_area_name', 'distribution_salesman_name',
+             'customer_licence_no', 'customer_licence_expiry', 'customer_ntn',
+             'distribution_customer_type')`
       );
       const hasDoc = new Set(docCols.map((r) => r.c));
       const insCols = ['user_id', 'customer_id', 'invoice_type', 'sale_type', 'wholesale_type', 'posted_number',
@@ -1752,6 +1810,18 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         insVals.push(data.advance_tax_rate, data.advance_tax_amount || 0,
           data.advance_tax_section, data.advance_tax_mode, data.advance_tax_cpr_no);
       }
+      if (hasDoc.has('distribution_town_id')) {
+        const snap = data._distribution?.snapshot || distribution.EMPTY_SNAPSHOT;
+        insCols.push('distribution_town_id', 'distribution_area_id', 'distribution_salesman_id',
+          'distribution_town_name', 'distribution_area_name', 'distribution_salesman_name',
+          'customer_licence_no', 'customer_licence_expiry', 'customer_ntn',
+          ...(hasDoc.has('distribution_customer_type') ? ['distribution_customer_type'] : []));
+        insVals.push(snap.distribution_town_id, snap.distribution_area_id,
+          snap.distribution_salesman_id, snap.distribution_town_name,
+          snap.distribution_area_name, snap.distribution_salesman_name,
+          snap.customer_licence_no, snap.customer_licence_expiry, snap.customer_ntn,
+          ...(hasDoc.has('distribution_customer_type') ? [snap.distribution_customer_type ?? null] : []));
+      }
       const [ins] = await conn.query(
         `INSERT INTO sale_invoices (${insCols.join(', ')}) VALUES (${insCols.map(() => '?').join(', ')})`,
         insVals);
@@ -1782,6 +1852,18 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         });
       }
       await emitClinicalOverride(conn, data._clinical, invoiceId, posted);
+      if (data._distribution?.override) {
+        await emitActorEvent(conn, {
+          action: 'distribution_licence_override', entityType: 'sale_invoice', entityId: invoiceId,
+          detail: {
+            posted_number: posted,
+            authorizing_user_id: data._distribution.override.authorizingUser.id,
+            authorizing_user_name: data._distribution.override.authorizingUser.name,
+            licence_status: data._distribution.override.status,
+            problems: data._distribution.override.problems,
+          },
+        });
+      }
       const costs = await productCosts(conn, calc.items);
       for (const it of calc.items) {
         if (it.batch_number && !it.expiry && !it.expiry_date) {
@@ -1798,6 +1880,9 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       }
       await bulkInsert(conn, 'sale_invoice_items',
         calc.items.map((it) => itemRow(invoiceId, it, costs.get(Number(it.product_id)) ?? null)), SALE_ITEM_FIELDS);
+      // Module 3: persist scheme applications + rest-bonus in the sale tx.
+      data._scheme_applied = await distributionModule3.applySchemePlan(
+        conn, invoiceId, data._scheme_plan, req.user);
       await applySaleDeltas(conn, calc.items.map((it) => ({
         product_id: it.product_id,
         batch_number: it.batch_number ?? it.batch ?? null,
@@ -1890,6 +1975,9 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         price_memory_updated: data._price_memory_updated || 0,
         ...(data._rxOverride?.warning ? { rx_warning: data._rxOverride } : {}),
         ...clinicalWarningFields(data._clinical),
+        distribution_licence_status: data._distribution?.licence_status ?? null,
+        distribution_snapshot: data._distribution?.snapshot ?? null,
+        scheme_tags: data._scheme_tags || [],
       } };
       };
       // R17-BUG-02 (allocator scan): nextSalePostedNumber is MAX+1 with a
@@ -1998,12 +2086,18 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
     await clinicalChecks.ensureClinicalSchema().catch(() => {});
     await channelSep.ensureChannelSchema().catch(() => {});
     await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
+    await distribution.ensureDistributionSchema().catch(() => {});
     const id = Number(req.params.id);
     const [existingRows] = await pool.query('SELECT * FROM sale_invoices WHERE id = ? LIMIT 1', [id]);
     if (!existingRows.length) return res.status(404).json({ message: 'Not found' });
     const invoice = existingRows[0];
     if (invoice.status === 'reversed') {
       return res.status(422).json({ message: 'Cannot edit an invoice that has been reversed.' });
+    }
+    // Fix E-B2: read-only distribution blocks wholesale edit up front.
+    try { await distribution.assertWholesaleWritable(pool, invoice); } catch (e) {
+      if (e.status && e.body) return res.status(e.status).json(e.body);
+      throw e;
     }
     await advanceTax.assertNotDeposited(pool, 'sale_invoice', id, 'edited');
     const body = req.body || {};
@@ -2055,6 +2149,8 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
       patient_cnic: data.patient_cnic, patient_address: data.patient_address,
       pharmacist_name: data.pharmacist_name,
     })) return;
+    await distributionModule3.ensureModule3Schema().catch(() => {});
+    await distributionModule3.prepareSchemeItems(pool, data, req.user, { excludeInvoiceId: id });
     const calc = await calculateAndValidateSale(data, req.user, body.discount_override === true);
     data.gross_amount = calc.gross_amount;
     data.item_discount = calc.item_discount;
@@ -2120,6 +2216,10 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
     // Gap #6: edits run the same clinical checks as create.
     data._clinical = await clinicalChecks.validateClinicalChecks(pool, {
       data, user: req.user, via: 'update',
+    });
+    // Distribution Module 1 snapshot + licence Enforce gate (see create).
+    data._distribution = await distribution.prepareDistributionSale(pool, {
+      data, existingInvoice: invoice,
     });
     await validateCreditLimits(pool, data, req.user, invoice);
     const dueDate = await resolveDueDate(pool, data);
@@ -2203,6 +2303,9 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
         user: req.user, expiredOverride: body.expired_override === true, canOverrideExpired,
       });
       const costs = await productCosts(conn, calc.items);
+      // Module 3: supersede old scheme applications (rest-bonus restored)
+      // before the new plan applies below — an edit never double-counts.
+      await distributionModule3.reverseSchemeApplications(conn, id, { supersede: true });
       // Revert old stock, then delete old items.
       await applySaleDeltas(conn, originalItems.map((it) => ({
         product_id: it.product_id, batch_number: it.batch_number, expiry: it.expiry,
@@ -2227,7 +2330,11 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
              'insurance_insurer_amount', 'insurance_copay_percent', 'insurance_payer_name',
              'insurance_member_no', 'insurance_pre_auth_no', 'insurance_claim_no',
              'advance_tax_rate', 'advance_tax_amount', 'advance_tax_section',
-             'advance_tax_mode', 'advance_tax_cpr_no')`
+             'advance_tax_mode', 'advance_tax_cpr_no',
+             'distribution_town_id', 'distribution_area_id', 'distribution_salesman_id',
+             'distribution_town_name', 'distribution_area_name', 'distribution_salesman_name',
+             'customer_licence_no', 'customer_licence_expiry', 'customer_ntn',
+             'distribution_customer_type')`
       );
       const hasDoc = new Set(docCols.map((r) => r.c));
       // Sale money moves with the edit (dedicated non-cash-sales fix run,
@@ -2390,6 +2497,19 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
         updVals.push(data.advance_tax_rate, data.advance_tax_amount || 0,
           data.advance_tax_section, data.advance_tax_mode, data.advance_tax_cpr_no);
       }
+      if (hasDoc.has('distribution_town_id')) {
+        const snap = data._distribution?.snapshot || distribution.EMPTY_SNAPSHOT;
+        updSets.push('distribution_town_id = ?', 'distribution_area_id = ?',
+          'distribution_salesman_id = ?', 'distribution_town_name = ?',
+          'distribution_area_name = ?', 'distribution_salesman_name = ?',
+          'customer_licence_no = ?', 'customer_licence_expiry = ?', 'customer_ntn = ?',
+          ...(hasDoc.has('distribution_customer_type') ? ['distribution_customer_type = ?'] : []));
+        updVals.push(snap.distribution_town_id, snap.distribution_area_id,
+          snap.distribution_salesman_id, snap.distribution_town_name,
+          snap.distribution_area_name, snap.distribution_salesman_name,
+          snap.customer_licence_no, snap.customer_licence_expiry, snap.customer_ntn,
+          ...(hasDoc.has('distribution_customer_type') ? [snap.distribution_customer_type ?? null] : []));
+      }
       updVals.push(id);
       await conn.query(`UPDATE sale_invoices SET ${updSets.join(', ')} WHERE id = ?`, updVals);
       if (body.discount_override === true) {
@@ -2413,6 +2533,18 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
       }
 
       await emitClinicalOverride(conn, data._clinical, id, locked.posted_number);
+      if (data._distribution?.override) {
+        await emitActorEvent(conn, {
+          action: 'distribution_licence_override', entityType: 'sale_invoice', entityId: id,
+          detail: {
+            posted_number: locked.posted_number, via: 'update',
+            authorizing_user_id: data._distribution.override.authorizingUser.id,
+            authorizing_user_name: data._distribution.override.authorizingUser.name,
+            licence_status: data._distribution.override.status,
+            problems: data._distribution.override.problems,
+          },
+        });
+      }
 
       // Per-account delta: each account the invoice's money lives on (or
       // moves to) is settled independently — old money is returned to its
@@ -2458,6 +2590,9 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
 
       await bulkInsert(conn, 'sale_invoice_items',
         calc.items.map((it) => itemRow(id, it, costs.get(Number(it.product_id)) ?? null)), SALE_ITEM_FIELDS);
+      data._scheme_applied = await distributionModule3.applySchemePlan(
+        conn, id, data._scheme_plan, req.user);
+      await distributionModule3.resyncSchemeForInvoiceReturns(conn, id);
       await applySaleDeltas(conn, calc.items.map((it) => ({
         product_id: it.product_id,
         batch_number: it.batch_number ?? it.batch ?? null,
@@ -2509,6 +2644,9 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
         price_memory_updated: data._price_memory_updated || 0,
         ...(data._rxOverride?.warning ? { rx_warning: data._rxOverride } : {}),
         ...clinicalWarningFields(data._clinical),
+        distribution_licence_status: data._distribution?.licence_status ?? null,
+        distribution_snapshot: data._distribution?.snapshot ?? null,
+        scheme_tags: data._scheme_tags || [],
       } };
     });
     if (result) return res.status(result.status).json(result.body);
@@ -2539,7 +2677,12 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
     await loyalty.ensureLoyaltySchema();
     await insurance.ensureInsuranceSchema();
     await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
+    await distribution.ensureDistributionSchema().catch(() => {});
     await advanceTax.assertNotDeposited(pool, 'sale_invoice', id, 'reversed');
+    try { await distribution.assertWholesaleWritable(pool, invoice); } catch (e) {
+      if (e.status && e.body) return res.status(e.status).json(e.body);
+      throw e;
+    }
     const result = await withTx(res, next, async (conn) => {
       const [lockedRows] = await conn.query('SELECT * FROM sale_invoices WHERE id = ? FOR UPDATE', [id]);
       const locked = lockedRows[0];
@@ -2604,6 +2747,9 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
         reason: `Invoice reversed: ${reason}`, userId: req.user.id,
       });
       await advanceTax.deleteEntryForInvoice(conn, 'sale_invoice', id);
+      // Module 3: scheme bonus/rest-bonus reverse exactly with the invoice.
+      await distributionModule3.ensureModule3Schema().catch(() => {});
+      await distributionModule3.reverseSchemeApplications(conn, id);
       const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
       // Correction 2: idempotency_key + hash stay on the reversed row
       // permanently — the row is the tombstone. A delayed retry of the
@@ -2736,7 +2882,12 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
     await loyalty.ensureLoyaltySchema();
     await insurance.ensureInsuranceSchema();
     await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
+    await distribution.ensureDistributionSchema().catch(() => {});
     await advanceTax.assertNotDeposited(pool, 'sale_invoice', id, 'deleted');
+    try { await distribution.assertWholesaleWritable(pool, invoice); } catch (e) {
+      if (e.status && e.body) return res.status(e.status).json(e.body);
+      throw e;
+    }
     let deletedPrescriptionRows = [];
     const result = await withTx(res, next, async (conn) => {
       const [lockedRows] = await conn.query('SELECT * FROM sale_invoices WHERE id = ? FOR UPDATE', [id]);
@@ -2796,6 +2947,8 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
           }
         }
       }
+      await distributionModule3.ensureModule3Schema().catch(() => {});
+      await distributionModule3.reverseSchemeApplications(conn, id);
       // Loyalty: same undo as reversal (earn clawed, redeem restored)
       // before the invoice row goes; ledger rows survive with
       // sale_invoice_id SET NULL.

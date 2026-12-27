@@ -38,6 +38,7 @@ const { emitBillingEvent, ensureLiveBillingTable, wakeLiveBillingPublisher } = r
 const loyalty = require('../services/loyalty');
 const insurance = require('../services/insurance');
 const advanceTax = require('../services/advanceTax');
+const distributionModule3 = require('../services/distributionModule3');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -274,13 +275,87 @@ async function remainingEntitlement(conn, kind, invoice, excludeId) {
   return original;
 }
 
+async function auditUnlinkedReturn(conn, kind, data, returnId) {
+  if (!data._unlinked_return) return;
+  await emitActorEvent(conn, {
+    action: 'unlinked_return', entityType: kind === 'sale' ? 'sale_return' : 'purchase_return',
+    entityId: returnId,
+    detail: { reason: data._unlinked_return.reason, caps: data._unlinked_return.caps },
+  }).catch(() => {});
+}
+
 async function validateEntitlement(conn, kind, data, existing) {
   const sale = kind === 'sale';
   const link = sale ? 'sale_invoice_id' : 'purchase_invoice_id';
   const party = sale ? 'customer_id' : 'supplier_id';
   const table = sale ? 'sale_invoices' : 'purchase_invoices';
   const field = sale ? 'unit_return_quantity' : 'return_unit_quantity';
-  if (!data[link]) return; // unlinked returns are preserved as-is
+  if (!data[link]) {
+    // Fix B (unlinked return unbounded): a return with no original
+    // invoice must carry a written reason and can never exceed the
+    // party's net history for that product (sold/purchased minus
+    // earlier returns). This keeps the layman open-return flow but a
+    // cashier can no longer fabricate stock + cash refund. The
+    // create/update handlers audit it (actor event) after saving.
+    const reason = String(data.unlinked_return_reason || data.return_reason
+      || data.remarks || '').trim();
+    if (reason.length < 3) {
+      vfail({ remarks: [`Select the original ${sale ? 'sale' : 'purchase'} invoice, or write the reason for this return without an invoice.`] });
+    }
+    const requestedByProduct = {};
+    for (const row of data.items || []) {
+      const pid = Number(row.product_id || 0);
+      requestedByProduct[pid] = (requestedByProduct[pid] || 0) + Number(row[field] || 0);
+    }
+    const caps = {};
+    for (const [pidStr, requested] of Object.entries(requestedByProduct)) {
+      const pid = Number(pidStr);
+      let history = 0;
+      let returnedBefore = 0;
+      if (sale) {
+        const [[h]] = await conn.query(
+          `SELECT COALESCE(SUM(sii.quantity + COALESCE(sii.bonus, 0)), 0) AS n
+             FROM sale_invoice_items sii
+             JOIN sale_invoices si ON si.id = sii.sale_invoice_id
+            WHERE sii.product_id = ? AND si.customer_id = ?
+              AND COALESCE(si.status, 'posted') NOT IN ('reversed', 'cancelled')`,
+          [pid, data[party]]);
+        history = Number(h?.n || 0);
+        const [[r]] = await conn.query(
+          `SELECT COALESCE(SUM(sri.unit_return_quantity), 0) AS n
+             FROM sale_return_items sri
+             JOIN sale_returns sr ON sr.id = sri.sale_return_id
+            WHERE sri.product_id = ? AND sr.customer_id = ?
+              ${existing?.id ? 'AND sr.id != ?' : ''}`,
+          existing?.id ? [pid, data[party], existing.id] : [pid, data[party]]);
+        returnedBefore = Number(r?.n || 0);
+      } else {
+        const [[h]] = await conn.query(
+          `SELECT COALESCE(SUM(pii.unit_quantity + COALESCE(pii.unit_bonus, 0)), 0) AS n
+             FROM purchase_invoice_items pii
+             JOIN purchase_invoices pi ON pi.id = pii.purchase_invoice_id
+            WHERE pii.product_id = ? AND pi.supplier_id = ?
+              AND COALESCE(pi.status, 'posted') NOT IN ('reversed', 'cancelled')`,
+          [pid, data[party]]);
+        history = Number(h?.n || 0);
+        const [[r]] = await conn.query(
+          `SELECT COALESCE(SUM(pri.return_unit_quantity), 0) AS n
+             FROM purchase_return_items pri
+             JOIN purchase_returns pr ON pr.id = pri.purchase_return_id
+            WHERE pri.product_id = ? AND pr.supplier_id = ?
+              ${existing?.id ? 'AND pr.id != ?' : ''}`,
+          existing?.id ? [pid, data[party], existing.id] : [pid, data[party]]);
+        returnedBefore = Number(r?.n || 0);
+      }
+      const cap = Math.max(0, history - returnedBefore);
+      caps[pid] = cap;
+      if (requested > cap) {
+        vfail({ items: [`Only ${cap} unit(s) of this product were ${sale ? 'sold to this customer' : 'purchased from this supplier'} and not yet returned. Select the original invoice or correct the quantity.`] });
+      }
+    }
+    data._unlinked_return = { reason, caps };
+    return;
+  }
   const [invRows] = await conn.query(`SELECT * FROM ${table} WHERE id = ? LIMIT 1 FOR UPDATE`, [data[link]]);
   const invoice = invRows[0];
   if (!invoice || Number(invoice[party]) !== Number(data[party])) {
@@ -1390,6 +1465,7 @@ router.post('/sale-returns', requirePerm('sale-return.create'), async (req, res,
         advance_tax_amount: advTax.amount, _advance_tax_mode: advTax.mode,
         _advance_base_amount: calc.base_amount };
       await createSaleItemsAndIncrease(conn, sr, data.items, null);
+      await auditUnlinkedReturn(conn, 'sale', data, sr.id);
       let invoice = null;
       if (data.sale_invoice_id) {
         const [inv] = await conn.query('SELECT * FROM sale_invoices WHERE id = ? LIMIT 1', [data.sale_invoice_id]);
@@ -1424,6 +1500,11 @@ router.post('/sale-returns', requirePerm('sale-return.create'), async (req, res,
           settlement_mode: sr.settlement_mode,
         },
       });
+      // Module 3: scheme rest-bonus/bonus clawback follows net paid qty.
+      if (data.sale_invoice_id) {
+        await distributionModule3.ensureModule3Schema().catch(() => {});
+        await distributionModule3.resyncSchemeForInvoiceReturns(conn, data.sale_invoice_id);
+      }
       const loaded = await loadSaleReturn(conn, sr.id);
       if (loaded) { loaded.loyalty = sr.loyalty || null; loaded.insurance = sr.insurance || null; }
       return loaded;
@@ -1540,6 +1621,7 @@ router.put('/sale-returns/:id', requirePerm('sale-return.update'), async (req, r
         }
       }
       await createSaleItemsAndIncrease(conn, sr, data.items, sameSource ? originalItems : null);
+      await auditUnlinkedReturn(conn, 'sale', data, id);
       // Settlement: revert old, then apply new. keepDrawer = the prompt's
       // "No, Keep Drawer As-Is" — neither leg moves a cash account.
       const keepDrawerFlag = keepDrawerAsIs(req.body);
@@ -1575,6 +1657,14 @@ router.put('/sale-returns/:id', requirePerm('sale-return.update'), async (req, r
           returnTotal: r2(calc.total - advTax.charge_portion), userId: req.user?.id,
         })
         : null;
+      await distributionModule3.ensureModule3Schema().catch(() => {});
+      if (existing.sale_invoice_id) {
+        await distributionModule3.resyncSchemeForInvoiceReturns(conn, existing.sale_invoice_id);
+      }
+      if (data.sale_invoice_id
+        && Number(data.sale_invoice_id) !== Number(existing.sale_invoice_id || 0)) {
+        await distributionModule3.resyncSchemeForInvoiceReturns(conn, data.sale_invoice_id);
+      }
       const loaded = await loadSaleReturn(conn, id);
       if (loaded) { loaded.loyalty = loyaltyResult; loaded.insurance = sr.insurance || null; }
       return loaded;
@@ -1634,6 +1724,10 @@ router.delete('/sale-returns/:id', requirePerm('sale-return.delete'), async (req
       });
       await conn.query('DELETE FROM sale_return_items WHERE sale_return_id = ?', [id]);
       await conn.query('DELETE FROM sale_returns WHERE id = ?', [id]);
+      if (sr.sale_invoice_id) {
+        await distributionModule3.ensureModule3Schema().catch(() => {});
+        await distributionModule3.resyncSchemeForInvoiceReturns(conn, sr.sale_invoice_id);
+      }
       return true;
     });
     if (!result) return res.status(404).json({ message: 'Not found' });
@@ -1738,6 +1832,7 @@ router.post('/purchase-returns', requirePerm('purchase-return.create'), async (r
         advance_tax_amount: advTax.amount, _advance_tax_mode: advTax.mode,
         _advance_base_amount: calc.base_amount };
       await createPurchaseItemsAndReduce(conn, pr, data.items);
+      await auditUnlinkedReturn(conn, 'purchase', data, pr.id);
       let invoice = null;
       if (data.purchase_invoice_id) {
         const [inv] = await conn.query('SELECT * FROM purchase_invoices WHERE id = ? LIMIT 1', [data.purchase_invoice_id]);
@@ -1809,6 +1904,7 @@ router.put('/purchase-returns/:id', requirePerm('purchase-return.update'), async
         advance_tax_amount: advTax.amount, _advance_tax_mode: advTax.mode,
         _advance_base_amount: calc.base_amount };
       await createPurchaseItemsAndReduce(conn, pr, data.items);
+      await auditUnlinkedReturn(conn, 'purchase', data, pr.id);
       const keepDrawerFlag = keepDrawerAsIs(req.body);
       const prCashAccount = await resolveAccount(conn, null, 'cash');
       const prDrawerState = await returnDrawerState(conn, 'purchase', id, prCashAccount.id);

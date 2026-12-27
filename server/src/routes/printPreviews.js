@@ -750,7 +750,8 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
       customer: doc.partyName ? [doc.partyLabel || 'Customer',
         esc(doc.partyName)
         + (doc.partyPhone ? `<br><small>Ph: ${esc(doc.partyPhone)}</small>` : '')
-        + (doc.partyAddress ? `<br><small>${esc(doc.partyAddress)}</small>` : '')] : null,
+        + (doc.partyAddress ? `<br><small>${esc(doc.partyAddress)}</small>` : '')
+        + (doc.partyLicenceLine ? `<br><small data-customer-licence-line="1">${esc(doc.partyLicenceLine)}</small>` : '')] : null,
       cashier: doc.staffName ? [doc.staffLabel || 'Cashier', esc(doc.staffName)] : null,
       terminal: terminalValue ? ['Terminal', esc(terminalValue)] : null,
     };
@@ -998,7 +999,8 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
   // the canonical order — byte-equivalent layout to pre-builder.
   const customerHtml = showCustomer && doc.partyName ? `<div class="tpl-customer" style="font-size:13px;"><b>${esc(doc.partyName)}</b> <span style="font-weight:700;">(${esc(doc.partyLabel)})</span></div>
 ${doc.partyPhone ? `<div style="font-size:12px;font-weight:600;">Ph: ${esc(doc.partyPhone)}</div>` : ''}
-${!isMinimal && doc.partyAddress ? `<div style="font-size:12px;font-weight:600;">${esc(doc.partyAddress)}</div>` : ''}` : '';
+${!isMinimal && doc.partyAddress ? `<div style="font-size:12px;font-weight:600;">${esc(doc.partyAddress)}</div>` : ''}
+${doc.partyLicenceLine ? `<div data-customer-licence-line="1" style="font-size:12px;font-weight:700;">${esc(doc.partyLicenceLine)}</div>` : ''}` : '';
   const statusHtml = doc.statusText ? `<div style="margin-top:4px;"><span style="display:inline-block;border:2px solid #000;color:#000;background:#fff;font-size:11px;font-weight:800;padding:2px 8px;border-radius:999px;">${esc(doc.statusText)}</span></div>` : '';
   const itemsHtml = `<table class="tpl-items">${narrowThermal
   ? '<colgroup><col style="width:72%"><col style="width:28%"></colgroup><thead><tr><th>Item</th><th style="text-align:right">Amount</th></tr></thead>'

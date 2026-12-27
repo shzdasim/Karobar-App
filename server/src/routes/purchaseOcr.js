@@ -258,12 +258,11 @@ router.delete('/smart-model', async (req, res) => {
 });
 
 // Start (or reuse) the capture HTTPS listener for the current LAN
-// IPs. Returns {port, certs}; throws when the port cannot bind.
+// IPs. Returns {port, certs, addresses}; throws when the port
+// cannot bind. Shared with document capture (same listener, same
+// phone app below — whoever starts it first serves both).
 async function ensureCaptureListener() {
-  const addresses = capture.lanAddresses();
-  const out = await captureHttps.ensureCaptureHttps(
-    capturePhoneApp, addresses.map((a) => a.ip));
-  return { ...out, addresses };
+  return captureHttps.ensureCaptureListener(capturePhoneApp);
 }
 
 // POST /api/purchase-ocr/capture-session {supplier_id?} — desktop
@@ -776,12 +775,27 @@ router.post('/prefill', async (req, res, next) => {
 const capturePhoneApp = express();
 capturePhoneApp.use((req, res, next) => {
   if (/^\/api\/purchase-ocr\/(capture\/|capture-setup$|capture-ca\.(crt|mobileconfig)$)/
-    .test(req.path)) {
+    .test(req.path)
+    || /^\/api\/document-capture\//.test(req.path)
+    || /^\/api\/phone-upload\//.test(req.path)) {
     return next();
   }
   return res.status(404).json({ message: 'Not found.' });
 });
 capturePhoneApp.use('/api/purchase-ocr', router);
+// Customer licence/NTN document phone capture (Distribution Module
+// 1): token-gated phone routes only pass the whitelist above; its
+// desktop session routes stay unreachable on this listener. It is
+// NOT gated by purchase_ocr_enabled — that gate lives in this
+// router only, so document capture works with OCR off.
+capturePhoneApp.use('/api', require('./documentCapture'));
+// Phone Upload hub phone page + upload-only device-token routes.
+// Desktop hub routes also pass this whitelist path prefix, but they
+// carry login + Admin/Manager checks, so the listener still never
+// serves the app to an unauthenticated phone.
+capturePhoneApp.use('/api/phone-upload', require('./phoneUpload'));
 
 module.exports = router;
 module.exports.capturePhoneApp = capturePhoneApp;
+// Shared OCR core for the Phone Upload inbox approve step.
+module.exports.scanFiles = scanFiles;
