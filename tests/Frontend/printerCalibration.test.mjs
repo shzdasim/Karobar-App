@@ -43,15 +43,15 @@ test('fallback widths: 80->72 printable/68 safe, 58->48/46', () => {
 test('one-tap fix 80: content 68, Amount inside the 72mm head', () => {
   const fix = oneTapFix(80);
   assert.deepEqual(fix, {
-    print_paper_size_mm: 80, print_paper_width_mm: 72,
-    print_left_offset_mm: -3, print_margin_left_mm: 0,
-    print_margin_right_mm: 4, print_font_scale: 96,
+    print_paper_size_mm: 80, print_paper_width_mm: 68,
+    print_left_offset_mm: 0, print_margin_left_mm: 0,
+    print_margin_right_mm: 0, print_font_scale: 96,
   });
   const s = effectiveGeometrySummary(fix);
   assert.equal(s.contentMm, 68);
   assert.ok(s.contentMm <= 68);
-  assert.equal(s.leftMm, 1);
-  assert.equal(s.rightEdgeMm, 69);
+  assert.equal(s.leftMm, 2);
+  assert.equal(s.rightEdgeMm, 70);
   assert.ok(s.rightEdgeMm <= s.headPrintableMm);
   assert.equal(s.amountInside, true);
   assert.deepEqual(s.warnings, []);
@@ -59,27 +59,29 @@ test('one-tap fix 80: content 68, Amount inside the 72mm head', () => {
 
 test('one-tap fix 58: content 46, Amount inside', () => {
   const fix = oneTapFix(58);
-  assert.equal(fix.print_paper_width_mm, 48);
+  assert.equal(fix.print_paper_width_mm, 46);
   assert.equal(fix.print_font_scale, 96);
   const s = effectiveGeometrySummary(fix);
   assert.equal(s.contentMm, 46);
   assert.ok(s.contentMm <= 46);
-  assert.equal(s.rightEdgeMm, 49);
+  assert.equal(s.rightEdgeMm, 48);
+  assert.equal(s.leftMm, 2);
   assert.equal(s.amountInside, true);
 });
 
-test('summary: the old cut-off setup is flagged, auto is safe but left-heavy', () => {
+test('summary: old cut-off width is clamped inside head, auto left 2mm', () => {
   const cut = effectiveGeometrySummary({
     print_paper_size_mm: 80, print_paper_width_mm: 72,
     print_left_offset_mm: 0, print_margin_right_mm: 0,
   });
-  assert.equal(cut.contentMm, 72);
+  assert.equal(cut.contentMm, 70);
+  assert.equal(cut.rightEdgeMm, 72);
   assert.equal(cut.amountInside, false);
   assert.ok(cut.warnings.length >= 1);
   const auto = effectiveGeometrySummary(resetAuto());
   assert.equal(auto.paperMm, 80);
   assert.equal(auto.contentMm, 68);
-  assert.equal(auto.leftMm, 6); // centred Auto = the empty left space
+  assert.equal(auto.leftMm, 2); // left-origin head: 2mm base margin, no forced blank
   assert.equal(auto.amountInside, true);
 });
 
@@ -90,7 +92,7 @@ test('validate: clamps out-of-range, reports errors', () => {
   });
   assert.equal(v.ok, false);
   assert.ok(v.errors.length >= 3);
-  assert.equal(v.value.print_paper_width_mm, 78);
+  assert.equal(v.value.print_paper_width_mm, 70);
   assert.equal(v.value.print_left_offset_mm, -10);
   assert.equal(v.value.print_margin_right_mm, 12);
   assert.equal(v.value.print_font_scale, 130);
@@ -100,11 +102,11 @@ test('validate: clamps out-of-range, reports errors', () => {
 test('per-printer entry: new fields round-trip, old entries still readable', () => {
   const entry = calibrationEntryFromForm(oneTapFix(80));
   assert.deepEqual(entry, {
-    leftOffsetMm: -3, printableWidthMm: 72, paperSizeMm: 80, rightGapMm: 4, fontScale: 96,
+    leftOffsetMm: 0, printableWidthMm: 68, paperSizeMm: 80, rightGapMm: 0, fontScale: 96,
   });
   assert.deepEqual(formFieldsFromCalibrationEntry(entry), {
-    print_paper_width_mm: 72, print_left_offset_mm: -3,
-    print_paper_size_mm: 80, print_margin_right_mm: 4, print_font_scale: 96,
+    print_paper_width_mm: 68, print_left_offset_mm: 0,
+    print_paper_size_mm: 80, print_margin_right_mm: 0, print_font_scale: 96,
   });
   // Legacy entry from before Option A.
   assert.deepEqual(

@@ -21,10 +21,10 @@ const doc = {
 };
 const setting = { store_name: 'City Pharmacy', currency_symbol: 'Rs.', printer_type: 'thermal', thermal_template: 'detailed' };
 
-test('geometry: auto 80 -> 68 content centred, @page physical margin 0', () => {
+test('geometry: auto 80 -> 68 content at 2mm left (left-origin head), @page physical margin 0', () => {
   const g = resolvePrintGeometry({}, { paper: 'thermal', template: 'detailed' });
   assert.equal(g.schemaVersion, 2);
-  assert.deepEqual(g.effective, { paperWidthMm: 80, paperHeightMm: null, printableWidthMm: 68, contentWidthMm: 68, leftOffsetMm: 6 });
+  assert.deepEqual(g.effective, { paperWidthMm: 80, paperHeightMm: null, printableWidthMm: 68, contentWidthMm: 68, leftOffsetMm: 2 });
   assert.equal(g.requested.printableWidthMm, null);
   assert.match(g.pageCss, /@page\{size:80mm auto;margin:0;\}/);
 });
@@ -33,8 +33,8 @@ test('geometry: legacy migration reinterpretation', () => {
   // 72 preset: content 72 on 80 paper (not a 72 page), zero-slack warning.
   let g = resolvePrintGeometry({ print_paper_width_mm: 72 }, { paper: 'thermal', template: 'standard' });
   assert.equal(g.effective.paperWidthMm, 80);
-  assert.equal(g.effective.contentWidthMm, 72);
-  assert.equal(g.effective.leftOffsetMm, 4);
+  assert.equal(g.effective.contentWidthMm, 70);
+  assert.equal(g.effective.leftOffsetMm, 2);
   assert.ok(g.warnings.some((w) => /zero slack/.test(w)));
   // 48 preset: 58 paper.
   g = resolvePrintGeometry({ print_paper_width_mm: 48 }, { paper: 'thermal', template: 'standard' });
@@ -63,7 +63,8 @@ test('geometry: per-printer calibration overrides global', () => {
   const s = { print_printer_device: 'EPSON TM-T88',
     print_calibration_json: JSON.stringify({ 'EPSON TM-T88': { printableWidthMm: 70, leftOffsetMm: 1 } }) };
   const g = resolvePrintGeometry(s, { paper: 'thermal', template: 'standard' });
-  assert.equal(g.effective.printableWidthMm, 70);
+  assert.equal(g.effective.printableWidthMm, 69);
+  assert.equal(g.effective.leftOffsetMm, 3);
   assert.equal(g.requested.device, 'EPSON TM-T88');
   const other = resolvePrintGeometry(s, { paper: 'thermal', template: 'standard', deviceName: 'Other' });
   assert.equal(other.effective.printableWidthMm, 68); // unknown device: global Auto, no borrowed calibration
@@ -74,9 +75,9 @@ test('geometry: Option A per-printer entry (paper/gap/font) + unsaved overrides 
     print_calibration_json: JSON.stringify({ 'POS-80': {
       printableWidthMm: 72, leftOffsetMm: -3, paperSizeMm: 80, rightGapMm: 4, fontScale: 96 } }) };
   const g = resolvePrintGeometry(s, { paper: 'thermal', template: 'standard' });
-  // One-tap: 72 printable - 4 right gap = 68 content, left 1, right edge 69.
+  // Legacy one-tap entry still safe: 68 content, left 0, right edge 68.
   assert.deepEqual(g.effective, { paperWidthMm: 80, paperHeightMm: null,
-    printableWidthMm: 72, contentWidthMm: 68, leftOffsetMm: 1 });
+    printableWidthMm: 72, contentWidthMm: 68, leftOffsetMm: 0 });
   assert.equal(g.fontScale, 96);
   assert.equal(g.marginRightMm, 4);
   assert.deepEqual(g.warnings, [], '68mm content must not zero-slack warn');
@@ -112,7 +113,7 @@ test('renderer: detailed thermal = 5 columns incl Disc %, code nested, fixed lay
   assert.match(html, /<colgroup><col style="width:34%"><col style="width:9%"><col style="width:18%"><col style="width:16%"><col style="width:23%">/);
   assert.match(html, /Disc %/);
   assert.match(html, /width:68mm/);
-  assert.match(html, /margin:0 0 0 6mm/);
+  assert.match(html, /margin:0 0 0 2mm/);
   assert.match(html, /karobarOverflowPx/);
   const meta = JSON.parse(html.match(/karobar-print-config" content="([^"]+)"/)[1]
     .replace(/&quot;/g, '"').replace(/&amp;/g, '&'));
@@ -153,4 +154,35 @@ test('entry-point coverage: routes resolve via service, electron one authority',
   const previews = fs.readFileSync(root + 'server/src/routes/printPreviews.js', 'utf8');
   assert.match(previews, /ruler-slip/);
   assert.match(previews, /overridesFromQuery/);
+});
+
+test('geometry: scale 70 + slider min/max exact margins (Malik 2026-12-27)', () => {
+  // Malik printed at scale 70: font scale must not change geometry.
+  // Before fix: 80mm left 6 / right 74, 58mm left 5 / right 53 (cut).
+  for (const scale of [70, 100, 130]) {
+    const g = resolvePrintGeometry({ print_font_scale: scale }, { paper: 'thermal', template: 'standard' });
+    assert.equal(g.fontScale, scale);
+    assert.deepEqual([g.effective.leftOffsetMm, g.effective.contentWidthMm,
+      g.effective.leftOffsetMm + g.effective.contentWidthMm], [2, 68, 70], `80mm scale ${scale}`);
+    const g58 = resolvePrintGeometry({ print_font_scale: scale, print_paper_size_mm: 58 },
+      { paper: 'thermal', template: 'standard' });
+    assert.deepEqual([g58.effective.leftOffsetMm, g58.effective.contentWidthMm,
+      g58.effective.leftOffsetMm + g58.effective.contentWidthMm], [2, 46, 48], `58mm scale ${scale}`);
+  }
+  // Width slider min/max: left edge never moves with width.
+  const narrow = resolvePrintGeometry({ print_paper_width_mm: 32 }, { paper: 'thermal', template: 'standard' });
+  assert.deepEqual([narrow.effective.leftOffsetMm, narrow.effective.contentWidthMm], [2, 32]);
+  const wide = resolvePrintGeometry({ print_paper_width_mm: 78 }, { paper: 'thermal', template: 'standard' });
+  assert.deepEqual([wide.effective.leftOffsetMm, wide.effective.contentWidthMm,
+    wide.effective.leftOffsetMm + wide.effective.contentWidthMm], [2, 70, 72]);
+  const wide58 = resolvePrintGeometry({ print_paper_size_mm: 58, print_paper_width_mm: 56 },
+    { paper: 'thermal', template: 'standard' });
+  assert.deepEqual([wide58.effective.leftOffsetMm, wide58.effective.contentWidthMm,
+    wide58.effective.leftOffsetMm + wide58.effective.contentWidthMm], [2, 48, 50]);
+  // Move/margins: right edge still clamped inside the head.
+  const moved = resolvePrintGeometry({ print_left_offset_mm: 10 }, { paper: 'thermal', template: 'standard' });
+  assert.ok(moved.effective.leftOffsetMm + moved.effective.contentWidthMm <= 72);
+  const sym = resolvePrintGeometry({ print_margin_left_mm: 3, print_margin_right_mm: 3 },
+    { paper: 'thermal', template: 'standard' });
+  assert.deepEqual([sym.effective.leftOffsetMm, sym.effective.contentWidthMm], [5, 62]);
 });

@@ -33,7 +33,7 @@ test('Settings: top tabs only, every module tab present', () => {
   assert.doesNotMatch(setting, /aria-orientation="vertical"/);
   assert.match(setting, /flexWrap: "nowrap", overflowX: "auto"/);
   assert.deepEqual(SETTINGS_TABS.map((t) => t.id), [
-    'general', 'sales', 'purchases', 'products', 'printing', 'whatsapp',
+    'general', 'business-mode', 'distribution', 'sales', 'purchases', 'phone-upload', 'products', 'printing', 'whatsapp',
     'bookers', 'tax', 'smtp', 'ai', 'security', 'backup', 'navigation',
     'license', 'user-manual',
   ]);
@@ -55,6 +55,7 @@ test('Settings: top tabs only, every module tab present', () => {
     'ZakatSetting', 'FbrSetting', 'SmtpSetting', 'CubeAiSetting',
     'OperatorPinSetting', 'ServerDashboard', 'BackupScheduleSetting',
     'ThemeSetting', 'LicenseSetting', 'UserManual',
+    'BusinessModeSetting', 'DistributionLicenceSetting', 'PhoneUploadSetting',
   ]) {
     const count = (setting.match(new RegExp(`<${comp}[\\s/>]`, 'g')) || []).length;
     assert.equal(count, 1, `${comp} rendered ${count} times in Settings`);
@@ -62,19 +63,19 @@ test('Settings: top tabs only, every module tab present', () => {
   assert.match(setting, /onlySubTabs=\{\["pdf_design"\]\}/);
 });
 
-test('153 grouped fields: partitioned across tabs, exactly once, sum = inventory', () => {
+test('198 grouped fields: partitioned across tabs, exactly once, sum = inventory', () => {
   const grouped = Object.values(SETTINGS_FIELD_GROUPS).flat();
-  assert.equal(grouped.length, 153);
+  assert.equal(grouped.length, 198); // 185 + 11 Module 4 + 3 Module 5
   assert.deepEqual(
     Object.fromEntries(Object.entries(SETTINGS_FIELD_GROUPS).map(([k, v]) => [k, v.length])),
-    { global: 20, ai: 9, sale: 41, purchase: 8, products: 13, finance: 37, security: 3, whatsapp: 22 });
+    { global: 20, ai: 9, sale: 44, purchase: 8, products: 13, finance: 37, security: 3, phone_upload: 2, whatsapp: 22, distribution: 40 });
   const tabbed = SETTINGS_TABS.flatMap((t) => t.fields);
-  assert.equal(tabbed.length, 153);
-  assert.equal(new Set(tabbed).size, 153, 'field in two tabs');
+  assert.equal(tabbed.length, 198);
+  assert.equal(new Set(tabbed).size, 198, 'field in two tabs');
   assert.deepEqual([...tabbed].sort(), [...grouped].sort(), 'field lost or invented');
   assert.deepEqual(
     Object.fromEntries(SETTINGS_TABS.map((t) => [t.id, t.fields.length])),
-    { general: 8, sales: 15, purchases: 8, products: 13, printing: 29,
+    { general: 8, 'business-mode': 1, distribution: 34, sales: 20, purchases: 8, 'phone-upload': 2, products: 13, printing: 32,
       whatsapp: 22, bookers: 0, tax: 37, smtp: 8, ai: 9, security: 3,
       backup: 0, navigation: 1, license: 0, 'user-manual': 0 });
   // Save encoding still covers exactly the grouped fields.
@@ -84,14 +85,14 @@ test('153 grouped fields: partitioned across tabs, exactly once, sum = inventory
   // Page Save posts only the active tab's fields; WhatsApp/Backup/
   // Bookers/Customer App keep their own component saves.
   assert.match(setting, /buildSettingsFormData\(form, pageSaveFields\)/);
-  assert.match(setting, /PAGE_SAVE_TABS = new Set\(\[\s*"general", "sales", "purchases", "products", "printing",\s*"tax", "smtp", "ai", "security", "navigation",\s*\]\)/);
+  assert.match(setting, /PAGE_SAVE_TABS = new Set\(\[\s*"general", "business-mode", "distribution", "sales", "purchases", "phone-upload", "products", "printing",\s*"tax", "smtp", "ai", "security", "navigation",\s*\]\)/);
 });
 
 test('search index covers every setting; layman synonyms find them', () => {
   const index = buildSettingsSearchIndex();
   const cityIndex = buildSettingsSearchIndex({ includeCity: true });
-  assert.equal(index.filter((e) => e.oldHome).length, 153);
-  assert.equal(index.length, 153 + EXTRA_SETTINGS.length);
+  assert.equal(index.filter((e) => e.oldHome).length, 198);
+  assert.equal(index.length, 198 + EXTRA_SETTINGS.length);
   assert.equal(cityIndex.length, index.length + CITY_EXTRA_SETTINGS.length);
   assert.equal(new Set(index.map((e) => `${e.tab}:${e.key}`)).size, index.length, 'duplicate search entry');
   for (const [query, tab] of [
@@ -99,7 +100,7 @@ test('search index covers every setting; layman synonyms find them', () => {
     ['backup', 'backup'], ['discount', 'security'], ['expiry warning', 'products'],
     ['ocr scan', 'purchases'], ['currency rupee', 'general'], ['loyalty points', 'sales'],
     ['prescription', 'products'], ['operator pin', 'security'], ['email smtp', 'smtp'],
-    ['gps tracking', 'bookers'], ['zakat', 'tax'], ['voice notes', 'whatsapp'],
+    ['gps tracking', 'bookers'], ['zakat', 'tax'], ['voice notes', 'whatsapp'], ['phone upload qr', 'phone-upload'],
   ]) {
     const hits = searchSettings(query, index);
     assert.ok(hits.length > 0, `no hits for ${query}`);
@@ -130,13 +131,13 @@ test('permissions per tab respected in tabs and search', () => {
     ['field_force.settings.manage', 'field_force.manage', 'booker.manage']);
   assert.ok(byId.backup.perms.includes('setting.view'));
   assert.ok(byId.backup.perms.includes('backup.view'));
-  for (const id of ['general', 'sales', 'purchases', 'products', 'printing',
+  for (const id of ['general', 'business-mode', 'distribution', 'sales', 'purchases', 'phone-upload', 'products', 'printing',
     'whatsapp', 'tax', 'smtp', 'ai', 'security', 'navigation', 'license']) {
     assert.deepEqual(byId[id].perms, ['setting.view'], id);
   }
   // A backup-only / field-force-only / customer-app-only user still
   // reaches their tab: page entry is any visible tab, not setting.view.
-  assert.match(setting, /allTabs\.filter\(\(t\) => t\.perms\.some/);
+  assert.match(setting, /entitledTabs\.filter\(\(t\) => t\.perms\.some/); // fix A-04 entitlement first
   assert.match(setting, /index\.filter\(\(e\) => e\.perms\.some/);
   assert.match(setting, /has\("backup\.view"\) && <BackupScheduleSetting/);
   assert.match(setting, /has\("setting\.view"\) && <ServerDashboard/);

@@ -34,6 +34,7 @@ test('familiar sections in Prototype 1 order, no subtitles', () => {
     'Finance & Ledgers',
     'HR',
     'Reports',
+    'Tools',
     'System',
   ]);
   assert.deepEqual(Object.keys(NAV_DEFAULT_EXPANDED).sort(),
@@ -99,7 +100,10 @@ test('no route lost, no duplicates, every item permission-gated', () => {
     '/finance?tab=payments', '/finance?tab=expenses', '/party-credits',
     '/insurance', '/finance?tab=accounting', '/hr-payroll',
     '/reports/financial', '/reports/sales-purchases', '/reports/inventory',
+    '/phone-upload', '/phone-upload/inbox',
     '/settings', '/access-control', '/data-management', '/ai-assistant',
+    '/distribution/books', '/distribution/dead-stock',
+    '/distribution/period-close', '/distribution/urdu-printing', '/distribution/help',
   ];
   assert.deepEqual(NAV_ALL_ITEMS.map((i) => i.path).sort(), [...expected].sort());
   assert.equal(new Set(NAV_ALL_ITEMS.map((i) => i.path)).size, NAV_ALL_ITEMS.length);
@@ -118,6 +122,8 @@ test('no route lost, no duplicates, every item permission-gated', () => {
   assert.equal(byName('Online Orders').badge, 'onlineOrders');
   assert.equal(byName('Batches & Expiry').badge, 'expiry');
   assert.equal(byName('WhatsApp').badge, 'whatsapp');
+  assert.equal(byName('Upload Inbox').badge, 'phoneUpload');
+  assert.equal(sectionOf('Phone Upload'), 'Tools');
   assert.equal(byName('Sale Invoices').quickCreatePath, '/sale-invoices/create/retail');
   assert.equal(byName('Wholesale Invoices').quickCreatePath, '/sale-invoices/create/wholesale');
   assert.equal(byName('Products').quickCreatePath, '/products/create');
@@ -190,7 +196,7 @@ test('legacy starred/dock hub paths resolve to split entries', () => {
 test('sidebar and render the shared definition', () => {
   const sidebar = read('resources/js/components/sidebar-templates/ClassicSidebar.jsx');
   assert.match(sidebar, /from "@\/utils\/navigation\.js"/);
-  assert.match(sidebar, /NAV_SECTIONS\.map/);
+  assert.match(sidebar, /distributionNavSections\(NAV_SECTIONS, saleSystemCtx\)\.map/);
   assert.match(sidebar, /isNavItemActive\(item, pathname, search\)/);
   assert.match(sidebar, /navItemMatchesSearch/);
   assert.match(sidebar, /requiresWholesale/);

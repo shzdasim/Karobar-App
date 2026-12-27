@@ -39,7 +39,7 @@ test("keyboard: Up/Down opens at selected batch, Enter picks highlighted", () =>
 });
 
 test("no batch and nothing selected is a disabled empty state", () => {
-  assert.match(src, /const isEmptyDisabled = isSelectOnly && filtered\.length === 0 && !value;/);
+  assert.match(src, /const isEmptyDisabled = isSelectOnly && !hasAnyOption && !value;/); // perf: closed rows skip full filter, existence check is exact in sale mode
   assert.match(src, /disabled=\{isEmptyDisabled\}/);
   assert.match(src, /"No batch"/);
 });

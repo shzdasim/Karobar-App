@@ -25,15 +25,15 @@ test('calibration: 80mm auto lays out at 68mm safe content on 80mm paper (v2)', 
   assert.equal(cal.paperWidthMm, 80);
   assert.equal(cal.contentWidthMm, 68);
   assert.equal(cal.widthCss, '68mm');
-  assert.equal(cal.leftOffsetMm, 6);
+  assert.equal(cal.leftOffsetMm, 2); // left-origin head (Malik 2026-12-27)
   assert.match(cal.pageCss, /size:80mm/);
 });
 
-test('calibration: 58mm templates lay out at 48mm safe content', () => {
+test('calibration: 58mm templates lay out at 46mm safe content', () => {
   for (const tpl of ['compact', 'minimal']) {
     const cal = getPrintCalibration({}, 'thermal', tpl);
     assert.equal(cal.paperWidthMm, 58);
-    assert.equal(cal.contentWidthMm, 48);
+    assert.equal(cal.contentWidthMm, 46);
   }
 });
 
@@ -61,7 +61,7 @@ test('renderer: selected template honoured (bold != standard)', () => {
 
 test('renderer: 58mm stacks item name, amount never squeezed', () => {
   const html = renderInvoiceHtml({ doc, setting, template: 'compact', paper: 'thermal', isSample: false });
-  assert.match(html, /width:48mm/);
+  assert.match(html, /width:46mm/);
   assert.match(html, /2 x Rs\. 60\.00/);
   assert.match(html, /<th style="text-align:right">Amount<\/th>/);
   assert.doesNotMatch(html, /<th style="text-align:right">Qty<\/th>/);
