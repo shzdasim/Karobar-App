@@ -473,7 +473,22 @@ test('capture wiring: public token routes before auth, desktop session routes', 
   const panel = fs.readFileSync(path.join(REPO, 'resources/js/components/PurchaseOcrPanel.jsx'), 'utf8');
   assert.match(panel, /Scan with Phone/);
   assert.match(panel, /qr_data_url/);
-  assert.match(panel, /Codes Match — Approve/);
+  // Phone Upload hub (2026-12-27) superseded the one-time capture QR
+  // in this panel: pages land in Upload Inbox for approval there, and
+  // pairing is QR + 6-digit code + desktop "Approve phone" (one time).
+  // The old "Codes Match — Approve" button is gone by design; assert
+  // the real approve steps instead (pairing approve itself is proven
+  // end-to-end in phone-upload.test.mjs).
+  assert.match(panel, /Connected phone sends invoice pages to Upload Inbox\. Approve there/);
+  const phoneUpload = fs.readFileSync(
+    path.join(REPO, 'resources/js/pages/PhoneUpload/PhoneUpload.jsx'), 'utf8');
+  assert.match(phoneUpload, /Type the 6-digit code on the phone/);
+  assert.match(phoneUpload, /Approve the phone here\. One time only\./);
+  assert.match(phoneUpload, /Approve phone/);
+  assert.match(phoneUpload, /\/api\/phone-upload\/pairing\/\$\{p\.id\}\/approve/);
+  const inbox = fs.readFileSync(
+    path.join(REPO, 'resources/js/pages/PhoneUpload/UploadInbox.jsx'), 'utf8');
+  assert.match(inbox, /Approve & read/);
 });
 
 // iPhone Safari HTTPS-Only refuses plain http://<LAN-IP> QR codes, so

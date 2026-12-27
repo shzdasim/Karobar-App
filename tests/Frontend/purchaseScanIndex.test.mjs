@@ -29,6 +29,6 @@ test("Create picks up the index-scan prefill from router state (nothing auto-sav
 
 test("panel supports autoOpen/onClose/applyLabel with old defaults intact", () => {
   assert.match(panel, /autoOpen = false, onClose = null, applyLabel = "Apply to purchase form"/);
-  assert.match(panel, /useState\(autoOpen\)/);
+  assert.match(panel, /useState\(autoOpen \|\| Boolean\(initialResult\)\)/); // hub inbox can open review directly
   assert.match(panel, /onClick=\{\(\) => \(onClose \? onClose\(\) : setOpen\(false\)\)\}/);
 });

@@ -72,7 +72,8 @@ test("sale invoices: View/Edit/Share primary, Print/History/Void/Delete in More"
   assert.ok(!actions.includes('key: "edit"'), "Edit is not in More");
   // Permission + reversed gates preserved on the primary Edit.
   assert.match(primary, /can\.update && \(invoice\.status !== 'reversed'/);
-  assert.match(primary, /title="Reversed invoices cannot be edited"/);
+  assert.match(primary, /Reversed invoices cannot be edited/);
+  assert.match(primary, /Period locked/);
   assert.match(actions, /can\.delete && invoice\.status !== 'reversed'/);
   // Row colours follow invoice_type, reversed muted.
   assert.match(s, /invoice\.status === 'reversed' \? 'row-reversed' : isCredit \? 'row-credit' : 'row-debit'/);

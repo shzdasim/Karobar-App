@@ -299,15 +299,24 @@ test('customer delete blocked by sale return alone (no invoice)', async () => {
   let r = await api('/api/customers', { method: 'POST', body: { name: 'Audit Return Only Cust', phone: '03002222222' } });
   assert.equal(r.status, 201, JSON.stringify(r.json));
   const c = r.json.id;
+  // Unlinked returns are capped to net sold history + need a reason
+  // (FULL-test fix B): sell 1 first, return it unlinked, then remove
+  // the invoice rows so the return alone remains.
+  r = await api('/api/sale-invoices', { method: 'POST', body: saleBody({ customer: c, qty: 1 }) });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const seedInvId = r.json.id;
   r = await api('/api/sale-returns', {
     method: 'POST',
     body: {
       customer_id: c, date: '2026-12-17', settlement_mode: 'cash_refund', payment_method: 'cash',
+      remarks: 'Returned without bill copy',
       items: [{ product_id: productId, unit_return_quantity: 1, unit_sale_price: 100, item_discount_percentage: 0 }],
     },
   });
   assert.equal(r.status, 201, JSON.stringify(r.json));
   const retId = r.json.id;
+  dbq(`DELETE FROM sale_invoice_items WHERE sale_invoice_id=${seedInvId};
+       DELETE FROM sale_invoices WHERE id=${seedInvId};`);
   r = await api(`/api/customers/${c}`, { method: 'DELETE' });
   assert.equal(r.status, 422, `delete cust with return: ${r.status} ${JSON.stringify(r.json)}`);
   assert.equal(Number(dbq(`SELECT COUNT(*) FROM sale_returns WHERE id=${retId};`)), 1);

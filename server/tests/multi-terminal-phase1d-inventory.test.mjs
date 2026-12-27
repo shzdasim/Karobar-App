@@ -89,3 +89,54 @@ test('browser back-office master data stays excluded, POS covered', () => {
   assert.equal(w.classifyRoute('POST', '/api/cash-drawer/transaction').kind, 'covered');
   assert.equal(w.classifyRoute('POST', '/api/booker/desk/order-requests/123/convert-to-invoice').kind, 'excluded');
 });
+
+test('distribution/phone/document writers are classified by money effect', () => {
+  // Modules 2-5 route files carry digits (distributionModule2.js...):
+  // the enumerator must see them, not just Module 1/phone/document.
+  const paths = w.enumerateRoutes().map((r) => `${r.method} ${r.path}`);
+  for (const p of [
+    'POST /api/distribution/claims/:id/send',
+    'POST /api/distribution/claims/:id/approve',
+    'POST /api/distribution/schemes/:id/approve',
+    'POST /api/distribution/module5/trial/start',
+  ]) assert.ok(paths.includes(p), `enumerated: ${p}`);
+  // Money/stock posters are covered (serialized + key + identity gate).
+  for (const [method, path] of [
+    ['POST', '/api/distribution/claims/123/settle'],
+    ['POST', '/api/distribution/claims/settlements/123/apply'],
+    ['POST', '/api/distribution/claims/settlements/123/cancel'],
+    ['POST', '/api/distribution/recovery/collect'],
+    ['POST', '/api/distribution/books/close'],
+    ['POST', '/api/distribution/gatepasses'],
+    ['POST', '/api/distribution/gatepasses/123/freight'],
+    ['POST', '/api/distribution/gatepasses/123/issue'],
+    ['POST', '/api/distribution/gatepasses/123/close'],
+    ['POST', '/api/distribution/gatepasses/123/cancel'],
+    ['POST', '/api/distribution/rest-bonus/123/settle-end'],
+    ['POST', '/api/distribution/late-discounts'],
+    ['POST', '/api/distribution/late-discounts/123/approve'],
+  ]) {
+    assert.equal(w.classifyRoute(method, path).kind, 'covered', `${method} ${path}`);
+  }
+  // Draft/master-data/identity writers stay excluded with a category.
+  for (const [method, path, category] of [
+    ['POST', '/api/distribution/towns', 'master-data'],
+    ['DELETE', '/api/distribution/companies/123', 'master-data'],
+    ['POST', '/api/distribution/claims', 'draft'],
+    ['POST', '/api/distribution/claims/123/approve', 'draft'],
+    ['POST', '/api/distribution/gatepasses/123/pack', 'draft'],
+    ['POST', '/api/distribution/schemes', 'master-data'],
+    ['POST', '/api/distribution/periods/2026-12/close', 'admin'],
+    ['POST', '/api/distribution/module5/setup', 'admin'],
+    ['POST', '/api/phone-upload/phone/pair', 'identity-admin'],
+    ['POST', '/api/phone-upload/pairing/123/approve', 'identity-admin'],
+    ['POST', '/api/phone-upload/inbox/123/approve', 'own-mechanism'],
+    ['POST', '/api/document-capture/abc123/upload', 'own-mechanism'],
+    ['POST', '/api/customers/123/documents', 'metadata'],
+    ['POST', '/api/purchase-ocr/scan', 'draft'],
+  ]) {
+    const c = w.classifyRoute(method, path);
+    assert.equal(c.kind, 'excluded', `${method} ${path}`);
+    assert.equal(c.category, category, `${method} ${path}`);
+  }
+});

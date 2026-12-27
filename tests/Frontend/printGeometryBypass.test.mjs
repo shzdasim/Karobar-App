@@ -8,23 +8,23 @@ import { resolvePrintGeometry, resolveLabelGeometry, printMetaTag } from '../../
 
 const readSrc = (rel) => fs.readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8');
 
-test('thermal Auto: 68mm content on 80 paper, 48 on 58, @page margin 0', () => {
+test('thermal Auto: 68mm content on 80 paper, 46 on 58, @page margin 0', () => {
   const g80 = resolvePrintGeometry({}, { paper: 'thermal', template: 'standard' });
   assert.equal(g80.paperWidthMm, 80);
   assert.equal(g80.contentWidthMm, 68);
-  assert.equal(g80.leftOffsetMm, 6);
+  assert.equal(g80.leftOffsetMm, 2); // left-origin head, right edge 70 inside 72mm head
   assert.equal(g80.pageCss, '@page{size:80mm auto;margin:0;}');
   const g58 = resolvePrintGeometry({}, { paper: 'thermal', template: 'compact' });
   assert.equal(g58.paperWidthMm, 58);
-  assert.equal(g58.contentWidthMm, 48);
+  assert.equal(g58.contentWidthMm, 46);
   assert.equal(g58.pageCss, '@page{size:58mm auto;margin:0;}');
 });
 
 test('legacy custom content width honoured, paper stays physical', () => {
   const g = resolvePrintGeometry({ print_paper_width_mm: 72 }, { paper: 'thermal', template: 'standard' });
   assert.equal(g.paperWidthMm, 80);
-  assert.equal(g.contentWidthMm, 72);
-  assert.equal(g.leftOffsetMm, 4);
+  assert.equal(g.contentWidthMm, 70); // clamped inside 72mm head
+  assert.equal(g.leftOffsetMm, 2);
 });
 
 test('label geometry is exact die-cut, meta is parseable JSON', () => {
