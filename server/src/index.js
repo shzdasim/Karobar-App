@@ -81,6 +81,9 @@ app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); next
 app.use(require('./services/idempotency').financialIdempotency);
 // Gap #4 audit trail: document_histories writer (hash-chained) for key documents.
 app.use(require('./services/documentHistory').auditTrail);
+// Distribution Module 4 period lock: server-side guard on every dated
+// posting path (Off by default; Warn confirm+audit; Enforce blocks).
+app.use(require('./services/periodLock').periodLockGuard);
 
 // ---- API routes (Phase 2: invoices, payments, stock, ledgers, drafts) ----
 // Mounted BEFORE the /api-wide settings/users/support routers: those
@@ -98,6 +101,15 @@ app.use('/api/sale-invoices', require('./routes/saleInvoices'));
 app.use('/api/purchase-invoices', require('./routes/purchaseInvoices'));
 // Purchase-invoice OCR: own auth+permission, setting-gated (default OFF).
 app.use('/api/purchase-ocr', require('./routes/purchaseOcr'));
+// Distribution Module 1 Scan-with-Phone document capture: mounted
+// early like purchase-OCR so its token-gated phone routes are not
+// 401'd by the /api-wide auth routers below; its desktop session
+// routes carry their own auth + permission.
+app.use('/api', require('./routes/documentCapture'));
+// Phone Upload hub: mounted early like capture so its device-token
+// phone routes are not 401'd by the /api-wide auth routers; desktop
+// routes carry their own login + permission checks.
+app.use('/api/phone-upload', require('./routes/phoneUpload'));
 // partyCredits BEFORE payments: payments.js has GET /:id which would swallow
 // /party-credits and /party-due-details as a payment id and 404.
 app.use('/api/payments', require('./routes/partyCredits'));
@@ -168,6 +180,18 @@ app.use('/api/dashboard', require('./routes/dashboard'));
 app.use('/api/products', require('./routes/products'));
 app.use('/api/brands', require('./routes/brands'));
 app.use('/api/categories', require('./routes/categories'));
+// Distribution Module 1: context + masters + customer documents.
+// Mounted BEFORE customers so /customers/:id/documents wins over CRUD.
+app.use('/api', require('./routes/distributionModule5'));
+app.use('/api', require('./routes/distribution'));
+// Distribution Module 2: claims / recovery / group reports / books /
+// dead stock / widgets (own auth + permissions inside).
+app.use('/api', require('./routes/distributionModule2'));
+// Distribution Module 3: gatepass/supply + schemes & rates.
+app.use('/api', require('./routes/distributionModule3'));
+// Distribution Module 4: period close/lock + principal Excel pack +
+// Urdu print data (own auth + permissions inside).
+app.use('/api', require('./routes/distributionModule4'));
 app.use('/api/customers', require('./routes/customers'));
 app.use('/api/suppliers', require('./routes/suppliers'));
 app.use('/api/trade-schemes', require('./routes/tradeSchemes'));

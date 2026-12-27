@@ -73,7 +73,19 @@ async function mainMysql() {
     await conn.end();
     return;
   }
-  await conn.query(sql);
+  // Apply schema statement-by-statement ignoring idempotent
+  // "already exists" errors: schema.sql contains standalone
+  // CREATE INDEX statements (MySQL has no CREATE INDEX IF NOT EXISTS),
+  // so a bulk re-apply on an existing DB (any upgrade where the stamp
+  // changed) died with ER_DUP_KEYNAME. Verified on MySQL 8.0.46.
+  for (const stmt of splitSqlStatements(sql)) {
+    try {
+      await conn.query(stmt);
+    } catch (err) {
+      if ([1050, 1060, 1061, 1091, 1304, 1826].includes(err.errno)) continue;
+      throw new Error(`schema.sql failed: ${err.message}`);
+    }
+  }
 
   // Apply incremental SQL migrations in server/migrations/*.sql idempotently.
   const migDir = path.join(__dirname, '..', 'migrations');
@@ -86,11 +98,11 @@ async function mainMysql() {
         try {
           await conn.query(stmt);
         } catch (err) {
-          // Ignore idempotent "already exists" errors (duplicate column/key/table/proc)
+          // Ignore idempotent "already exists" errors (duplicate column/key/table/proc/FK name 1826)
           // and 1091 "can't DROP index; check it exists" so DROP INDEX
           // migrations (perf Batch 4) re-run cleanly on fresh schemas
           // where the index was never created.
-          if ([1050, 1060, 1061, 1091, 1304].includes(err.errno)) continue;
+          if ([1050, 1060, 1061, 1091, 1304, 1826].includes(err.errno)) continue;
           throw new Error(`Migration ${file} failed: ${err.message}`);
         }
       }

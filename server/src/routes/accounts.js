@@ -761,14 +761,6 @@ const PAKISTAN_WALLETS = [
   { code: 'raast', name: 'Raast P2M', full_name: 'State Bank of Pakistan Raast', type: 'mobile_wallet', color: '#059669', icon: 'raast' },
 ];
 
-const PRESET_SEED = [
-  { code: 'meezan', name: 'Meezan Bank', bank_name: 'Meezan Bank Limited', type: 'bank', icon: 'meezan', color: '#005b41', notes: 'Primary Islamic bank account' },
-  { code: 'hbl', name: 'HBL (Habib Bank)', bank_name: 'Habib Bank Limited', type: 'bank', icon: 'hbl', color: '#00835f', notes: 'Commercial bank account' },
-  { code: 'jazzcash', name: 'JazzCash Business', bank_name: 'JazzCash', type: 'mobile_wallet', icon: 'jazzcash', color: '#dc2626', notes: 'Mobile wallet for retail customer transfers' },
-  { code: 'easypaisa', name: 'Easypaisa Business', bank_name: 'Easypaisa', type: 'mobile_wallet', icon: 'easypaisa', color: '#16a34a', notes: 'Mobile wallet for digital payments' },
-  { code: 'sadapay', name: 'SadaPay Business', bank_name: 'SadaPay', type: 'mobile_wallet', icon: 'sadapay', color: '#0d9488', notes: 'Digital fintech account' },
-];
-
 // GET /api/accounts — summary (Laravel returns AccountService::getSummary, not a paginator).
 router.get('/', requirePerm('account.view', 'sale-invoice.create', 'sale-invoice.update', 'barcode-pos.view', 'barcode-pos.create', 'purchase-invoice.create', 'purchase-invoice.update', 'payment.create', 'expense.create', 'expense.update', 'zakat.view', 'zakat.manage'), async (req, res, next) => {
   try {
@@ -799,7 +791,11 @@ router.get('/presets', requirePerm('account.view'), async (req, res) => {
   res.json({ banks: PAKISTAN_BANKS, wallets: PAKISTAN_WALLETS });
 });
 
-// POST /api/accounts/seed-defaults
+// POST /api/accounts/seed-defaults — Cash in Hand drawer only.
+// Malik rule 2026-12-27: never ship sample data; the customer creates
+// their own bank/wallet accounts (presets list above is a picker only,
+// it inserts nothing). The old include_presets named-account seed was
+// removed in the sample-data audit (no UI ever sent it).
 router.post('/seed-defaults', requirePerm('account.create'), async (req, res, next) => {
   try {
     const seeded = await withTx(async (conn) => {
@@ -808,23 +804,6 @@ router.post('/seed-defaults', requirePerm('account.create'), async (req, res, ne
       const cashDrawer = await syncCashDrawer(conn);
       const [[after]] = await conn.query('SELECT COUNT(*) AS n FROM accounts');
       if (Number(after.n) > Number(before.n)) out.push(cashDrawer);
-      if (req.body && (req.body.include_presets === true || req.body.include_presets === 'true' || req.body.include_presets === 1)) {
-        for (const item of PRESET_SEED) {
-          const [existing] = await conn.query(
-            'SELECT id FROM accounts WHERE code = ? OR (name = ? AND type = ?) LIMIT 1',
-            [item.code, item.name, item.type]
-          );
-          if (!existing.length) {
-            const [ins] = await conn.query(
-              `INSERT INTO accounts (name, code, icon, color, type, bank_name, account_number, opening_balance, current_balance, is_active, is_default, notes)
-               VALUES (?, ?, ?, ?, ?, ?, NULL, 0, 0, 1, 0, ?)`,
-              [item.name, item.code, item.icon, item.color, item.type, item.bank_name, item.notes]
-            );
-            const [[row]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [ins.insertId]);
-            out.push(row);
-          }
-        }
-      }
       return out;
     });
     const summary = await getSummary(pool);
