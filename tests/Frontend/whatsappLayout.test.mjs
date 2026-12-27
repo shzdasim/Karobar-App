@@ -20,7 +20,7 @@ test("full page is an app-height shell with tab bar pinned at bottom", () => {
 
 test("non-chats content is a centred column, chats inbox fills height", () => {
   assert.match(css, /\.wa-page-column \{[^}]*max-width:780px;[^}]*margin-inline:auto/);
-  assert.equal((page.match(/wa-page-column/g) || []).length, 4);
+  assert.equal((page.match(/wa-page-column/g) || []).length, 3); // updates/calls/tools; settings moved to Settings page
   assert.match(page, /whatsapp-page-chats" className="wa-page-panel overflow-hidden/);
   assert.match(inbox, /"min-h-0 h-full"/);
   assert.doesNotMatch(calls, /-mx-3/); // negative-margin full-bleed hack

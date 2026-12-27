@@ -3,7 +3,7 @@ import React, { useEffect, useMemo, useRef, useState, useCallback, Suspense, laz
 import axios from "axios";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import toast from "react-hot-toast";
-import { IconCirclePlus as PlusCircleIcon, IconSearch as MagnifyingGlassIcon, IconX as XMarkIcon, IconRefresh as ArrowPathIcon, IconShieldExclamation as ShieldExclamationIcon, IconClipboardList as ClipboardDocumentListIcon, IconFileSearch as ScanInvoiceIcon, IconSettings as CogIcon, IconChevronsLeft as ChevronDoubleLeftIcon, IconChevronLeft as ChevronLeftIcon, IconChevronRight as ChevronRightIcon, IconChevronsRight as ChevronDoubleRightIcon } from "@tabler/icons-react";
+import { IconCirclePlus as PlusCircleIcon, IconSearch as MagnifyingGlassIcon, IconX as XMarkIcon, IconRefresh as ArrowPathIcon, IconShieldExclamation as ShieldExclamationIcon, IconClipboardList as ClipboardDocumentListIcon, IconFileSearch as ScanInvoiceIcon, IconChevronsLeft as ChevronDoubleLeftIcon, IconChevronLeft as ChevronLeftIcon, IconChevronRight as ChevronRightIcon, IconChevronsRight as ChevronDoubleRightIcon } from "@tabler/icons-react";
 import InvoiceDraftsModal from "@/components/InvoiceDraftsModal.jsx";
 import DocumentHistoryModal from "@/components/DocumentHistoryModal.jsx";
 import VoidInvoiceModal from "@/components/VoidInvoiceModal.jsx";
@@ -18,6 +18,7 @@ import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import { isAltOrCtrlKey, hasShortcutModifier } from "@/utils/shortcutRegistry.js";
+import SettingsGearLink from "@/components/settings/SettingsGearLink.jsx";
 
 import {
   GlassCard,
@@ -25,10 +26,8 @@ import {
   GlassBtn,
 } from "@/components/Glass.jsx";
 
-// Settings tab beside Purchase Invoices: purchase tax fields + scanning.
-const PurchaseSettingsTab = lazy(() =>
-  import("@/components/settings/ModuleSettingsPanel.jsx")
-);
+// Purchase settings live in Settings -> Purchases (gear button in
+// the tab bar); old ?tab=settings links redirect there.
 
 // Section configuration with color schemes - matching sidebar design
 const SECTION_CONFIG = {
@@ -55,7 +54,13 @@ const formatDate = (dateStr) => {
 
 export default function PurchaseInvoicesIndex() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const activeTab = searchParams.get("tab") === "settings" ? "settings" : "invoices";
+  const activeTab = "invoices";
+  useEffect(() => {
+    if (searchParams.get("tab") === "settings") {
+      navigate("/settings?tab=purchases", { replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
   const { formatCurrency } = useCurrency();
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -371,7 +376,6 @@ export default function PurchaseInvoicesIndex() {
     <div className="flex flex-nowrap items-center gap-2 overflow-x-auto" role="tablist" aria-label="Purchase Invoices sections" data-purchase-tabs>
       {[
         ["invoices", "Purchase Invoices", ClipboardDocumentListIcon],
-        ["settings", "Settings", CogIcon],
       ].map(([value, label, Icon]) => (
         <button
           key={value}
@@ -399,19 +403,9 @@ export default function PurchaseInvoicesIndex() {
           <Icon className="w-4 h-4" /> {label}
         </button>
       ))}
+      <SettingsGearLink tab="purchases" label="Purchase Settings" />
     </div>
   );
-
-  if (activeTab === "settings") {
-    return (
-      <div className="purchase-invoices-page space-y-4">
-        {tabsBar}
-        <Suspense fallback={<div className="p-6 text-sm font-semibold">Loading Purchase Settings…</div>}>
-          <PurchaseSettingsTab module="purchase" />
-        </Suspense>
-      </div>
-    );
-  }
 
   return (
     <div className="purchase-invoices-page space-y-4">

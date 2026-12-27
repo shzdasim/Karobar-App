@@ -38,7 +38,6 @@ import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import { IconX as XMarkIcon, IconExternalLink as ArrowTopRightOnSquareIcon } from "@tabler/icons-react";
 import WhatsAppInbox from "./WhatsAppInbox.jsx";
-import WhatsAppSettingsTab from "./WhatsAppSettingsTab.jsx";
 import WhatsAppToolsTab from "./WhatsAppToolsTab.jsx";
 import { WhatsAppCallsTab, WhatsAppStatusTab } from "./WhatsAppCallsStatus.jsx";
 import { WA_TABS, WaLargeTitle, WaTabBar, WaTabPanel } from "./WhatsAppIos.jsx";
@@ -400,7 +399,16 @@ export default function WhatsAppPopup({
         {visitedTabs.has("settings") && (
           <WaTabPanel active={activeTab === "settings"} direction={tabDirection} testId="whatsapp-popup-settings" className="h-full overflow-y-auto overscroll-contain bg-[#F2F2F7] dark:bg-black px-4 pt-2 pb-5">
             <WaLargeTitle title="Settings" />
-            <WhatsAppSettingsTab onNavigateTab={selectTab} />
+            <div className="rounded-[16px] bg-white dark:bg-[#1C1C1E] p-4 text-[15px] leading-6 text-black dark:text-white">
+              <p>WhatsApp connection, business profile and the AI reply
+              assistant now live in <strong>Settings → WhatsApp</strong>,
+              with every other setting.</p>
+              <button type="button" data-whatsapp-popup-settings-link
+                onClick={() => { onClose?.(); navigate("/settings?tab=whatsapp"); }}
+                className="mt-3 h-11 w-full rounded-[12px] bg-[#25D366] text-[16px] font-semibold text-white cursor-pointer">
+                Open WhatsApp Settings
+              </button>
+            </div>
           </WaTabPanel>
         )}
       </div>

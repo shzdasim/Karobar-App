@@ -50,42 +50,36 @@ test('dropdown Live pill is derived from /api/whatsapp/status, not hardcoded', (
   assert.doesNotMatch(popup, /\{\s*label:\s*"(Live|Not linked|Agent stopped|Offline)"\s*,/);
 });
 
-// --- (2) /whatsapp two tabs: Inbox + Settings -------------------------------
-test('whatsapp page: inbox tab unchanged, settings tab hosts the panel', () => {
+// --- (2) /whatsapp chats page; configuration in Settings -------------------
+test('whatsapp page: chats unchanged, gear deep-links to Settings WhatsApp tab', () => {
   const page = readSrc('resources/js/pages/WhatsApp.jsx');
-  // The page hosts the panel through WhatsAppSettingsTab — it never
-  // imports or renders WhatsAppSetting directly (no second copy).
-  assert.doesNotMatch(page, /import WhatsAppSetting from/, 'panel must come via the tab host');
-  assert.doesNotMatch(page, /<WhatsAppSetting[\s/>]/, 'panel must not render directly here');
-  assert.match(page, /<WhatsAppSettingsTab onNavigateTab={selectTab} \/>/);
+  assert.doesNotMatch(page, /WhatsAppSettingsTab/, 'settings panel moved to Settings page');
+  assert.match(page, /<SettingsGearLink tab="whatsapp"/);
+  assert.match(page, /requestedTab === "settings"[\s\S]*?navigate\("\/settings\?tab=whatsapp"/);
   assert.match(page, /<WaTabBar/);
   assert.doesNotMatch(page, /waForm|WHATSAPP_FORM_FIELDS/, 'no connection settings form state in the page');
-  // The inbox itself is unchanged: shared component, ?phone= deep-link.
-  // (2026-12-09: the render also passes historySync from the page's
-  // /status poll so the inbox can show the link-time sync banner — the
-  // component and the deep-link are the same.)
   assert.match(page, /<WhatsAppInbox[\s\S]*?initialPhone=\{requestedPhone\}[\s\S]*?historySync=\{agentStatus\?\.history_sync \?\? null\}[\s\S]*?\/>/);
   assert.match(page, /searchParams\.get\("phone"\)/);
-  // The header keeps a read-only status pill; linking points at the
-  // Settings tab now, not away to the Settings page.
   assert.match(page, /Connection settings/);
-  assert.match(page, /selectTab\("settings"\)/);
-  assert.doesNotMatch(page, /navigate\("\/settings#whatsapp"\)/);
+  // Popup Settings tab is a doorway to the one Settings home.
+  const popup = readSrc('resources/js/components/WhatsAppPopup.jsx');
+  assert.doesNotMatch(popup, /WhatsAppSettingsTab/);
+  assert.match(popup, /data-whatsapp-popup-settings-link/);
+  assert.match(popup, /navigate\("\/settings\?tab=whatsapp"\)/);
 });
 
-// --- (3) Connection panel is back in Settings --------------------------------
-test('Settings has no WhatsApp connection panel; PDF sharing under Printing', () => {
+// --- (3) Connection panel is in Settings -> WhatsApp ------------------------
+test('Settings WhatsApp tab hosts connection panel; PDF sharing under Printing', () => {
   const sharing = readSrc('resources/js/components/settings/DocumentSharingSetting.jsx');
-  // Connection panel only when explicitly opted in (Setup Wizard).
-  assert.match(sharing, /showWhatsAppConnection = false/);
-  assert.match(sharing, /showWhatsAppConnection && subTab === "whatsapp"/);
-  assert.match(sharing, /filter\(\(item\) => showWhatsAppConnection \|\| item\.id !== "whatsapp"\)/);
+  assert.match(sharing, /onlySubTabs/);
   const setting = readSrc('resources/js/pages/Setting.jsx');
-  assert.doesNotMatch(setting, /WhatsApp & Sharing/);
-  assert.match(setting, /label: "Printing & PDF Sharing"/);
-  assert.match(setting, /hash === "whatsapp"[\s\S]*?redirect: "\/whatsapp\?tab=settings"/);
+  assert.match(setting, /<WhatsAppSettingsTab/);
+  assert.match(setting, /onlySubTabs=\{\["pdf_design"\]\}/);
+  const catalog = readSrc('resources/js/components/settings/settingsCatalog.js');
+  assert.match(catalog, /label: "Printing & PDF"/);
+  assert.match(catalog, /whatsapp: "whatsapp"/);
   const wizard = readSrc('resources/js/pages/SetupWizard.jsx');
-  assert.match(wizard, /showWhatsAppConnection/);
+  assert.match(wizard, /DocumentSharingSetting/);
 });
 
 // --- (3b) Settings must not clobber whatsapp_* connection fields --------
@@ -94,7 +88,7 @@ test('Settings form does not post whatsapp connection fields (no clobber)', () =
   assert.doesNotMatch(setting, /appendField\(fd, fields, "whatsapp_enabled"/);
   assert.doesNotMatch(setting, /appendField\(fd, fields, "whatsapp_provider"/);
   assert.doesNotMatch(setting, /appendField\(fd, fields,\s*"whatsapp_media_retention_days"/);
-  // Message templates (PDF sharing) still save from Sale Settings.
+  // Message templates (PDF sharing) still save from Settings Printing tab.
   assert.match(setting, /appendField\(fd, fields, "whatsapp_message_en"/);
 });
 

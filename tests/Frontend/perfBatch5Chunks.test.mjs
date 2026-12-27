@@ -23,7 +23,6 @@ test("datepicker: react-datepicker only in the lazy calendar chunk", () => {
 
 test("settings: every tab component is lazy, shell keeps tabs/search/hash", () => {
   const s = read("resources/js/pages/Setting.jsx");
-  const panel = read("resources/js/components/settings/ModuleSettingsPanel.jsx");
   for (const name of [
     "GeneralSetting", "ThemeSetting",
     "UserManual", "LicenseSetting", "SmtpSetting",
@@ -31,22 +30,23 @@ test("settings: every tab component is lazy, shell keeps tabs/search/hash", () =
     assert.match(s, new RegExp(`const ${name} = lazy\\(`), name);
     assert.doesNotMatch(s, new RegExp(`^import ${name} from`, "m"), name);
   }
-  // Module Settings sections are lazy in the module panel.
+  // Every Settings tab section is lazy in the Settings shell.
   for (const name of [
     "SaleSystemSetting", "PrinterSetting", "DocumentSharingSetting",
     "ImageFinderSetting", "OperatorPinSetting", "PharmacyClinicalSetting",
     "FbrSetting", "LoyaltySetting", "InsuranceSetting", "HomeUseSetting",
     "AdvanceTaxSetting", "ZakatSetting", "RefillSetting", "CubeAiSetting",
   ]) {
-    assert.match(panel, new RegExp(`const ${name} = lazy\\(`), name);
-    assert.doesNotMatch(panel, new RegExp(`^import ${name} from`, "m"), name);
+    assert.match(s, new RegExp(`const ${name} = lazy\\(`), name);
+    assert.doesNotMatch(s, new RegExp(`^import ${name} from`, "m"), name);
   }
-  // ServerDashboard is lazy in its Backups & Data home (Malik 2026-12-25).
-  const hub = read("resources/js/pages/Hubs/DataManagementHub.jsx");
-  assert.match(hub, /const ServerDashboard = lazy\(/);
+  // ServerDashboard is lazy in Settings -> Backup & Server.
+  assert.match(s, /const ServerDashboard = lazy\(/);
+  assert.match(s, /const BackupScheduleSetting = lazy\(/);
   assert.doesNotMatch(s, /from "react-filepond"/);
   assert.match(s, /<Suspense/);
-  assert.match(s, /resolveHashDestination/);
+  assert.match(s, /resolveRequestedTab/);
+  assert.match(s, /data-settings-search/);
 });
 
 test("hr: five lazy tab chunks, ?tab= + legacy names preserved", () => {

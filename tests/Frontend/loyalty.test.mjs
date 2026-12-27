@@ -98,15 +98,14 @@ test('sale-system context exposes loyalty settings, disabled by default', () => 
   assert.match(ctx, /loyalty: LOYALTY_DEFAULTS/);
 });
 
-test('settings: loyalty section in Sale Settings tab, all fields load + save', () => {
+test('settings: loyalty section in Settings Sales tab, all fields load + save', () => {
   const setting = read('resources/js/components/settings/settingsForm.js');
-  const panel = read('resources/js/components/settings/ModuleSettingsPanel.jsx');
+  const panel = read('resources/js/pages/Setting.jsx');
   const comp = read('resources/js/components/settings/LoyaltySetting.jsx');
   assert.match(panel, /<LoyaltySetting form=\{form\}/);
-  // Inside the Sale module Settings tab, not global Settings.
-  const saleBlock = panel.slice(panel.indexOf('module === "sale"'), panel.indexOf('module === "purchase"'));
+  // Inside the Settings Sales tab (one comprehensive Settings page).
+  const saleBlock = panel.slice(panel.indexOf('activeTabMeta.id === "sales"'), panel.indexOf('activeTabMeta.id === "purchases"'));
   assert.match(saleBlock, /LoyaltySetting/);
-  assert.doesNotMatch(read('resources/js/pages/Setting.jsx'), /<LoyaltySetting/);
   for (const f of [
     'loyalty_enabled', 'loyalty_earn_rs_per_point', 'loyalty_point_value',
     'loyalty_expiry_months', 'loyalty_min_redeem_points',

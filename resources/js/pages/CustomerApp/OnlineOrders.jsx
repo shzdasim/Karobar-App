@@ -15,9 +15,10 @@
 // messages). The nav badge + new-order alert live in
 // hooks/useCustomerAppOrders.js.
 //
-// Top tabs: Orders | Deals | Coupons | App Content | Customer App
-// (Customer App settings moved here from global Settings, Malik
-// 2026-12-25 — same CustomerAppSetting component and gate).
+// Top tabs: Orders | Deals | Coupons | App Content (operations).
+// Customer App configuration lives in Settings -> Customer App
+// (Malik, 2026-12-27) — gear button in the tab bar; old
+// ?tab=customer-app links redirect there.
 // Deals/Coupons/App Content moved here from Settings -> Customer App
 // (AppManagement.jsx); they keep their exact APIs and their exact gate
 // (customer_app.settings — every one of those endpoints requires it),
@@ -45,7 +46,7 @@ import { startVisibilityPoll } from "@/utils/visibilityPoll.js";
 import {
   DealsSection, CouponsSection, AppContentSection,
 } from "./AppManagement.jsx";
-import CustomerAppSetting from "@/components/settings/CustomerAppSetting.jsx";
+import SettingsGearLink from "@/components/settings/SettingsGearLink.jsx";
 
 export const ONLINE_ORDERS_POLL_MS = 30000;
 
@@ -212,7 +213,6 @@ export default function OnlineOrders() {
       { id: "deals", label: "Deals" },
       { id: "coupons", label: "Coupons" },
       { id: "app-content", label: "App Content" },
-      { id: "customer-app", label: "Customer App" },
     ] : []),
   ];
   const [activeTab, setActiveTab] = useState(null); // null until perms known
@@ -248,10 +248,16 @@ export default function OnlineOrders() {
   const { tabListProps: pageTabListProps, tabProps: pageTabProps } = useRovingTabs();
 
   useEffect(() => {
+    if (requestedTab === "customer-app") {
+      navigate("/settings?tab=customer-app", { replace: true });
+    }
+  }, [requestedTab, navigate]);
+
+  useEffect(() => {
     if (permsLoading || activeTab !== null) return;
     const allowed = [
       ...(canView ? ["orders"] : []),
-      ...(canManageApp ? ["deals", "coupons", "app-content", "customer-app"] : []),
+      ...(canManageApp ? ["deals", "coupons", "app-content"] : []),
     ];
     setActiveTab(
       requestedTab && allowed.includes(requestedTab)
@@ -374,8 +380,6 @@ export default function OnlineOrders() {
                     ? "Voucher codes you share yourself — never shown in the app."
                     : activeTab === "app-content"
                       ? "What customers see first in the app: promise line, banners and category order."
-                      : activeTab === "customer-app"
-                        ? "Online ordering, catalogue, delivery & pickup settings for the customer app."
                       : "Customer App orders are retail — confirm lines, call the customer, then move it to a sale invoice. Booker orders are wholesale and stay on the Bookers desk."}
               </p>
             </div>
@@ -420,7 +424,11 @@ export default function OnlineOrders() {
               {tab.label}
             </button>
           ))}
+          {canManageApp && <SettingsGearLink tab="customer-app" label="Customer App Settings" />}
         </div>
+      )}
+      {pageTabs.length <= 1 && canManageApp && (
+        <div className="flex"><SettingsGearLink tab="customer-app" label="Customer App Settings" /></div>
       )}
 
       {activeTab === "orders" && (
@@ -750,14 +758,6 @@ export default function OnlineOrders() {
           <GlassCard className="p-4 sm:p-5">
             <AppContentSection />
           </GlassCard>
-        </div>
-      )}
-      {activeTab === "customer-app" && canManageApp && (
-        <div
-          role="tabpanel" id="online-orders-panel-customer-app"
-          aria-labelledby="online-orders-tab-customer-app"
-        >
-          <CustomerAppSetting />
         </div>
       )}
     </div>

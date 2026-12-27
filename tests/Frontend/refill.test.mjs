@@ -35,7 +35,7 @@ test('queue page: staff actions only, no bulk/auto send', () => {
 });
 
 test('settings + route + sidebar wiring', () => {
-  const setting = read('resources/js/components/settings/ModuleSettingsPanel.jsx');
+  const setting = read('resources/js/pages/Setting.jsx');
   assert.ok(setting.includes('RefillSetting'));
   assert.ok(read('resources/js/components/settings/settingsForm.js').includes('appendField(fd, fields, "refill_enabled"'));
   const routes = read('resources/js/routes/index.jsx');

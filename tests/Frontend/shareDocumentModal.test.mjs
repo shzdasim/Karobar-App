@@ -56,7 +56,7 @@ test('no wa.me / download / browser-share fallback ever', () => {
 test('not linked = clear inline error + link to WhatsApp settings', () => {
   assert.ok(src.includes('data.status === "not_connected"'));
   assert.ok(src.includes('WhatsApp is not linked, so nothing was sent.'));
-  assert.ok(src.includes('href="/whatsapp?tab=settings"'));
+  assert.ok(src.includes('href="/settings?tab=whatsapp"'));
   assert.ok(src.includes('Open WhatsApp Settings'));
   // HTTP 200 with ok:false is a failure, never a false success toast.
   assert.ok(src.includes('data?.ok === false'));

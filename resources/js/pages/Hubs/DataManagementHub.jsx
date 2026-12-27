@@ -1,21 +1,27 @@
 import React, { lazy } from 'react';
-import { IconServer as ServerIcon, IconUpload as ArrowUpTrayIcon, IconServer2 as ServerStackIcon } from "@tabler/icons-react";
+import { IconServer as ServerIcon } from "@tabler/icons-react";
 import TabbedHub from '@/components/TabbedHub.jsx';
 
 const BackupsIndex = lazy(() => import('../Backups/Index.jsx'));
-const SqliteImportPage = lazy(() => import('../SqliteImportPage.jsx'));
-// Backup & Server (diagnostics, sessions, terminals, pairing) moved
-// here from global Settings (Malik, 2026-12-25): Backups & Data is
-// its home. Same component, same APIs, same setting.view gate it had
-// inside Settings.
-const ServerDashboard = lazy(() => import('../ServerDashboard.jsx'));
 
+// Backups & Data keeps backup operations (run / restore / download).
+// Configuration — schedule, storage, encryption, server mode,
+// terminals, SQLite import — lives in Settings -> Backup & Server
+// (Malik, 2026-12-27). Old ?tab=server / ?tab=sqlite-import links
+// redirect there; the gear button deep-links to the same tab.
 const TABS = [
   { key: 'backups', label: 'Backups & Storage', icon: ServerIcon, perms: ['backup.view'], component: BackupsIndex },
-  { key: 'server', label: 'Backup & Server', icon: ServerStackIcon, perms: ['setting.view'], component: ServerDashboard },
-  { key: 'sqlite-import', label: 'SQLite Data Import', icon: ArrowUpTrayIcon, perms: ['sqlite-import.manage'], component: SqliteImportPage },
 ];
 
 export default function DataManagementHub() {
-  return <TabbedHub tabs={TABS} defaultTab="backups" label="Backups & Data sections" />;
+  return (
+    <TabbedHub
+      tabs={TABS}
+      defaultTab="backups"
+      label="Backups & Data sections"
+      gearTab="backup"
+      gearLabel="Backup & Server Settings"
+      redirects={{ server: '/settings?tab=backup', 'sqlite-import': '/settings?tab=backup' }}
+    />
+  );
 }

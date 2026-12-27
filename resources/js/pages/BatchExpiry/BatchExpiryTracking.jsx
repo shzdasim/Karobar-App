@@ -281,9 +281,7 @@ export default function BatchExpiryTracking() {
   }, [statusFilter, search, supplierId, brandId, categoryId, storageLocationId, sortBy, sortDir, page, perPage]);
 
   // Modals for warning configuration
-  const [globalModalOpen, setGlobalModalOpen] = useState(false);
   const [newGlobalDays, setNewGlobalDays] = useState(90);
-  const [savingGlobal, setSavingGlobal] = useState(false);
 
   const [productModalOpen, setProductModalOpen] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState(null);
@@ -331,29 +329,6 @@ export default function BatchExpiryTracking() {
     }
     setBrandSearchOpen(false);
     setPage(1);
-  };
-
-  // Handle Save Global Warning Days
-  const handleSaveGlobalDays = async (e) => {
-    e.preventDefault();
-    const val = parseInt(newGlobalDays, 10);
-    if (isNaN(val) || val < 1 || val > 3650) {
-      toast.error("Please enter a valid number of days between 1 and 3650.");
-      return;
-    }
-    setSavingGlobal(true);
-    try {
-      await axios.put("/api/batch-expiry/global-warning", { expiry_warning_days: val });
-      toast.success("Global expiry warning window updated!");
-      setGlobalModalOpen(false);
-      window.dispatchEvent(new CustomEvent("notifications-changed"));
-      fetchData();
-    } catch (err) {
-      console.error(err);
-      toast.error("Failed to update global warning window.");
-    } finally {
-      setSavingGlobal(false);
-    }
   };
 
   // Open Product Override Modal
@@ -527,10 +502,10 @@ export default function BatchExpiryTracking() {
           {canUpdateExpiry ? (
             <button
               type="button"
-              onClick={() => setGlobalModalOpen(true)}
+              onClick={() => navigate("/settings?tab=products")}
               className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold theme-btn-secondary ${btnSecondary.className}`}
               style={btnSecondary.style}
-              title="Edit Store Default Warning Window"
+              title="Expiry warning days — edit in Settings → Products & Pharmacy"
             >
               <HistoryIcon className="w-4 h-4 text-amber-500" />
               <span>Store Default:</span>
@@ -1182,96 +1157,6 @@ export default function BatchExpiryTracking() {
           </div>
         </div>
       </div>
-
-      {/* MODAL 1: Store Global Default Warning Days */}
-      {globalModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className={`w-full max-w-md rounded-2xl p-6 border shadow-2xl ${isDark ? "bg-slate-800 border-slate-700 text-slate-100" : "bg-white border-slate-200 text-slate-800"}`}>
-            <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2 rounded-xl bg-amber-500/10 text-amber-500">
-                  <Cog6ToothIcon className="w-5 h-5" />
-                </div>
-                <h3 className="font-bold text-base">Store Default Expiry Warning</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setGlobalModalOpen(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
-              >
-                <XMarkIcon className="w-5 h-5" />
-              </button>
-            </div>
-
-            <p className="text-xs text-slate-500 dark:text-slate-400 mb-5 leading-relaxed">
-              All products that do not have an individual override will trigger near-expiry warnings and notifications this many days before their expiration date.
-            </p>
-
-            <form onSubmit={handleSaveGlobalDays}>
-              <div className="mb-5">
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-2">
-                  Warning Window (Days before expiry)
-                </label>
-                <div className="relative">
-                  <input
-                    type="number"
-                    min={1}
-                    max={3650}
-                    value={newGlobalDays}
-                    onChange={(e) => setNewGlobalDays(e.target.value)}
-                    required
-                    className={`w-full h-11 px-3.5 pr-14 rounded-xl border text-sm font-semibold focus:ring-2 focus:ring-blue-500/20 focus:outline-hidden transition-all ${
-                      isDark
-                        ? "bg-slate-700/80 border-slate-600 text-white focus:border-blue-500"
-                        : "bg-white border-slate-300 text-slate-800 focus:border-blue-500"
-                    }`}
-                  />
-                  <span className="absolute right-3.5 top-3 text-xs text-slate-400 font-medium">Days</span>
-                </div>
-                <div className="flex flex-wrap gap-2 mt-3">
-                  {[30, 60, 90, 120, 180].map((preset) => {
-                    const isSelected = Number(newGlobalDays) === preset;
-                    return (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setNewGlobalDays(preset)}
-                        className={`karobar-tab px-3 py-1 text-xs font-semibold transition-all ${
-                          isSelected
-                            ? "is-active"
-                            : `theme-btn-secondary ${btnSecondary.className}`
-                        }`}
-                        style={isSelected ? undefined : btnSecondary.style}
-                      >
-                        {preset}d
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-700/60">
-                <button
-                  type="button"
-                  onClick={() => setGlobalModalOpen(false)}
-                  className={`px-4 py-2 text-xs font-semibold theme-btn-secondary ${btnSecondary.className}`}
-                  style={btnSecondary.style}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingGlobal}
-                  className={`px-4 py-2 text-xs font-semibold theme-btn-primary ${btnPrimary.className} disabled:opacity-50`}
-                  style={btnPrimary.style}
-                >
-                  {savingGlobal ? "Saving..." : "Save Default Window"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
 
       {/* MODAL 2: Product Warning Threshold Override */}
       {productModalOpen && selectedProduct && (

@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useMemo } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams, useNavigate } from 'react-router-dom';
+import SettingsGearLink from '@/components/settings/SettingsGearLink.jsx';
 import { IconCash as BanknotesIcon, IconBuildingBank as BuildingLibraryIcon, IconCoin as CurrencyDollarIcon, IconCalculator as CalculatorIcon } from "@tabler/icons-react";
 import { usePermissions } from '@/api/usePermissions.js';
 
@@ -8,7 +9,6 @@ const CashDrawerPage = lazy(() => import('../CashDrawer/index.jsx'));
 const AccountsPage = lazy(() => import('../Accounts/index.jsx'));
 const ExpensesIndex = lazy(() => import('../Expenses/index.jsx'));
 const AccountingPage = lazy(() => import('../Accounting/index.jsx'));
-const TaxFbrSettingsTab = lazy(() => import('@/components/settings/ModuleSettingsPanel.jsx'));
 
 const TABS = [
   {
@@ -36,12 +36,6 @@ const TABS = [
     perms: ['expense.view'],
   },
   {
-    key: 'tax-fbr',
-    label: 'Tax & FBR',
-    icon: CalculatorIcon,
-    perms: ['setting.view'],
-  },
-  {
     key: 'accounting',
     label: 'Double-Entry & GL',
     icon: CalculatorIcon,
@@ -51,6 +45,11 @@ const TABS = [
 
 export default function FinanceHub() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+  // Old Finance -> Tax & FBR tab now lives in Settings.
+  React.useEffect(() => {
+    if (searchParams.get('tab') === 'tax-fbr') navigate('/settings?tab=tax', { replace: true });
+  }, [searchParams, navigate]);
   const { loading: permsLoading, has } = usePermissions();
 
   const visibleTabs = useMemo(() => {
@@ -97,6 +96,7 @@ export default function FinanceHub() {
             </button>
           );
         })}
+        <SettingsGearLink tab="tax" label="Tax & FBR Settings" />
       </div>
 
       <Suspense fallback={<div className="p-6 text-sm text-slate-500">Loading module...</div>}>
@@ -104,7 +104,6 @@ export default function FinanceHub() {
         {activeTab === 'cash-drawer' && <CashDrawerPage />}
         {activeTab === 'accounts' && <AccountsPage />}
         {activeTab === 'expenses' && <ExpensesIndex />}
-        {activeTab === 'tax-fbr' && <TaxFbrSettingsTab module="finance" />}
         {activeTab === 'accounting' && <AccountingPage />}
       </Suspense>
     </div>

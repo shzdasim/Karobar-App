@@ -18,14 +18,13 @@ test('page: iPhone tab bar Updates/Calls/Tools/Chats/Settings, tab state in URL 
   assert.match(ios, /role="tab" aria-selected=\{on\}/);
 });
 
-test('page: inbox unchanged, phone deep-link implies inbox, settings tab renders host', () => {
+test('page: inbox unchanged, phone deep-link implies inbox, settings gear to Settings page', () => {
   assert.match(page, /<WhatsAppInbox/);
   assert.match(page, /initialPhone=\{requestedPhone\}/);
   assert.match(page, /!requestedPhone/);
-  assert.match(page, /<WhatsAppSettingsTab onNavigateTab={selectTab} \/>/);
-  // Connection settings button + banner switch tabs instead of leaving.
-  assert.match(page, /selectTab\("settings"\)/);
-  assert.doesNotMatch(page, /navigate\("\/settings/);
+  assert.doesNotMatch(page, /WhatsAppSettingsTab/, 'settings host moved to Settings page');
+  assert.match(page, /<SettingsGearLink tab="whatsapp"/);
+  assert.match(page, /navigate\("\/settings\?tab=whatsapp"\)/);
 });
 
 test('settings tab host: reuses WhatsAppSetting, loads + saves whatsapp_* subset only', () => {

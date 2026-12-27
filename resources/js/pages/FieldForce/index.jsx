@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useMemo } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import { IconMapPin as MapPinIcon, IconMap as MapIcon, IconBuildingStore as BuildingStorefrontIcon, IconUsersGroup as UserGroupIcon, IconClock as ClockIcon, IconSettings as Cog6ToothIcon } from "@tabler/icons-react";
+import { useSearchParams, useNavigate } from 'react-router-dom';
+import SettingsGearLink from '@/components/settings/SettingsGearLink.jsx';
+import { IconMapPin as MapPinIcon, IconMap as MapIcon, IconBuildingStore as BuildingStorefrontIcon, IconUsersGroup as UserGroupIcon, IconClock as ClockIcon } from "@tabler/icons-react";
 import { usePermissions } from '@/api/usePermissions.js';
 
 const LiveTracking = lazy(() => import('./LiveTracking.jsx'));
@@ -8,7 +9,6 @@ const TerritoryManagement = lazy(() => import('./TerritoryManagement.jsx'));
 const ShopLocations = lazy(() => import('./ShopLocations.jsx'));
 const BookerAssignments = lazy(() => import('./BookerAssignments.jsx'));
 const VisitHistory = lazy(() => import('./VisitHistory.jsx'));
-const TrackingSettings = lazy(() => import('./TrackingSettings.jsx'));
 
 const TABS = [
   {
@@ -41,16 +41,17 @@ const TABS = [
     icon: ClockIcon,
     perms: ['field_force.tracking.view', 'field_force.view', 'field_force.manage', 'booker.manage'],
   },
-  {
-    key: 'settings',
-    label: 'Tracking Settings',
-    icon: Cog6ToothIcon,
-    perms: ['field_force.settings.manage', 'field_force.manage', 'booker.manage'],
-  },
 ];
 
 export default function FieldForceManagement() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+  // Tracking settings live in Settings -> Bookers & Field Force.
+  React.useEffect(() => {
+    if (searchParams.get('ff_tab') === 'settings' || searchParams.get('tab') === 'settings') {
+      navigate('/settings?tab=bookers', { replace: true });
+    }
+  }, [searchParams, navigate]);
   const { loading: permsLoading, has } = usePermissions();
 
   const visibleTabs = useMemo(() => {
@@ -98,6 +99,7 @@ export default function FieldForceManagement() {
             </button>
           );
         })}
+        <SettingsGearLink tab="bookers" label="Tracking Settings" />
       </div>
 
       {/* Active Tab View */}
@@ -107,7 +109,6 @@ export default function FieldForceManagement() {
         {activeTab === 'shops' && <ShopLocations />}
         {activeTab === 'assignments' && <BookerAssignments />}
         {activeTab === 'visits' && <VisitHistory />}
-        {activeTab === 'settings' && <TrackingSettings />}
       </Suspense>
     </div>
   );

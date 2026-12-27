@@ -12,8 +12,8 @@ test("purchase OCR setting defaults OFF everywhere", () => {
   assert.match(setting, /purchase_ocr_enabled: false/); // form default
   assert.match(setting, /purchase_ocr_enabled: data\.purchase_ocr_enabled===undefined\?false:Boolean\(Number\(data\.purchase_ocr_enabled\)\)/);
   assert.match(setting, /appendField\(fd, fields, "purchase_ocr_enabled", form\.purchase_ocr_enabled \? "1" : "0"\)/);
-  assert.match(read("resources/js/components/settings/ModuleSettingsPanel.jsx"), /PurchaseOcrSetting/);
-  assert.match(read("resources/js/pages/Setting.jsx"), /ocr scan photo/); // settings search keywords
+  assert.match(read("resources/js/pages/Setting.jsx"), /PurchaseOcrSetting/);
+  assert.match(read("resources/js/components/settings/settingsCatalog.js"), /ocr scan photo/); // settings search keywords
   const card = read("resources/js/components/settings/PurchaseOcrSetting.jsx");
   assert.match(card, /Purchase Invoice Scanning/);
   assert.match(card, /Nothing is saved automatically/);

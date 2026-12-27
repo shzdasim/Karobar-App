@@ -11,11 +11,11 @@ import {
   DEFAULT_WHATSAPP_MESSAGE_EN,
   DEFAULT_WHATSAPP_MESSAGE_UR,
   DEFAULT_STICKER_CONFIG,
-} from "@/utils/settingsDefaults.js";
-import { parseZakatSettings } from "@/utils/zakat.js";
-import { parseAdvanceTaxSettings } from "@/utils/advanceTax.js";
-import { DEFAULT_REFILL_TEMPLATE, parseRefillSettings } from "@/utils/refill.js";
-import { DEFAULT_LOYALTY_WHATSAPP_TEMPLATE, parseExcludedCategoryIds, parseLoyaltySettings } from "@/utils/loyalty.js";
+} from "../../utils/settingsDefaults.js";
+import { parseZakatSettings } from "../../utils/zakat.js";
+import { parseAdvanceTaxSettings } from "../../utils/advanceTax.js";
+import { DEFAULT_REFILL_TEMPLATE, parseRefillSettings } from "../../utils/refill.js";
+import { DEFAULT_LOYALTY_WHATSAPP_TEMPLATE, parseExcludedCategoryIds, parseLoyaltySettings } from "../../utils/loyalty.js";
 
 // Which posted fields each home owns. Every field has exactly ONE home.
 export const SETTINGS_FIELD_GROUPS = {
