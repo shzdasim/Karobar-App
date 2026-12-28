@@ -51,6 +51,7 @@ const FALLBACK_CONTEXT = {
   advanceTaxEnabled: false,
   purchaseTaxFields: PURCHASE_TAX_FIELD_DEFAULTS,
   purchaseOcrEnabled: false,
+  sidebarEveningHaloEnabled: true,
   zakat: ZAKAT_DEFAULTS,
   zakatEnabled: false,
   // Distribution Module 1: retail + no add-on until the backend says
@@ -73,6 +74,7 @@ export function SaleSystemProvider({ children }) {
   const [insuranceEnabled, setInsuranceEnabled] = useState(false);
   const [purchaseTaxFields,setPurchaseTaxFields]=useState(PURCHASE_TAX_FIELD_DEFAULTS);
   const [purchaseOcrEnabled, setPurchaseOcrEnabled] = useState(false);
+  const [sidebarEveningHaloEnabled, setSidebarEveningHaloEnabled] = useState(true);
   const [advanceTax, setAdvanceTax] = useState(ADVANCE_TAX_DEFAULTS);
   const [zakat, setZakat] = useState(ZAKAT_DEFAULTS);
   const [distribution, setDistribution] = useState(RETAIL_DISTRIBUTION_CONTEXT);
@@ -122,6 +124,10 @@ export function SaleSystemProvider({ children }) {
       setAdvanceTax(parseAdvanceTaxSettings(data));
       setPurchaseTaxFields(parsePurchaseTaxFields(data));
       setPurchaseOcrEnabled(data?.purchase_ocr_enabled === true || data?.purchase_ocr_enabled === 1 || data?.purchase_ocr_enabled === "1");
+      // Focus Panel evening halo: default ON, Settings can switch off.
+      setSidebarEveningHaloEnabled(
+        !(data?.sidebar_evening_halo_enabled === false || data?.sidebar_evening_halo_enabled === 0 || data?.sidebar_evening_halo_enabled === "0")
+      );
       setZakat(parseZakatSettings(data));
       // Business mode + Distribution add-on entitlement ride on the
       // same response (business_mode, distribution_entitled, ...).
@@ -208,6 +214,7 @@ export function SaleSystemProvider({ children }) {
       advanceTaxEnabled: advanceTax.enabled,
       purchaseTaxFields,
       purchaseOcrEnabled,
+      sidebarEveningHaloEnabled,
       zakat,
       zakatEnabled: zakat.enabled,
       // businessMode, businessModeLabel, distributionEntitled,
@@ -218,7 +225,7 @@ export function SaleSystemProvider({ children }) {
       loading,
       refreshSaleSystem: fetchSaleSystem,
     }),
-    [saleSystem, shopType, isSetupCompleted, rxEnforcementMode, loyalty, insuranceEnabled, advanceTax, purchaseTaxFields, purchaseOcrEnabled, zakat, distribution, loading, fetchSaleSystem]
+    [saleSystem, shopType, isSetupCompleted, rxEnforcementMode, loyalty, insuranceEnabled, advanceTax, purchaseTaxFields, purchaseOcrEnabled, sidebarEveningHaloEnabled, zakat, distribution, loading, fetchSaleSystem]
   );
 
   return (

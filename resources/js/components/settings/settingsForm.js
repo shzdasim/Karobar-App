@@ -28,7 +28,7 @@ export const SETTINGS_FIELD_GROUPS = {
     "store_name", "phone_number", "address", "license_number",
     "retail_license_number", "wholesale_license_number", "drug_licence_no",
     "ntn_no", "strn_no", "bank_details", "payment_qr_text",
-    "navigation_style",
+    "navigation_style", "sidebar_evening_halo_enabled",
     // Email (SMTP) is shop-wide — global Settings (Malik, 2026-12-25).
     "smtp_enabled", "smtp_host", "smtp_port", "smtp_username",
     "smtp_password", "smtp_encryption", "smtp_from_address", "smtp_from_name",
@@ -193,6 +193,7 @@ export function defaultSettingsForm() {
     logo_url: null,
     remove_logo: false,
     navigation_style: "sidebar",
+    sidebar_evening_halo_enabled: true,
     sale_system: "retail_wholesale",
     shop_type: "pharmacy",
     currency_code: "PKR",
@@ -428,6 +429,10 @@ const resolvedNoteUr =
   logo_url: data.logo_url || null,
   remove_logo: false,
   navigation_style: data.navigation_style || "sidebar",
+  sidebar_evening_halo_enabled:
+    data.sidebar_evening_halo_enabled !== undefined && data.sidebar_evening_halo_enabled !== null
+      ? Boolean(Number(data.sidebar_evening_halo_enabled))
+      : true,
   sale_system: data.sale_system || "retail_wholesale",
   shop_type: data.shop_type || "pharmacy",
   currency_code: data.currency_code || "PKR",
@@ -764,6 +769,7 @@ export function buildSettingsFormData(form, fields = null) {
   appendField(fd, fields, "share_paper_size", form.share_paper_size || "a4");
   appendField(fd, fields, "share_show_logo", form.share_show_logo !== false ? "1" : "0");
   appendField(fd, fields, "navigation_style", form.navigation_style || "sidebar");
+  appendField(fd, fields, "sidebar_evening_halo_enabled", form.sidebar_evening_halo_enabled !== false ? "1" : "0");
   appendField(fd, fields, "sale_system", form.sale_system || "retail_wholesale");
   appendField(fd, fields, "shop_type", form.shop_type || "pharmacy");
   appendField(fd, fields, "currency_code", form.currency_code || "PKR");

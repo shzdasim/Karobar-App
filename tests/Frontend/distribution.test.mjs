@@ -168,7 +168,7 @@ test('master field helpers: areas comma list, supply days, customer types', () =
 
 test('settings catalog: 40 distribution fields exactly once, search finds all', () => {
   const grouped = Object.values(SETTINGS_FIELD_GROUPS).flat();
-  assert.equal(grouped.length, 198); // 185 + 11 Module 4 + 3 Module 5 + 3 Module 5 fields
+  assert.equal(grouped.length, 199); // 185 + 11 Module 4 + 3 Module 5 + 1 evening halo
   assert.deepEqual(SETTINGS_FIELD_GROUPS.distribution,
     [...DISTRIBUTION_SETTINGS_FIELDS, ...DISTRIBUTION_MODULE2_SETTINGS_FIELDS,
      ...DISTRIBUTION_MODULE3_SETTINGS_FIELDS,
@@ -176,8 +176,8 @@ test('settings catalog: 40 distribution fields exactly once, search finds all', 
      ...DISTRIBUTION_MODULE4_SETTINGS_FIELDS.slice(0, 7),
      ...DISTRIBUTION_MODULE5_SETTINGS_FIELDS]);
   const tabbed = SETTINGS_TABS.flatMap((t) => t.fields);
-  assert.equal(tabbed.length, 198);
-  assert.equal(new Set(tabbed).size, 198, 'field in two tabs');
+  assert.equal(tabbed.length, 199);
+  assert.equal(new Set(tabbed).size, 199, 'field in two tabs');
   assert.deepEqual([...tabbed].sort(), [...grouped].sort());
   const byId = Object.fromEntries(SETTINGS_TABS.map((t) => [t.id, t]));
   assert.deepEqual(byId['business-mode'].fields, ['business_mode']);
@@ -186,7 +186,7 @@ test('settings catalog: 40 distribution fields exactly once, search finds all', 
     assert.ok(byId.sales.fields.includes(field), `${field} in Sales tab`);
   }
   const index = buildSettingsSearchIndex();
-  assert.equal(index.filter((e) => e.oldHome).length, 198);
+  assert.equal(index.filter((e) => e.oldHome).length, 199);
   for (const [query, key] of [
     ['business mode', 'business_mode'],
     ['licence warn', 'distribution_licence_warn_days'],

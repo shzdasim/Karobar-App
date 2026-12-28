@@ -1,45 +1,47 @@
 // resources/js/components/sidebar-templates/ClassicSidebar.jsx
+// Focus Panel (Malik approved 2026-12-28): one calm panel, icons
+// inline beside labels, NO side icon spine. Brand -> Retail/
+// Distribution focus switch (Both + add-on only) -> Alt+K search
+// bloom -> Daily (Dashboard anchor + 5 user pins) -> 7 departments
+// (one open at a time) -> evening halo (Settings option) -> footer.
+// Menu definition still comes from utils/navigation.js reshaped by
+// distributionNavSections(); utils/focusPanel.js only regroups
+// those exact items. Permissions, business-mode/licence filtering,
+// badges (real queues only) and quick-create are preserved.
 import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { IconHome as HomeIcon, IconChevronLeft as ChevronLeftIcon, IconChevronRight as ChevronRightIcon, IconChevronDown as ChevronDownIcon, IconBuildingStore as BuildingStorefrontIcon, IconUsers as UsersIcon, IconLayoutGrid as Squares2X2Icon, IconTag as TagIcon, IconShieldCheck as ShieldCheckIcon, IconRefresh as ArrowPathIcon, IconBox as CubeIcon, IconClipboardList as ClipboardDocumentListIcon, IconArrowBackUp as ArrowUturnLeftIcon, IconFileInvoice as DocumentCurrencyDollarIcon, IconArrowBackUp as ArrowUturnDownIcon, IconClipboardCheck as ClipboardDocumentCheckIcon, IconArrowsExchange as ArrowsRightLeftIcon, IconCash as BanknotesIcon, IconFlask as BeakerIcon, IconChartBar as ChartBarIcon, IconSettings as Cog6ToothIcon, IconUsersGroup as UserGroupIcon, IconKey as KeyIcon, IconShoppingCart as ShoppingCartIcon, IconUserPlus as UserPlusIcon, IconTruck as TruckIcon, IconCoin as CurrencyDollarIcon, IconClipboard as ClipboardDocumentIcon, IconFileText as DocumentTextIcon, IconCalculator as CalculatorIcon, IconClipboardList as ReportIcon, IconClock as ClockIcon, IconHandStop as HandRaisedIcon, IconServer as ServerIcon, IconQrcode as QrCodeIcon, IconMessages as ChatBubbleLeftRightIcon, IconBuildingBank as BuildingLibraryIcon, IconShieldExclamation as ShieldExclamationIcon, IconSearch as MagnifyingGlassIcon, IconX as XMarkIcon, IconPlus as PlusIcon, IconStar as StarOutlineIcon, IconBolt as BoltIcon, IconMapPin as MapPinIcon, IconArrowsMaximize as ArrowsPointingOutIcon, IconArrowsMinimize as ArrowsPointingInIcon, IconLock as LockClosedIcon, IconLockOpen as LockOpenIcon, IconBook as BookOpenIcon, IconPrinter as PrinterIcon, IconUpload as ArrowUpTrayIcon, IconShoppingBag as ShoppingBagIcon, IconStar as StarSolidIcon, IconSparkles as SparklesIcon, IconRoute as RouteIcon, IconBuilding as BuildingIcon, IconDeviceMobile as DeviceMobileIcon, IconInbox as InboxIcon, IconTools as ToolsIcon, IconPackageOff as PackageOffIcon, IconFileInvoice as FileInvoiceIcon, IconFileSpreadsheet as FileSpreadsheetIcon, IconLanguage as LanguageIcon } from "@tabler/icons-react";
+import { IconHome as HomeIcon, IconChevronLeft as ChevronLeftIcon, IconChevronRight as ChevronRightIcon, IconChevronDown as ChevronDownIcon, IconBuildingStore as BuildingStorefrontIcon, IconUsers as UsersIcon, IconLayoutGrid as Squares2X2Icon, IconTag as TagIcon, IconShieldCheck as ShieldCheckIcon, IconRefresh as ArrowPathIcon, IconBox as CubeIcon, IconClipboardList as ClipboardDocumentListIcon, IconArrowBackUp as ArrowUturnLeftIcon, IconFileInvoice as DocumentCurrencyDollarIcon, IconArrowBackUp as ArrowUturnDownIcon, IconClipboardCheck as ClipboardDocumentCheckIcon, IconArrowsExchange as ArrowsRightLeftIcon, IconCash as BanknotesIcon, IconChartBar as ChartBarIcon, IconSettings as Cog6ToothIcon, IconUsersGroup as UserGroupIcon, IconShoppingCart as ShoppingCartIcon, IconUserPlus as UserPlusIcon, IconTruck as TruckIcon, IconCoin as CurrencyDollarIcon, IconCalculator as CalculatorIcon, IconLock as LockClosedIcon, IconLockOpen as LockOpenIcon, IconBook as BookOpenIcon, IconSearch as MagnifyingGlassIcon, IconX as XMarkIcon, IconPlus as PlusIcon, IconStar as StarOutlineIcon, IconBolt as BoltIcon, IconMapPin as MapPinIcon, IconStar as StarSolidIcon, IconSparkles as SparklesIcon, IconRoute as RouteIcon, IconBuilding as BuildingIcon, IconDeviceMobile as DeviceMobileIcon, IconInbox as InboxIcon, IconTools as ToolsIcon, IconPackageOff as PackageOffIcon, IconFileInvoice as FileInvoiceIcon, IconFileSpreadsheet as FileSpreadsheetIcon, IconLanguage as LanguageIcon, IconQrcode as QrCodeIcon, IconMessages as ChatBubbleLeftRightIcon, IconBuildingBank as BuildingLibraryIcon, IconServer as ServerIcon, IconShoppingBag as ShoppingBagIcon } from "@tabler/icons-react";
 import { usePermissions } from "@/api/usePermissions";
 import { useCustomerAppOrders } from "@/hooks/useCustomerAppOrders.js";
-import { useTheme } from "@/context/ThemeContext";
+import { useAuth } from "@/context/AuthContext.jsx";
 import { preloadRoute } from "@/utils/routePreload.js";
 import {
   NAV_SECTIONS,
-  NAV_DEFAULT_EXPANDED,
   isNavItemActive,
-  navItemMatchesSearch,
   resolveNavPath,
 } from "@/utils/navigation.js";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { distributionNavSections } from "@/utils/distribution.js";
+import {
+  assignDepartments,
+  DASHBOARD_PIN,
+  DAILY_PIN_LIMIT,
+  dailyPinsStorageKey,
+  sidebarFocusStorageKey,
+  defaultDailyPinPaths,
+  resolveDailyPins,
+  searchBloom,
+  haloVisible,
+  haloHour,
+  modeSwitchState,
+} from "@/utils/focusPanel.js";
 import { SidebarNavSkeleton } from "@/components/PageSkeleton.jsx";
 import { focusElement, rovingNextIndex } from "@/utils/keyboardNav.js";
 
-const FAVORITES_STORAGE_KEY = "karobar_sidebar_favorites";
-// v4: Prototype 1 familiar sections 2026-12-17 (utils/navigation.js).
-const EXPANDED_SECTIONS_STORAGE_KEY = "karobar_sidebar_expanded_sections_v4";
+const LEGACY_FAVORITES_STORAGE_KEY = "karobar_sidebar_favorites";
+const OPEN_DEPT_STORAGE_PREFIX = "karobar_sidebar_open_dept_v1:";
 
-// Section color mapping
-const SECTION_CONFIG = {
-  favorites: { key: "primary" },
-  sales: { key: "secondary" },
-  purchases: { key: "tertiary" },
-  inventory: { key: "primary" },
-  distribution: { key: "secondary" },
-  tools: { key: "tertiary" },
-  customers: { key: "secondary" },
-  field: { key: "tertiary" },
-  finance: { key: "secondary" },
-  hr: { key: "tertiary" },
-  reports: { key: "tertiary" },
-  system: { key: "primary" },
-};
-
-// Icon names from utils/navigation.js -> components (sidebar sizing is
-// applied at render via cloneElement).
+// Icon names from utils/navigation.js -> components.
 const NAV_ICONS = {
   home: HomeIcon,
   cart: ShoppingCartIcon,
@@ -87,16 +89,27 @@ const NAV_ICONS = {
   checklist: ClipboardDocumentCheckIcon,
   help: BookOpenIcon,
 };
-const navIcon = (name, cls = "w-5 h-5") => {
+
+const navIcon = (name, cls = "w-[17px] h-[17px]") => {
   const Icon = NAV_ICONS[name] || CubeIcon;
-  return <Icon className={cls} />;
+  return <Icon className={cls} aria-hidden="true" />;
 };
 
-const getThemeColor = (theme, colorKey, variant = "color") => {
-  if (!theme) return "#3b82f6";
-  const key = `${colorKey}_${variant}`;
-  return theme[key] || "#3b82f6";
-};
+function readJson(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+function writeJson(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* ignore */
+  }
+}
 
 export default function ClassicSidebar({
   appName,
@@ -108,30 +121,47 @@ export default function ClassicSidebar({
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [bloomOpen, setBloomOpen] = useState(false);
+  const [bloomIndex, setBloomIndex] = useState(0);
+  const [pinHint, setPinHint] = useState("");
   const searchInputRef = useRef(null);
+  const asideRef = useRef(null);
+  const returnFocusRef = useRef(null);
+  const bloomOpenRef = useRef(false);
+  bloomOpenRef.current = bloomOpen;
 
   const { pathname, search } = useLocation();
   const navigate = useNavigate();
-  const { theme } = useTheme();
+  const { user } = useAuth() || {};
+  const userId = user?.id ?? user?.email ?? "anon";
   const { loading: permsLoading, has } = usePermissions();
   // Customer App desk: open-order badge + new-order alert. The nav
-  // entry itself is always visible with permission (Sales);
+  // entry itself is always visible with permission (Sell & Counter);
   // ordering OFF only zeroes the badge/alerts. The hook owns the one
   // 30s poll, like Topbar owns the WhatsApp poll.
   const { openCount: onlineOrdersOpen } = useCustomerAppOrders();
   const saleSystemCtx = useSaleSystem();
-  const { hasWholesale, hasDistribution, businessModeLabel, addonStatus, trial } = saleSystemCtx;
+  const {
+    hasWholesale,
+    hasDistribution,
+    businessMode,
+    businessModeLabel,
+    distributionEntitled,
+    addonStatus,
+    trial,
+    sidebarEveningHaloEnabled,
+  } = saleSystemCtx;
+
+  // Real waiting queues only (existing badge sources, unchanged
+  // polls): expiry, gatepass, claims, phone-upload waiting.
+  // WhatsApp unread stays Topbar-owned (one poll, no drift) and
+  // there is no existing licence/recovery queue count, so no
+  // badge is invented for those.
   const [expiryAlertCount, setExpiryAlertCount] = useState(
     () => Number(window.__karobarExpiryAlertCount || 0)
   );
-  // Phone Upload waiting badge: one light poll, only for users who
-  // can see the inbox (server returns 0 for everyone else).
   const [phoneUploadWaiting, setPhoneUploadWaiting] = useState(0);
-  // Module 2 claims badge: draft + approved-not-settled waiting count.
-  // Server returns 403 in Retail / without permission -> badge stays 0.
   const [claimsWaiting, setClaimsWaiting] = useState(0);
-  // Module 3 gatepass badge: booked/packed/issued/out waiting count.
-  // Server returns 403 in Retail / without permission -> badge stays 0.
   const [gatepassWaiting, setGatepassWaiting] = useState(0);
   useEffect(() => {
     let alive = true;
@@ -175,259 +205,306 @@ export default function ClassicSidebar({
     const id = setInterval(load, 30000);
     return () => { alive = false; clearInterval(id); };
   }, []);
+  useEffect(() => {
+    const onExpiryCount = (e) => setExpiryAlertCount(Number(e?.detail || 0));
+    window.addEventListener("expiry-alert-count", onExpiryCount);
+    return () => window.removeEventListener("expiry-alert-count", onExpiryCount);
+  }, []);
 
-  // Favorites state persisted in localStorage
-  const [favorites, setFavorites] = useState(() => {
+  const badgeCountFor = useCallback(
+    (item) => {
+      if (item.path === "/batches" || item.badge === "expiry") return expiryAlertCount;
+      if (item.badge === "gatepass") return gatepassWaiting;
+      if (item.badge === "claims") return claimsWaiting;
+      if (item.badge === "phoneUpload") return phoneUploadWaiting;
+      if (item.badge === "onlineOrders") return onlineOrdersOpen;
+      return 0;
+    },
+    [expiryAlertCount, gatepassWaiting, claimsWaiting, phoneUploadWaiting, onlineOrdersOpen]
+  );
+
+  const brandName = appName && appName !== "ERP" ? appName : "Karobar App";
+  const logoCandidates = [...new Set([logoUrl, "/logo.png"].filter(Boolean))];
+  const effectiveCollapsed = isPinned ? collapsed : false;
+
+  // Retail/Distribution focus switch (Both + entitled only).
+  const [storedFocus, setStoredFocus] = useState(() => {
     try {
-      const saved = localStorage.getItem(FAVORITES_STORAGE_KEY);
-      return saved ? JSON.parse(saved) : [];
+      return localStorage.getItem(sidebarFocusStorageKey(userId));
     } catch {
-      return [];
+      return null;
     }
   });
-
-  // Expanded accordion sections state
-  const [expandedSections, setExpandedSections] = useState(() => {
+  useEffect(() => {
     try {
-      const saved = localStorage.getItem(EXPANDED_SECTIONS_STORAGE_KEY);
-      if (saved) { const parsed = JSON.parse(saved); return { distribution: true, ...parsed }; }
+      setStoredFocus(localStorage.getItem(sidebarFocusStorageKey(userId)));
     } catch {
       /* ignore */
     }
-    return { favorites: true, distribution: true, ...NAV_DEFAULT_EXPANDED };
+  }, [userId]);
+  const modeSwitch = modeSwitchState({
+    businessMode,
+    distributionEntitled,
+    focus: storedFocus,
   });
+  const setFocus = (next) => {
+    setStoredFocus(next);
+    try {
+      localStorage.setItem(sidebarFocusStorageKey(userId), next);
+    } catch {
+      /* ignore */
+    }
+  };
 
-  // Track which collapsed panels have finished their exit transition so we can set `hidden`
-  const [hiddenPanels, setHiddenPanels] = useState(() =>
-    Object.fromEntries(
-      Object.entries(expandedSections).map(([k, v]) => [k, !v])
-    )
-  );
-
-  // When in floating dock mode, always show full expanded width (never icon-only rail)
-  const effectiveCollapsed = isPinned ? collapsed : false;
-
-  useEffect(() => {
-    const onExpiryCount = (e) => {
-      setExpiryAlertCount(Number(e?.detail || 0));
-    };
-    window.addEventListener("expiry-alert-count", onExpiryCount);
-    return () => {
-      window.removeEventListener("expiry-alert-count", onExpiryCount);
-    };
-  }, []);
-
-  // WhatsApp unread badge: deliberately NOT counted here. The Topbar
-  // owns the one inbound-total poll and the badge (see useWhatsAppUnread)
-  // — a second poll in the sidebar would double the traffic and could
-  // drift. The sidebar entry below is just the link to the full page.
-  const brandName = appName && appName !== "ERP" ? appName : "Karobar App";
-  const logoCandidates = [
-    ...new Set([logoUrl, "/logo.png"].filter(Boolean)),
-  ];
-
-  // Menu definition lives in utils/navigation.js — shared with the
-  // Glass dock More menu so grouping never drifts. Here we only
-  // attach this shell's icon elements.
-  // Distribution Module 1: retail / no add-on returns NAV_SECTIONS
-  // untouched; Distribution or Both (add-on entitled only) reshapes
-  // labels and adds the DISTRIBUTION section (utils/distribution.js).
+  // Menu: navigation.js reshaped for business mode/licence, then
+  // permission-filtered, then regrouped into 7 departments.
   const rawSections = useMemo(
-    () =>
-      distributionNavSections(NAV_SECTIONS, saleSystemCtx).map((section) => ({
-        key: section.key,
-        name: section.name,
-        icon: navIcon(section.icon, "w-4 h-4"),
-        items: section.items.map((item) => ({
-          ...item,
-          icon: navIcon(item.icon),
-        })),
-      })),
+    () => distributionNavSections(NAV_SECTIONS, saleSystemCtx),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [saleSystemCtx.businessMode, saleSystemCtx.distributionEntitled]
   );
 
-  // Tab-aware: split hub entries (e.g. Customers vs Doctors on
-  // /parties) light up only for their own ?tab= — see navigation.js.
+  const permittedSections = useMemo(
+    () =>
+      rawSections
+        .map((section) => ({
+          ...section,
+          items: section.items
+            .filter((it) => {
+              if (it.requiresWholesale && !hasWholesale) return false;
+              if (it.permAny) return !permsLoading && it.permAny.some((p) => has(p));
+              if (it.perm) return !permsLoading && has(it.perm);
+              return true;
+            })
+            .map((it) => ({
+              ...it,
+              canQuickCreate:
+                Boolean(it.quickCreatePath) &&
+                (!it.quickCreatePerm || (!permsLoading && has(it.quickCreatePerm))),
+            })),
+        }))
+        .filter((sec) => sec.items.length > 0),
+    [rawSections, permsLoading, has, hasWholesale]
+  );
+
+  const departments = useMemo(() => {
+    const all = assignDepartments(permittedSections);
+    return modeSwitch.hideDistributionDept
+      ? all.filter((d) => d.key !== "distribution")
+      : all;
+  }, [permittedSections, modeSwitch.hideDistributionDept]);
+
+  const allItems = useMemo(
+    () => assignDepartments(permittedSections).flatMap((d) => d.items),
+    [permittedSections]
+  );
+
   const isItemActive = useCallback(
     (item) => isNavItemActive(item, pathname, search),
     [pathname, search]
   );
+  const activeDeptKey = useMemo(() => {
+    const hit = departments.find((d) => d.items.some((it) => isItemActive(it)));
+    return hit?.key || null;
+  }, [departments, isItemActive]);
 
-  // Filter sections by user permissions and search query
-  const visibleSections = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-
-    const allowedSections = rawSections
-      .map((section) => {
-        const permittedItems = section.items
-          .filter((it) => {
-            if (it.requiresWholesale && !hasWholesale) return false;
-            if (it.permAny) {
-              return !permsLoading && it.permAny.some((p) => has(p));
-            }
-            if (it.perm) {
-              return !permsLoading && has(it.perm);
-            }
-            return true;
-          })
-          .map((it) => ({
-            ...it,
-            parent: section.key,
-            canQuickCreate:
-              Boolean(it.quickCreatePath) &&
-              (!it.quickCreatePerm || (!permsLoading && has(it.quickCreatePerm))),
-          }));
-
-        const matchingItems = q
-          ? permittedItems.filter((it) => navItemMatchesSearch(it, section.name, q))
-          : permittedItems;
-
-        return {
-          ...section,
-          items: matchingItems,
-          allPermittedItems: permittedItems,
-        };
-      })
-      .filter((sec) => sec.items.length > 0);
-
-    // Build Starred / Favorites section at the top if user has starred items
-    const allPermittedFlat = allowedSections.flatMap((s) => s.allPermittedItems);
-    const favItems = favorites
-      .map((favPath) =>
-        allPermittedFlat.find((it) => it.path === resolveNavPath(favPath))
-      )
-      .filter(Boolean)
-      .filter((it) => navItemMatchesSearch(it, "", q));
-
-    if (favItems.length > 0) {
-      return [
-        {
-          key: "favorites",
-          name: "Starred",
-          icon: <StarSolidIcon className="w-4 h-4 text-amber-400" />,
-          items: favItems.map((it) => ({ ...it, isFavoriteSection: true })),
-        },
-        ...allowedSections,
-      ];
+  // One department open at a time; the active page's department
+  // auto-opens on navigation. Manual opens are left alone until
+  // the next navigation.
+  const [openDept, setOpenDept] = useState(() => {
+    try {
+      return localStorage.getItem(`${OPEN_DEPT_STORAGE_PREFIX}${userId}`) || "sell";
+    } catch {
+      return "sell";
     }
-
-    return allowedSections;
-  }, [rawSections, permsLoading, has, hasWholesale, searchQuery, favorites]);
-
-  // Automatically expand whichever section owns the currently active route
+  });
+  const lastPathRef = useRef(null);
   useEffect(() => {
-    const activeSec = visibleSections.find(
-      (sec) => sec.key !== "favorites" && sec.items.some((item) => isItemActive(item))
-    );
-    if (activeSec && !expandedSections[activeSec.key]) {
-      setHiddenPanels((prev) => ({ ...prev, [activeSec.key]: false }));
-      setExpandedSections((prev) => {
-        const next = { ...prev, [activeSec.key]: true };
+    if (lastPathRef.current === pathname) return;
+    lastPathRef.current = pathname;
+    if (activeDeptKey) setOpenDept(activeDeptKey);
+  }, [pathname, activeDeptKey]);
+  const chooseDept = useCallback(
+    (key) => {
+      setOpenDept((prev) => {
+        const next = prev === key ? null : key;
         try {
-          localStorage.setItem(EXPANDED_SECTIONS_STORAGE_KEY, JSON.stringify(next));
+          if (next) localStorage.setItem(`${OPEN_DEPT_STORAGE_PREFIX}${userId}`, next);
         } catch {
           /* ignore */
         }
         return next;
       });
-    }
-  }, [pathname, search, visibleSections, isItemActive]);
+    },
+    [userId]
+  );
 
-  const toggleFavorite = useCallback((e, path) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setFavorites((prev) => {
-      const exists = prev.includes(path);
-      const next = exists ? prev.filter((p) => p !== path) : [...prev, path];
-      try {
-        localStorage.setItem(FAVORITES_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        /* ignore */
+  // Daily pins: per-user stored list; legacy Starred favourites
+  // migrate on first run. Null = never customised -> defaults.
+  const [storedPins, setStoredPins] = useState(() => {
+    const mine = readJson(dailyPinsStorageKey(userId));
+    if (Array.isArray(mine)) return mine;
+    const legacy = readJson(LEGACY_FAVORITES_STORAGE_KEY);
+    return Array.isArray(legacy) && legacy.length
+      ? legacy.map(resolveNavPath)
+      : null;
+  });
+  useEffect(() => {
+    const mine = readJson(dailyPinsStorageKey(userId));
+    if (Array.isArray(mine)) {
+      setStoredPins(mine);
+      return;
+    }
+    const legacy = readJson(LEGACY_FAVORITES_STORAGE_KEY);
+    setStoredPins(
+      Array.isArray(legacy) && legacy.length ? legacy.map(resolveNavPath) : null
+    );
+  }, [userId]);
+
+  const dailyPins = useMemo(
+    () =>
+      resolveDailyPins(
+        storedPins,
+        allItems,
+        defaultDailyPinPaths({
+          businessMode,
+          hasDistribution,
+          hasWholesale,
+          focus: modeSwitch.focus,
+        })
+      ),
+    [storedPins, allItems, businessMode, hasDistribution, hasWholesale, modeSwitch.focus]
+  );
+  const pinnedPaths = useMemo(
+    () => new Set(dailyPins.map((i) => i.path)),
+    [dailyPins]
+  );
+
+  const togglePin = useCallback(
+    (e, item) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const current = dailyPins.map((i) => i.path);
+      let next;
+      if (current.includes(item.path)) {
+        next = current.filter((p) => p !== item.path);
+      } else if (current.length >= DAILY_PIN_LIMIT) {
+        setPinHint(`Daily is full (${DAILY_PIN_LIMIT} pins) — un-star one first.`);
+        window.setTimeout(() => setPinHint(""), 3500);
+        return;
+      } else {
+        next = [...current, item.path];
       }
-      return next;
-    });
+      setStoredPins(next);
+      writeJson(dailyPinsStorageKey(userId), next);
+      // Keep the legacy Starred key in step for any other reader.
+      writeJson(LEGACY_FAVORITES_STORAGE_KEY, next);
+    },
+    [dailyPins, userId]
+  );
+
+  // ---- Search bloom (Alt+K / "/" / clicking search) ----
+  const bloomResults = useMemo(() => {
+    const pool = [DASHBOARD_PIN, ...allItems];
+    if (!searchQuery.trim()) {
+      // Empty bloom: Daily first, like the design's suggestions.
+      const daily = [DASHBOARD_PIN, ...dailyPins];
+      const rest = pool.filter((i) => !daily.some((d) => d.path === i.path));
+      return [...daily, ...rest].slice(0, 8);
+    }
+    return searchBloom(pool, searchQuery, 8);
+  }, [allItems, dailyPins, searchQuery]);
+
+  const closeBloom = useCallback((restoreFocus = false) => {
+    setBloomOpen(false);
+    setSearchQuery("");
+    setBloomIndex(0);
+    if (restoreFocus) {
+      const el = returnFocusRef.current;
+      returnFocusRef.current = null;
+      window.dispatchEvent(new CustomEvent("close-sidebar-bloom"));
+      if (el && el !== searchInputRef.current && document.contains(el)) {
+        el.focus();
+      }
+    }
   }, []);
 
-  const toggleSection = useCallback((sectionKey) => {
-    setExpandedSections((prev) => {
-      const willExpand = !prev[sectionKey];
-      if (willExpand) {
-        // Unhide before expanding so CSS block-size transition runs smoothly
-        setHiddenPanels((hp) => ({ ...hp, [sectionKey]: false }));
+  // DashboardLayout opens the dock/drawer first, then asks the
+  // visible sidebar instance to bloom. Esc returns exact focus.
+  useEffect(() => {
+    const onBloomOpen = (e) => {
+      const el = asideRef.current;
+      if (!el || el.closest("[inert]")) return;
+      const rect = el.getBoundingClientRect();
+      if (!rect.width || rect.right < 0) return;
+      if (bloomOpenRef.current) {
+        closeBloom(true);
+        return;
       }
-      const next = { ...prev, [sectionKey]: willExpand };
-      try {
-        localStorage.setItem(EXPANDED_SECTIONS_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        /* ignore */
-      }
-      return next;
-    });
-  }, []);
-
-  const allExpanded = useMemo(() => {
-    return visibleSections.every((s) => expandedSections[s.key]);
-  }, [visibleSections, expandedSections]);
-
-  const toggleAllSections = useCallback(() => {
-    const target = !allExpanded;
-    const next = {};
-    visibleSections.forEach((s) => {
-      next[s.key] = target;
-    });
-    if (target) {
-      setHiddenPanels({});
-    }
-    setExpandedSections((prev) => {
-      const merged = { ...prev, ...next };
-      try {
-        localStorage.setItem(EXPANDED_SECTIONS_STORAGE_KEY, JSON.stringify(merged));
-      } catch {
-        /* ignore */
-      }
-      return merged;
-    });
-  }, [allExpanded, visibleSections]);
-
-  const getSectionTheme = (sectionKey) => {
-    const config = SECTION_CONFIG[sectionKey] || SECTION_CONFIG.sales;
-    const colorKey = config.key || "primary";
-    return {
-      key: colorKey,
-      baseColor: getThemeColor(theme, colorKey, "color"),
-      hoverColor: getThemeColor(theme, colorKey, "hover"),
-      lightColor: getThemeColor(theme, colorKey, "light"),
+      if (e.detail?.returnFocus) returnFocusRef.current = e.detail.returnFocus;
+      setCollapsed(false);
+      setBloomOpen(true);
+      setBloomIndex(0);
+      window.setTimeout(() => {
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select?.();
+      }, 30);
     };
+    window.addEventListener("sidebar-bloom-open", onBloomOpen);
+    return () => window.removeEventListener("sidebar-bloom-open", onBloomOpen);
+  }, [closeBloom]);
+
+  const openBloomResult = (item) => {
+    if (!item) return;
+    closeBloom(false);
+    returnFocusRef.current = null;
+    if (!isPinned && onRequestCloseDock) onRequestCloseDock();
+    navigate(item.path);
   };
 
-  // Keyboard navigation: the nav is ONE Tab stop (roving tabindex).
-  // ↑/↓/Home/End move through Dashboard, section headers and page
-  // links in visual order; → reaches a row's quick-create/star
-  // actions, ← returns. Focus scrolls the nav scrollbar along.
-  const isSearching = searchQuery.trim().length > 0;
-  const showDashboardLink =
-    !searchQuery.trim() || "dashboard".includes(searchQuery.trim().toLowerCase());
+  const onSearchKeyDown = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeBloom(true);
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setBloomOpen(true);
+      setBloomIndex((i) => Math.min(i + 1, Math.max(bloomResults.length - 1, 0)));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setBloomIndex((i) => Math.max(i - 1, 0));
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      openBloomResult(bloomResults[bloomIndex] || bloomResults[0]);
+    }
+  };
+
+  // ---- Keyboard: one roving Tab stop over visible rows ----
   const mainNavKeys = useMemo(() => {
-    const keys = [];
-    if (showDashboardLink) keys.push("dashboard");
-    visibleSections.forEach((sec) => {
-      if (!effectiveCollapsed) keys.push(`sec:${sec.key}`);
-      const isOpen = effectiveCollapsed || isSearching || expandedSections[sec.key];
-      if (isOpen) sec.items.forEach((it) => keys.push(`${sec.key}:${it.path}`));
+    const keys = ["daily:/dashboard"];
+    dailyPins.forEach((it) => keys.push(`daily:${it.path}`));
+    departments.forEach((d) => {
+      keys.push(`dept:${d.key}`);
+      if (openDept === d.key && !effectiveCollapsed) {
+        d.items.forEach((it) => keys.push(`${d.key}:${it.path}`));
+      }
     });
     return keys;
-  }, [visibleSections, effectiveCollapsed, isSearching, expandedSections, showDashboardLink]);
+  }, [dailyPins, departments, openDept, effectiveCollapsed]);
 
   const itemRefs = useRef({});
   const [focusedKey, setFocusedKey] = useState(null);
   const activeItemKey = useMemo(() => {
-    for (const sec of visibleSections) {
-      const hit = sec.items.find((it) => isItemActive(it));
-      if (hit) return `${sec.key}:${hit.path}`;
+    if (pathname === "/dashboard") return "daily:/dashboard";
+    for (const d of departments) {
+      const hit = d.items.find((it) => isItemActive(it));
+      if (hit && openDept === d.key) return `${d.key}:${hit.path}`;
+      if (hit) return `dept:${d.key}`;
     }
-    return null;
-  }, [visibleSections, isItemActive]);
+    const pin = dailyPins.find((it) => isItemActive(it));
+    return pin ? `daily:${pin.path}` : null;
+  }, [departments, dailyPins, isItemActive, openDept, pathname]);
   const rovingKey =
     focusedKey && mainNavKeys.includes(focusedKey)
       ? focusedKey
@@ -446,7 +523,7 @@ export default function ClassicSidebar({
 
   function handleKeyDown(e) {
     const key = e.target?.dataset?.navKey;
-    if (!key) return; // headers/filter no longer teleport into the list
+    if (!key) return;
     const mainKey = key.replace(/:(plus|star)$/, "");
     const idx = mainNavKeys.indexOf(mainKey);
     if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
@@ -458,15 +535,18 @@ export default function ClassicSidebar({
       if (key.endsWith(":plus")) {
         e.preventDefault();
         focusNavKey(`${mainKey}:star`);
-      } else if (!key.endsWith(":star") && !key.startsWith("sec:") && key !== "dashboard") {
+      } else if (key.startsWith("dept:")) {
+        const deptKey = key.slice(5);
+        if (openDept !== deptKey) {
+          e.preventDefault();
+          setOpenDept(deptKey);
+        }
+      } else if (!key.endsWith(":star")) {
         const action = itemRefs.current[`${mainKey}:plus`] ? "plus" : "star";
         if (itemRefs.current[`${mainKey}:${action}`]) {
           e.preventDefault();
           focusNavKey(`${mainKey}:${action}`);
         }
-      } else if (key.startsWith("sec:") && !expandedSections[key.slice(4)] && !isSearching) {
-        e.preventDefault();
-        toggleSection(key.slice(4));
       }
     } else if (e.key === "ArrowLeft") {
       if (key.endsWith(":star") && itemRefs.current[`${mainKey}:plus`]) {
@@ -475,22 +555,184 @@ export default function ClassicSidebar({
       } else if (key.endsWith(":plus") || key.endsWith(":star")) {
         e.preventDefault();
         focusNavKey(mainKey);
-      } else if (key.startsWith("sec:") && expandedSections[key.slice(4)] && !isSearching) {
+      } else if (key.startsWith("dept:")) {
+        if (openDept === key.slice(5)) {
+          e.preventDefault();
+          setOpenDept(null);
+        }
+      } else if (key.includes(":") && !key.startsWith("daily:")) {
+        // Child row: close its department, focus the header.
+        const deptKey = key.split(":")[0];
         e.preventDefault();
-        toggleSection(key.slice(4));
+        setOpenDept(null);
+        window.setTimeout(() => focusNavKey(`dept:${deptKey}`), 0);
       }
     }
   }
 
+  // ---- Evening halo ----
+  const [nowHour, setNowHour] = useState(() => haloHour(new Date(), window.localStorage));
+  useEffect(() => {
+    const id = setInterval(
+      () => setNowHour(haloHour(new Date(), window.localStorage)),
+      60000
+    );
+    return () => clearInterval(id);
+  }, []);
+  const haloLinks = useMemo(() => {
+    const find = (path) => allItems.find((i) => i.path === path);
+    const recovery = find("/distribution/recovery") || find("/customer-ledger");
+    const dayClose =
+      find("/distribution/books") || find("/finance?tab=cash-drawer");
+    return [recovery, dayClose].filter(Boolean);
+  }, [allItems]);
+  const showHalo =
+    !effectiveCollapsed &&
+    haloLinks.length > 0 &&
+    haloVisible({ enabled: sidebarEveningHaloEnabled !== false, hour: nowHour });
+
+  const addonLabel =
+    addonStatus === "trial"
+      ? `Free trial${trial?.day ? ` (day ${trial.day} of ${trial.of_days || 30})` : ""}`
+      : addonStatus === "grace"
+        ? "Add-on grace period"
+        : addonStatus === "read_only"
+          ? "Add-on read-only"
+          : addonStatus === "grandfathered"
+            ? "Included for your shop"
+            : "Add-on active";
+
+  const renderBadge = (item) => {
+    const count = badgeCountFor(item);
+    if (!count) return null;
+    const attr =
+      item.badge === "gatepass"
+        ? { "data-gatepass-badge": true }
+        : item.badge === "claims"
+          ? { "data-claims-badge": true }
+          : item.badge === "phoneUpload"
+            ? { "data-phone-upload-badge": true }
+            : {};
+    return (
+      <span
+        {...attr}
+        className="focus-badge"
+        style={
+          item.badge === "onlineOrders"
+            ? { backgroundColor: "#064E3B", color: "#fff" }
+            : undefined
+        }
+        title={
+          item.badge === "onlineOrders"
+            ? `${count} customer order(s) awaiting action`
+            : `${count} waiting`
+        }
+      >
+        {count > 99 ? "99+" : count}
+      </span>
+    );
+  };
+
+  const renderItemRow = (item, navKey, { child = false, anchor = false } = {}) => {
+    const active = anchor
+      ? pathname === "/dashboard"
+      : isItemActive(item);
+    const isPinnedItem = pinnedPaths.has(item.path);
+    return (
+      <div key={navKey} className="focus-row group/navitem">
+        <Link
+          to={item.path}
+          ref={registerNavRef(navKey)}
+          data-nav-key={navKey}
+          tabIndex={navTabIndex(navKey)}
+          onMouseEnter={() => preloadRoute(item.path)}
+          onFocus={() => {
+            setFocusedKey(navKey);
+            preloadRoute(item.path);
+          }}
+          onClick={() => {
+            if (!isPinned && onRequestCloseDock) onRequestCloseDock();
+          }}
+          className={`focus-item ${child ? "focus-item-child" : ""} ${active ? "focus-item-active" : ""}`}
+          aria-current={active ? "page" : undefined}
+          title={item.name}
+        >
+          <span className="focus-item-icon">
+            {navIcon(item.icon)}
+            {effectiveCollapsed && badgeCountFor(item) > 0 && (
+              <span className="focus-dot focus-dot-corner" aria-hidden="true" />
+            )}
+          </span>
+          {!effectiveCollapsed && (
+            <>
+              <span className="focus-item-label">{item.name}</span>
+              {renderBadge(item)}
+            </>
+          )}
+        </Link>
+        {!effectiveCollapsed && !anchor && (
+          <div className={`focus-actions ${isPinnedItem ? "has-pin" : ""}`}>
+            {item.canQuickCreate ? (
+              <button
+                type="button"
+                ref={registerNavRef(`${navKey}:plus`)}
+                data-nav-key={`${navKey}:plus`}
+                tabIndex={-1}
+                onMouseEnter={() => preloadRoute(item.quickCreatePath)}
+                onFocus={() => preloadRoute(item.quickCreatePath)}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (!isPinned && onRequestCloseDock) onRequestCloseDock();
+                  navigate(item.quickCreatePath);
+                }}
+                title={item.quickCreateLabel || `Quick create ${item.name}`}
+                aria-label={item.quickCreateLabel || `Quick create ${item.name}`}
+                className="focus-action-btn"
+              >
+                <PlusIcon className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            ) : (
+              <span className="w-5 h-5 shrink-0" aria-hidden="true" />
+            )}
+            <button
+              type="button"
+              ref={registerNavRef(`${navKey}:star`)}
+              data-nav-key={`${navKey}:star`}
+              tabIndex={-1}
+              onClick={(e) => togglePin(e, item)}
+              title={isPinnedItem ? "Remove from Daily" : "Pin to Daily"}
+              aria-label={
+                isPinnedItem
+                  ? `Remove ${item.name} from Daily`
+                  : `Pin ${item.name} to Daily`
+              }
+              aria-pressed={isPinnedItem}
+              className={`focus-action-btn ${isPinnedItem ? "is-pinned" : ""}`}
+            >
+              {isPinnedItem ? (
+                <StarSolidIcon className="w-3.5 h-3.5" aria-hidden="true" />
+              ) : (
+                <StarOutlineIcon className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const widthCls = effectiveCollapsed
     ? "workspace-sidebar-collapsed"
     : "workspace-sidebar-expanded";
+  const userName = user?.name || "Admin";
+  const canSettings = !permsLoading && has("setting.view");
 
   return (
-    <aside className="workspace-sidebar">
+    <aside className="workspace-sidebar focus-panel" ref={asideRef}>
       <div className={`workspace-sidebar-inner ${widthCls}`}>
-        {/* Brand & Dock Mode Header */}
-        <div className="workspace-sidebar-brand">
+        {/* Brand */}
+        <div className="workspace-sidebar-brand focus-brand">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <picture className="workspace-brand-mark">
@@ -512,34 +754,23 @@ export default function ClassicSidebar({
               {!effectiveCollapsed && (
                 <div className="flex flex-col min-w-0">
                   <span className="workspace-brand-name leading-tight">{brandName}</span>
-                  <span className="text-xs font-bold text-slate-500 dark:text-slate-400 hidden lg:flex items-center gap-1">
-                    <span
-                      className={`inline-block w-1.5 h-1.5 rounded-full ${
-                        isPinned ? "bg-blue-500" : "bg-emerald-500"
-                      }`}
-                    />
-                    {isPinned ? "Pinned Sidebar" : "Auto-Hide Dock"}
+                  <span className="focus-brand-sub">
+                    {hasDistribution ? businessModeLabel : "Retail"}
                   </span>
                 </div>
               )}
             </div>
-
-            {/* Pin / Unpin Dock Button on Desktop */}
             {!effectiveCollapsed && onTogglePin && (
               <button
                 type="button"
                 onClick={onTogglePin}
                 title={
                   isPinned
-                    ? "Switch to macOS Auto-Hide Dock (opens on left-edge hover)"
+                    ? "Switch to auto-hide dock (opens on left-edge hover)"
                     : "Pin sidebar open permanently"
                 }
                 aria-label={isPinned ? "Switch to auto-hide dock" : "Pin sidebar"}
-                className={`hidden lg:inline-flex p-1.5 rounded-xl border text-xs font-medium transition-all cursor-pointer shrink-0 ${
-                  isPinned
-                    ? "bg-blue-500/10 border-blue-500/30 text-blue-600 dark:text-blue-400 hover:bg-blue-500/20"
-                    : "bg-slate-500/8 border-slate-200/80 dark:border-slate-700/80 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-500/15"
-                }`}
+                className="focus-icon-btn hidden lg:inline-flex"
               >
                 {isPinned ? (
                   <LockClosedIcon className="w-4 h-4" aria-hidden="true" />
@@ -548,488 +779,331 @@ export default function ClassicSidebar({
                 )}
               </button>
             )}
-
-            {/* Mobile Drawer Close Button */}
             {!effectiveCollapsed && onRequestCloseDock && (
               <button
                 type="button"
                 onClick={onRequestCloseDock}
                 title="Close navigation menu"
                 aria-label="Close navigation menu"
-                className="lg:hidden w-11 h-11 inline-flex items-center justify-center rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-slate-500/8 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-all cursor-pointer shrink-0"
+                className="focus-icon-btn lg:hidden"
               >
                 <XMarkIcon className="w-4 h-4" aria-hidden="true" />
               </button>
             )}
           </div>
 
-          {!effectiveCollapsed && hasDistribution && (
+          {/* Retail / Distribution focus switch — Both mode with
+              the paid add-on only. Focus only: Business Mode
+              itself stays in Settings (Ctrl+Alt+M), licence gate
+              is never bypassed. */}
+          {!effectiveCollapsed && modeSwitch.show && (
+            <div
+              className="focus-mode-switch"
+              role="group"
+              aria-label="Sidebar focus: Retail or Distribution"
+              data-focus-mode-switch
+            >
+              {[
+                ["retail", "Retail"],
+                ["distribution", "Distribution"],
+              ].map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={modeSwitch.focus === value}
+                  className={modeSwitch.focus === value ? "on" : ""}
+                  title={`${label} focus — Business Mode stays ${businessModeLabel} (Settings, Ctrl+Alt+M)`}
+                  onClick={() => setFocus(value)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          {!effectiveCollapsed && hasDistribution && !modeSwitch.show && (
             <Link
               to="/settings?tab=business-mode"
               data-business-mode-chip
               title="Business Mode — change in Settings (Ctrl+Alt+M)"
-              className="mt-2.5 block rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-slate-500/8 dark:bg-slate-800/70 px-2.5 py-2 text-xs leading-snug text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600"
+              className="focus-mode-status"
             >
-              <span className="block font-semibold">Business Mode</span>
-              <span className="font-bold text-[#0e7490] dark:text-cyan-300">{businessModeLabel}</span>
-              <span> · {addonStatus === "trial"
-                ? `Free trial${trial?.day ? ` (day ${trial.day} of ${trial.of_days || 30})` : ""}`
-                : addonStatus === "grace" ? "Add-on grace period"
-                : addonStatus === "read_only" ? "Add-on read-only"
-                : addonStatus === "grandfathered" ? "Included for your shop"
-                : "Add-on active"}</span>
+              {businessModeLabel} · {addonLabel}
             </Link>
           )}
 
-          {/* Quick Filter Input & Expand/Collapse All */}
+          {/* Search bloom trigger */}
           {!effectiveCollapsed && (
-            <div className="mt-2.5 flex items-center gap-1.5">
-              <div className="relative flex-1 min-w-0">
-                <MagnifyingGlassIcon
-                  className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                  aria-hidden="true"
-                />
-                <input
-                  ref={searchInputRef}
-                  data-sidebar-filter
-                  onKeyDown={(e) => {
-                    if (e.key === "ArrowDown") {
-                      e.preventDefault();
-                      focusNavKey(mainNavKeys[0]);
-                    }
+            <div className="focus-search-wrap">
+              <MagnifyingGlassIcon
+                className="focus-search-icon"
+                aria-hidden="true"
+              />
+              <input
+                ref={searchInputRef}
+                data-sidebar-filter
+                data-focus-search
+                type="text"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setBloomOpen(true);
+                  setBloomIndex(0);
+                }}
+                onFocus={() => setBloomOpen(true)}
+                onBlur={() => window.setTimeout(() => setBloomOpen(false), 120)}
+                onKeyDown={onSearchKeyDown}
+                placeholder="Search · udhar, recovery…"
+                aria-label="Search pages (Alt+K)"
+                aria-expanded={bloomOpen}
+                role="combobox"
+                aria-controls="focus-bloom-results"
+                autoComplete="off"
+                className="focus-search-input"
+              />
+              {searchQuery ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery("");
+                    searchInputRef.current?.focus();
                   }}
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Filter menu... udhar, expiry, tankhwah (/)"
-                  aria-label="Filter navigation menu"
-                  className="w-full h-8.5 pl-8 pr-7 text-base sm:text-sm font-semibold rounded-xl bg-slate-500/8 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 transition-all"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery("")}
-                    aria-label="Clear menu filter"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                  >
-                    <XMarkIcon className="w-3.5 h-3.5" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={toggleAllSections}
-                title={allExpanded ? "Collapse all sections" : "Expand all sections"}
-                aria-label={allExpanded ? "Collapse all sections" : "Expand all sections"}
-                className="h-8 w-8 inline-flex items-center justify-center rounded-xl bg-slate-500/8 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors cursor-pointer shrink-0"
-              >
-                {allExpanded ? (
-                  <ArrowsPointingInIcon className="w-3.5 h-3.5" aria-hidden="true" />
-                ) : (
-                  <ArrowsPointingOutIcon className="w-3.5 h-3.5" aria-hidden="true" />
-                )}
-              </button>
+                  aria-label="Clear search"
+                  className="focus-search-clear"
+                >
+                  <XMarkIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              ) : (
+                <kbd className="focus-kbd" aria-hidden="true">Alt K</kbd>
+              )}
+              {bloomOpen && (
+                <div
+                  id="focus-bloom-results"
+                  className="focus-bloom"
+                  role="listbox"
+                  aria-label="Page search results"
+                  data-focus-bloom
+                >
+                  {bloomResults.length === 0 ? (
+                    <div className="focus-bloom-empty">
+                      No page matches “{searchQuery}”
+                    </div>
+                  ) : (
+                    bloomResults.map((item, i) => (
+                      <button
+                        key={`${item.deptName}:${item.path}`}
+                        type="button"
+                        role="option"
+                        aria-selected={i === bloomIndex}
+                        className={`focus-bloom-item ${i === bloomIndex ? "sel" : ""}`}
+                        onMouseEnter={() => setBloomIndex(i)}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => openBloomResult(item)}
+                      >
+                        {navIcon(item.icon, "w-4 h-4")}
+                        <span className="focus-bloom-name">{item.name}</span>
+                        {badgeCountFor(item) > 0 && renderBadge(item)}
+                        <span className="focus-bloom-dept">
+                          {item.deptName}
+                          {i === bloomIndex ? " · ↵" : ""}
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>
 
-        {/* Navigation Sections */}
+        {/* Daily + Departments */}
         <nav
-          className="workspace-navigation"
+          className="workspace-navigation focus-nav"
           role="navigation"
           aria-label="Main navigation"
           onKeyDown={handleKeyDown}
         >
-          {/* Standalone Pinned Dashboard Link */}
-          {showDashboardLink && (
-            <div className="mb-1.5 pb-1.5 border-b border-gray-200/60 dark:border-slate-700/60">
-              <div
-                className="workspace-nav-row group/navitem relative flex items-center"
-                style={{ "--nav-accent": getThemeColor(theme, "primary", "color") }}
-              >
-                <Link
-                  to="/dashboard"
-                  ref={registerNavRef("dashboard")}
-                  data-nav-key="dashboard"
-                  tabIndex={navTabIndex("dashboard")}
-                  onMouseEnter={() => preloadRoute("/dashboard")}
-                  onFocus={() => {
-                    setFocusedKey("dashboard");
-                    preloadRoute("/dashboard");
-                  }}
-                  onClick={() => {
-                    if (!isPinned && onRequestCloseDock) {
-                      onRequestCloseDock();
-                    }
-                  }}
-                  className={`workspace-nav-item flex-1 min-w-0 ${
-                    pathname === "/dashboard" || pathname.startsWith("/dashboard/")
-                      ? "workspace-nav-item-active"
-                      : ""
-                  }`}
-                  style={{ "--nav-accent": getThemeColor(theme, "primary", "color") }}
-                  aria-current={pathname === "/dashboard" ? "page" : undefined}
-                  title={effectiveCollapsed ? "Dashboard" : undefined}
-                >
-                  <span
-                    className={[
-                      "workspace-nav-icon shrink-0 relative",
-                      pathname === "/dashboard" ? "" : "text-gray-500 dark:text-gray-400",
-                    ].join(" ")}
-                    style={{
-                      color:
-                        pathname === "/dashboard"
-                          ? getThemeColor(theme, "primary", "color")
-                          : undefined,
-                    }}
-                  >
-                    <HomeIcon className="w-4.5 h-4.5" aria-hidden="true" />
-                  </span>
-                  {!effectiveCollapsed && (
-                    <span className="workspace-nav-title truncate font-bold">
-                      Dashboard
-                    </span>
-                  )}
-                </Link>
-              </div>
-            </div>
-          )}
-
           {permsLoading ? (
             <SidebarNavSkeleton collapsed={effectiveCollapsed} includeDashboard={false} />
-          ) : visibleSections.length === 0 ? (
-            <div className="py-8 px-4 text-center text-sm font-semibold text-slate-400 dark:text-slate-500">
-              No menu items match &ldquo;{searchQuery}&rdquo;
-            </div>
           ) : (
-            visibleSections.map((section) => {
-              const sectionConfig = getSectionTheme(section.key);
-              const isOpen =
-                effectiveCollapsed || isSearching || Boolean(expandedSections[section.key]);
-              const hasActiveChild = section.items.some((it) => isItemActive(it));
-              const sectionAlertCount =
-                section.key === "inventory" ? expiryAlertCount : 0;
-              const hasSectionAlert = sectionAlertCount > 0;
+            <>
+              {!effectiveCollapsed && (
+                <div className="focus-sec">
+                  Daily <span>★ pinned by you</span>
+                </div>
+              )}
+              {renderItemRow(DASHBOARD_PIN, "daily:/dashboard", { anchor: true })}
+              {dailyPins.map((item) => renderItemRow(item, `daily:${item.path}`))}
+              {pinHint && !effectiveCollapsed && (
+                <div className="focus-pin-hint" role="status">{pinHint}</div>
+              )}
 
-              let lastSubGroup = null;
-
-              return (
-                <div key={section.key} className="mb-1">
-                  {/* Section Header / Accordion Trigger */}
-                  {effectiveCollapsed ? (
-                    <div
-                      className="flex items-center justify-center py-2.5 mx-2 mt-1.5 border-b border-gray-200/70 dark:border-slate-700/70"
-                      title={section.name}
-                    >
-                      <span style={{ color: sectionConfig.baseColor }}>
-                        {React.cloneElement(section.icon, {
-                          className: "w-4 h-4",
-                          "aria-hidden": "true",
-                        })}
-                      </span>
+              {!effectiveCollapsed && (
+                <div className="focus-sec">
+                  Departments{" "}
+                  <span>
+                    {departments.reduce((n, d) => n + d.items.length, 0)} pages
+                  </span>
+                </div>
+              )}
+              {departments.map((dept) => {
+                const isOpen = !effectiveCollapsed && openDept === dept.key;
+                const waiting = dept.items.reduce(
+                  (n, it) => n + badgeCountFor(it),
+                  0
+                );
+                const hasActiveChild = dept.items.some((it) => isItemActive(it));
+                if (effectiveCollapsed) {
+                  return (
+                    <div key={dept.key} className="focus-row">
+                      <button
+                        type="button"
+                        ref={registerNavRef(`dept:${dept.key}`)}
+                        data-nav-key={`dept:${dept.key}`}
+                        tabIndex={navTabIndex(`dept:${dept.key}`)}
+                        onFocus={() => setFocusedKey(`dept:${dept.key}`)}
+                        onClick={() => {
+                          setCollapsed(false);
+                          setOpenDept(dept.key);
+                        }}
+                        className={`focus-item focus-dept-collapsed ${hasActiveChild ? "focus-item-active" : ""}`}
+                        title={`${dept.name} (${dept.items.length} pages)`}
+                        aria-label={`${dept.name}, ${dept.items.length} pages`}
+                      >
+                        <span className="focus-item-icon">
+                          {navIcon(dept.icon)}
+                          {waiting > 0 && (
+                            <span className="focus-dot focus-dot-corner" aria-hidden="true" />
+                          )}
+                        </span>
+                      </button>
                     </div>
-                  ) : (
+                  );
+                }
+                return (
+                  <div key={dept.key}>
                     <button
                       type="button"
-                      ref={registerNavRef(`sec:${section.key}`)}
-                      data-nav-key={`sec:${section.key}`}
-                      tabIndex={navTabIndex(`sec:${section.key}`)}
-                      onFocus={() => setFocusedKey(`sec:${section.key}`)}
-                      onClick={() => toggleSection(section.key)}
+                      ref={registerNavRef(`dept:${dept.key}`)}
+                      data-nav-key={`dept:${dept.key}`}
+                      data-focus-dept={dept.key}
+                      tabIndex={navTabIndex(`dept:${dept.key}`)}
+                      onFocus={() => setFocusedKey(`dept:${dept.key}`)}
+                      onClick={() => chooseDept(dept.key)}
                       aria-expanded={isOpen}
-                      aria-controls={`sidebar-sec-${section.key}`}
-                      className="workspace-nav-section"
+                      aria-controls={`sidebar-sec-${dept.key}`}
+                      className={`focus-dept ${isOpen ? "open" : ""} ${hasActiveChild ? "has-active" : ""}`}
                     >
-                      <div className="flex items-center gap-2 min-w-0">
+                      <span className="focus-item-icon">{navIcon(dept.icon)}</span>
+                      <span className="focus-dept-name">{dept.name}</span>
+                      {!isOpen && waiting > 0 && (
                         <span
-                          className="shrink-0"
-                          style={{ color: sectionConfig.baseColor }}
-                        >
-                          {React.cloneElement(section.icon, {
-                            className: "w-4 h-4",
-                            "aria-hidden": "true",
-                          })}
-                        </span>
-                        <span
-                          className={`workspace-nav-section-label truncate ${
-                            hasActiveChild ? "text-slate-900 dark:text-slate-100" : ""
-                          }`}
-                        >
-                          {section.name}
-                        </span>
-                        {hasActiveChild && !isOpen && (
-                          <span
-                            className="w-1.5 h-1.5 rounded-full shrink-0"
-                            style={{ backgroundColor: sectionConfig.baseColor }}
-                          />
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {hasSectionAlert && !isOpen && (
-                          <span
-                            className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold text-white ${
-                              section.key === "system"
-                                ? "bg-emerald-500"
-                                : "bg-amber-500"
-                            }`}
-                          >
-                            {sectionAlertCount}
-                          </span>
-                        )}
-                        <span className="text-xs font-bold px-1.5 py-0.5 rounded-md bg-slate-500/10 text-slate-600 dark:text-slate-300">
-                          {section.items.length}
-                        </span>
-                        <ChevronDownIcon
-                          className={`w-3.5 h-3.5 transition-transform duration-200 ${
-                            isOpen ? "rotate-0" : "-rotate-90"
-                          }`}
-                          aria-hidden="true"
+                          className="focus-dot"
+                          title={`${waiting} waiting`}
+                          aria-label={`${waiting} waiting`}
                         />
-                      </div>
+                      )}
+                      <span className="focus-count">{dept.items.length}</span>
+                      <ChevronDownIcon
+                        className={`focus-chev ${isOpen ? "open" : ""}`}
+                        aria-hidden="true"
+                      />
                     </button>
-                  )}
-
-                  {/* Collapsible Accordion Panel */}
-                  <div
-                    id={`sidebar-sec-${section.key}`}
-                    inert={!isOpen}
-                    hidden={!isOpen && Boolean(hiddenPanels[section.key])}
-                    onTransitionEnd={(e) => {
-                      if (
-                        e.target === e.currentTarget &&
-                        e.propertyName === "block-size" &&
-                        !isOpen
-                      ) {
-                        setHiddenPanels((hp) => ({ ...hp, [section.key]: true }));
-                      }
-                    }}
-                    className={`workspace-accordion-panel ${isOpen ? "is-expanded" : ""}`}
-                  >
-                    {section.items.map((item) => {
-                      const uniqueKey = `${section.key}:${item.path}`;
-                      const active = isItemActive(item);
-                      const isFav = favorites.some((f) => resolveNavPath(f) === item.path);
-                      const showSubGroupHeader =
-                        !effectiveCollapsed &&
-                        item.subGroup &&
-                        item.subGroup !== lastSubGroup;
-                      if (item.subGroup) {
-                        lastSubGroup = item.subGroup;
-                      }
-
-                      return (
-                        <React.Fragment key={uniqueKey}>
-                          {showSubGroupHeader && (
-                            <div className="workspace-nav-subgroup px-3 pt-2.5 pb-1 text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                              {item.subGroup}
-                            </div>
-                          )}
-
-                          <div
-                            className="workspace-nav-row group/navitem relative flex items-center"
-                            style={{ "--nav-accent": sectionConfig.baseColor }}
-                          >
-                            <Link
-                              to={item.path}
-                              ref={registerNavRef(uniqueKey)}
-                              data-nav-key={uniqueKey}
-                              tabIndex={navTabIndex(uniqueKey)}
-                              onMouseEnter={() => preloadRoute(item.path)}
-                              onClick={() => {
-                                if (!isPinned && onRequestCloseDock) {
-                                  onRequestCloseDock();
-                                }
-                              }}
-                              className={`workspace-nav-item flex-1 min-w-0 ${
-                                active ? "workspace-nav-item-active" : ""
-                              } ${!effectiveCollapsed ? "workspace-nav-item--actions" : ""}`}
-                              style={{ "--nav-accent": sectionConfig.baseColor }}
-                              onFocus={() => {
-                                setFocusedKey(uniqueKey);
-                                preloadRoute(item.path);
-                              }}
-                              aria-current={active ? "page" : undefined}
-                              title={effectiveCollapsed ? item.name : undefined}
-                            >
-                              <span
-                                className={[
-                                  "workspace-nav-icon shrink-0 relative",
-                                  active ? "" : "text-gray-500 dark:text-gray-400",
-                                ].join(" ")}
-                                style={{
-                                  color: active ? sectionConfig.baseColor : undefined,
-                                }}
-                              >
-                                {React.cloneElement(item.icon, {
-                                  className: "w-4.5 h-4.5",
-                                  "aria-hidden": "true",
-                                })}
-                                {effectiveCollapsed &&
-                                  item.path === "/batches" &&
-                                  expiryAlertCount > 0 && (
-                                    <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-500 ring-2 ring-white dark:ring-slate-800" />
-                                  )}
-                                {effectiveCollapsed &&
-                                  item.path === "/online-orders" &&
-                                  onlineOrdersOpen > 0 && (
-                                    <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full ring-2 ring-white dark:ring-slate-800" style={{ backgroundColor: "#B45309" }} />
-                                  )}
-                              </span>
-
-                              {!effectiveCollapsed && (
-                                <span className="flex items-center justify-between flex-1 min-w-0">
-                                  <span className="workspace-nav-title truncate font-bold min-w-0">
-                                    {item.name}
-                                  </span>
-                                  {item.path === "/batches" &&
-                                    expiryAlertCount > 0 && (
-                                      <span className="workspace-nav-badge ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-white shrink-0">
-                                        {expiryAlertCount}
-                                      </span>
-                                    )}
-                                  {item.path === "/online-orders" &&
-                                    onlineOrdersOpen > 0 && (
-                                      <span
-                                        className="workspace-nav-badge ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold text-white shrink-0"
-                                        style={{ backgroundColor: "#064E3B" }}
-                                        title={`${onlineOrdersOpen} customer order(s) awaiting action`}
-                                      >
-                                        {onlineOrdersOpen > 99 ? "99+" : onlineOrdersOpen}
-                                      </span>
-                                    )}
-                                  {item.badge === "gatepass" &&
-                                    gatepassWaiting > 0 && (
-                                      <span data-gatepass-badge className="workspace-nav-badge ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-white shrink-0">
-                                        {gatepassWaiting}
-                                      </span>
-                                    )}
-                                  {item.badge === "claims" &&
-                                    claimsWaiting > 0 && (
-                                      <span data-claims-badge className="workspace-nav-badge ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-white shrink-0">
-                                        {claimsWaiting}
-                                      </span>
-                                    )}
-                                  {item.badge === "phoneUpload" &&
-                                    phoneUploadWaiting > 0 && (
-                                      <span data-phone-upload-badge className="workspace-nav-badge ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-white shrink-0">
-                                        {phoneUploadWaiting}
-                                      </span>
-                                    )}
-                                </span>
-                              )}
-                            </Link>
-
-                            {/* Pop-up Action Buttons: Quick-Create (+) and Favorite Star (★) */}
-                            {!effectiveCollapsed && (
-                              <div
-                                className={`workspace-nav-actions absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5 z-20 ${
-                                  isFav ? "has-fav" : ""
-                                }`}
-                              >
-                                {!item.canQuickCreate && (
-                                  <span className="w-5 h-5 shrink-0" aria-hidden="true" />
-                                )}
-                                {item.canQuickCreate && (
-                                  <button
-                                    type="button"
-                                    ref={registerNavRef(`${uniqueKey}:plus`)}
-                                    data-nav-key={`${uniqueKey}:plus`}
-                                    tabIndex={-1}
-                                    onMouseEnter={() => preloadRoute(item.quickCreatePath)}
-                                    onFocus={() => preloadRoute(item.quickCreatePath)}
-                                    onClick={(e) => {
-                                      e.preventDefault();
-                                      e.stopPropagation();
-                                      if (!isPinned && onRequestCloseDock) {
-                                        onRequestCloseDock();
-                                      }
-                                      navigate(item.quickCreatePath);
-                                    }}
-                                    title={item.quickCreateLabel || `Quick create ${item.name}`}
-                                    aria-label={
-                                      item.quickCreateLabel || `Quick create ${item.name}`
-                                    }
-                                    className="workspace-nav-action-btn w-5 h-5 inline-flex items-center justify-center shrink-0 rounded-md text-slate-500 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-500/15 transition-all cursor-pointer"
-                                  >
-                                    <PlusIcon className="w-3.5 h-3.5" aria-hidden="true" />
-                                  </button>
-                                )}
-
-                                <button
-                                  type="button"
-                                  ref={registerNavRef(`${uniqueKey}:star`)}
-                                  data-nav-key={`${uniqueKey}:star`}
-                                  tabIndex={-1}
-                                  onClick={(e) => toggleFavorite(e, item.path)}
-                                  title={
-                                    isFav ? "Remove from Starred" : "Pin to Starred at top"
-                                  }
-                                  aria-label={
-                                    isFav ? "Remove from Starred" : "Pin to Starred at top"
-                                  }
-                                  className={`workspace-nav-action-btn w-5 h-5 inline-flex items-center justify-center shrink-0 rounded-md transition-colors cursor-pointer ${
-                                    isFav
-                                      ? "text-amber-400 hover:text-amber-500 bg-amber-500/10"
-                                      : "text-slate-500 dark:text-slate-300 hover:text-amber-400 hover:bg-amber-500/15"
-                                  }`}
-                                >
-                                  {isFav ? (
-                                    <StarSolidIcon
-                                      className="w-3.5 h-3.5"
-                                      aria-hidden="true"
-                                    />
-                                  ) : (
-                                    <StarOutlineIcon
-                                      className="w-3.5 h-3.5"
-                                      aria-hidden="true"
-                                    />
-                                  )}
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        </React.Fragment>
-                      );
-                    })}
+                    <div
+                      id={`sidebar-sec-${dept.key}`}
+                      inert={!isOpen}
+                      hidden={!isOpen}
+                      className="focus-kids"
+                    >
+                      {isOpen &&
+                        dept.items.map((item) =>
+                          renderItemRow(item, `${dept.key}:${item.path}`, {
+                            child: true,
+                          })
+                        )}
+                    </div>
                   </div>
-                </div>
-              );
-            })
+                );
+              })}
+            </>
           )}
         </nav>
 
-        {/* Footer */}
-        <div className="workspace-sidebar-footer hidden lg:block">
-          {isPinned ? (
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setCollapsed((v) => !v)}
-                className="workspace-collapse flex-1 cursor-pointer"
-                aria-label={effectiveCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-                title={effectiveCollapsed ? "Expand sidebar" : "Collapse to icon rail"}
-              >
-                {effectiveCollapsed ? (
-                  <ChevronRightIcon className="w-4 h-4" aria-hidden="true" />
-                ) : (
-                  <ChevronLeftIcon className="w-4 h-4" aria-hidden="true" />
-                )}
-                {!effectiveCollapsed && <span>Compact Rail</span>}
-              </button>
+        {/* Evening halo */}
+        {showHalo && (
+          <div className="focus-halo" data-evening-halo>
+            <div className="focus-halo-sun" aria-hidden="true" />
+            <div className="focus-halo-body">
+              <b>Evening · Recovery time</b>
+              <span>Recovery &amp; day-close surfaced</span>
+              <div className="focus-halo-links">
+                {haloLinks.map((item) => (
+                  <Link
+                    key={item.path}
+                    to={item.path}
+                    onClick={() => {
+                      if (!isPinned && onRequestCloseDock) onRequestCloseDock();
+                    }}
+                  >
+                    {item.name}
+                    {badgeCountFor(item) > 0 ? ` (${badgeCountFor(item)})` : ""}
+                  </Link>
+                ))}
+              </div>
             </div>
-          ) : (
-            onTogglePin && (
-              <button
-                type="button"
-                onClick={onTogglePin}
-                className="workspace-collapse cursor-pointer"
-                aria-label="Pin sidebar open permanently"
-              >
-                <LockClosedIcon className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Pin Sidebar to Page</span>
-              </button>
-            )
+          </div>
+        )}
+
+        {/* Footer */}
+        <div className="workspace-sidebar-footer focus-footer">
+          {!effectiveCollapsed && (
+            <div className="focus-user">
+              <span className="focus-ava" aria-hidden="true">
+                {String(userName).slice(0, 1).toUpperCase()}
+              </span>
+              <span className="focus-user-meta">
+                <b>{userName}</b>
+                <span>{hasDistribution ? addonLabel : "Counter"}</span>
+              </span>
+            </div>
+          )}
+          {canSettings && (
+            <Link
+              to="/settings"
+              className="focus-icon-btn"
+              title="Settings (Alt+F search)"
+              aria-label="Settings"
+              onClick={() => {
+                if (!isPinned && onRequestCloseDock) onRequestCloseDock();
+              }}
+            >
+              <Cog6ToothIcon className="w-4.5 h-4.5" aria-hidden="true" />
+            </Link>
+          )}
+          {isPinned && (
+            <button
+              type="button"
+              onClick={() => setCollapsed((v) => !v)}
+              className="focus-icon-btn"
+              aria-label={effectiveCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              title={effectiveCollapsed ? "Expand sidebar" : "Collapse for invoice width"}
+            >
+              {effectiveCollapsed ? (
+                <ChevronRightIcon className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <ChevronLeftIcon className="w-4 h-4" aria-hidden="true" />
+              )}
+            </button>
+          )}
+          {!isPinned && onTogglePin && !effectiveCollapsed && (
+            <button
+              type="button"
+              onClick={onTogglePin}
+              className="focus-icon-btn hidden lg:inline-flex"
+              aria-label="Pin sidebar open permanently"
+              title="Pin sidebar open permanently"
+            >
+              <LockClosedIcon className="w-4 h-4" aria-hidden="true" />
+            </button>
           )}
         </div>
       </div>

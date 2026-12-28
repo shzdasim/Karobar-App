@@ -66,11 +66,24 @@ export default function GlobalShortcuts() {
     if (!user) return undefined;
     const openInNewTab = (path) => window.open(path, "_blank", "noopener,noreferrer");
     const actions = {
-      "page-search": () => setPageSearchOpen((v) => !v),
+      // Alt+K blooms inside the Focus Panel sidebar when the shell
+      // is on screen (DashboardLayout opens the dock/drawer and the
+      // sidebar captures exact return focus for Esc). Fullscreen
+      // screens without a sidebar (Barcode POS) keep the modal.
+      "page-search": () => {
+        const detail = { handled: false, returnFocus: document.activeElement };
+        window.dispatchEvent(new CustomEvent("open-sidebar-bloom", { detail }));
+        if (!detail.handled) setPageSearchOpen((v) => !v);
+      },
       "product-search": () => setProductSearchOpen((v) => !v),
       "guide-bot": () => setGuideBotOpen((v) => !v),
       "shortcuts-guide": () => setShortcutsOpen(true),
-      "sidebar-filter": () => dispatchGlobalShortcut(GLOBAL_SHORTCUT_EVENTS.sidebarFilter),
+      "sidebar-filter": () =>
+        window.dispatchEvent(
+          new CustomEvent(GLOBAL_SHORTCUT_EVENTS.sidebarFilter, {
+            detail: { returnFocus: document.activeElement },
+          })
+        ),
       "new-purchase": () => openInNewTab("/purchase-invoices/create"),
       "new-retail-sale": () => openInNewTab("/sale-invoices/create/retail"),
       "new-wholesale-sale": () => openInNewTab("/sale-invoices/create/wholesale"),
@@ -88,7 +101,11 @@ export default function GlobalShortcuts() {
     };
     const listeners = [
       [GLOBAL_SHORTCUT_EVENTS.productSearch, () => setProductSearchOpen(true)],
-      [GLOBAL_SHORTCUT_EVENTS.pageSearch, () => setPageSearchOpen(true)],
+      [GLOBAL_SHORTCUT_EVENTS.pageSearch, () => {
+        const detail = { handled: false, returnFocus: document.activeElement };
+        window.dispatchEvent(new CustomEvent("open-sidebar-bloom", { detail }));
+        if (!detail.handled) setPageSearchOpen(true);
+      }],
       [GLOBAL_SHORTCUT_EVENTS.shortcuts, () => setShortcutsOpen(true)],
       [GLOBAL_SHORTCUT_EVENTS.guideBot, () => setGuideBotOpen(true)],
       [GLOBAL_SHORTCUT_EVENTS.toggleGuideBot, () => setGuideBotOpen((v) => !v)],

@@ -501,7 +501,7 @@ export default function AccountingPage() {
           <div className="flex items-center justify-between text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">
             <span>Trial Balance (Dr = Cr)</span>
             <span className="font-mono text-emerald-600 dark:text-emerald-400">
-              {tb?.is_balanced ? "∑ Dr = ∑ Cr" : `Diff: ${tb?.difference}`}
+              {!tb ? "—" : tb.is_balanced ? "∑ Dr = ∑ Cr" : `Diff: ${formatCurrency(tb.difference || 0)}`}
             </span>
           </div>
           <div className="text-xl font-black text-blue-600 dark:text-blue-400 mt-1.5 font-mono">

@@ -179,7 +179,7 @@ export const NAV_SECTIONS = [
         path: "/products",
         icon: "cube",
         perm: "product.view",
-        aliases: ["items", "medicine", "stock"],
+        aliases: ["items", "medicine", "stock", "maal", "dawai"],
         quickCreatePath: "/products/create",
         quickCreatePerm: "product.create",
         quickCreateLabel: "Add Product",
@@ -200,7 +200,7 @@ export const NAV_SECTIONS = [
         icon: "packageOff",
         perm: "dead-stock.view",
         match: ["/distribution/dead-stock"],
-        aliases: ["dead stock", "slow stock", "not selling", "sleeping stock"],
+        aliases: ["dead stock", "slow stock", "not selling", "sleeping stock", "maal khatam", "khatam maal"],
       },
       {
         name: "Suppliers",
@@ -341,7 +341,7 @@ export const NAV_SECTIONS = [
         path: "/customer-ledger",
         icon: "users",
         permAny: ["customer-ledger.view", "customer.view"],
-        aliases: ["udhar", "udhaar", "khata", "receivables"],
+        aliases: ["udhar", "udhaar", "khata", "receivables", "wasooli", "baqaya"],
       },
       {
         name: "Supplier Ledger",
@@ -366,7 +366,7 @@ export const NAV_SECTIONS = [
         perm: "cash-drawer.view",
         activeTabs: ["cash-drawer"],
         match: ["/cash-drawer"],
-        aliases: ["drawer", "till", "shift"],
+        aliases: ["drawer", "till", "shift", "galla"],
       },
       {
         // Distribution Module 2: Day Book / Cash Book in both modes.
@@ -450,7 +450,7 @@ export const NAV_SECTIONS = [
         path: "/hr-payroll",
         icon: "userGroup",
         permAny: ["expense.view", "account.view", "user.view", "hr.view", "hr.manage"],
-        aliases: ["tankhwah", "tankha", "salary", "payroll", "employees", "attendance"],
+        aliases: ["tankhwah", "tankha", "tankhwa", "salary", "payroll", "employees", "attendance", "mulazim"],
       },
     ],
   },
