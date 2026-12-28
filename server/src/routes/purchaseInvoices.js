@@ -408,6 +408,7 @@ async function loadInvoice(conn, id) {
     } = it;
     return {
       ...rest,
+      product_name: it.product_name || null,
       product: it.product_id ? {
         id: it.product_id, name: it.product_name, product_code: it.product_code,
         brand: it.brand_name ? { name: it.brand_name } : null,

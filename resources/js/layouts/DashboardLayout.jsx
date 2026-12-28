@@ -308,23 +308,51 @@ export default function DashboardLayout({ children }) {
   // "/" (global shortcut, registry scope:global) reveals the dock if
   // needed and focuses the sidebar menu filter — from anywhere, not
   // only when focus is already inside the nav (audit 2026-12-17).
+  // Alt+K search bloom + "/" filter: reveal the sidebar (dock /
+  // mobile drawer) if needed, then ask the visible Focus Panel
+  // instance to bloom. Esc in the bloom dispatches
+  // close-sidebar-bloom; if we opened the dock/drawer just for the
+  // bloom, close it again so focus lands back on the bill.
+  const bloomOpenedShellRef = useRef(false);
   useEffect(() => {
-    const onFocusFilter = () => {
+    const revealAndBloom = (returnFocus) => {
       const isDesktop = window.matchMedia("(min-width: 1024px)").matches;
-      if (!isDesktop) setMobileSidebarOpen(true);
-      else if (!sidebarPinned) { clearDockTimers(); setDockOpen(true); }
+      if (!isDesktop) {
+        bloomOpenedShellRef.current = !mobileSidebarOpen;
+        setMobileSidebarOpen(true);
+      } else if (!sidebarPinned) {
+        bloomOpenedShellRef.current = !dockOpen;
+        clearDockTimers();
+        setDockOpen(true);
+      } else {
+        bloomOpenedShellRef.current = false;
+      }
       window.setTimeout(() => {
-        const inputs = [...document.querySelectorAll("[data-sidebar-filter]")];
-        const visible = inputs.find(
-          (el) => !el.closest("[inert]") && el.getBoundingClientRect().width > 0
+        window.dispatchEvent(
+          new CustomEvent("sidebar-bloom-open", { detail: { returnFocus } })
         );
-        visible?.focus();
-        visible?.select?.();
-      }, 80);
+      }, 90);
+    };
+    const onFocusFilter = (e) => revealAndBloom(e.detail?.returnFocus);
+    const onOpenBloom = (e) => {
+      if (e.detail) e.detail.handled = true;
+      revealAndBloom(e.detail?.returnFocus);
+    };
+    const onCloseBloom = () => {
+      if (!bloomOpenedShellRef.current) return;
+      bloomOpenedShellRef.current = false;
+      setDockOpen(false);
+      setMobileSidebarOpen(false);
     };
     window.addEventListener("focus-sidebar-filter", onFocusFilter);
-    return () => window.removeEventListener("focus-sidebar-filter", onFocusFilter);
-  }, [sidebarPinned, clearDockTimers]);
+    window.addEventListener("open-sidebar-bloom", onOpenBloom);
+    window.addEventListener("close-sidebar-bloom", onCloseBloom);
+    return () => {
+      window.removeEventListener("focus-sidebar-filter", onFocusFilter);
+      window.removeEventListener("open-sidebar-bloom", onOpenBloom);
+      window.removeEventListener("close-sidebar-bloom", onCloseBloom);
+    };
+  }, [sidebarPinned, dockOpen, mobileSidebarOpen, clearDockTimers]);
 
   // When the auto-hide dock closes with focus inside it, inert would
   // drop focus to <body>; hand it to the dock trigger instead.

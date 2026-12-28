@@ -195,9 +195,9 @@ test('legacy starred/dock hub paths resolve to split entries', () => {
 test('sidebar renders the shared definition (Glass dock removed)', () => {
   const sidebar = read('resources/js/components/sidebar-templates/ClassicSidebar.jsx');
   assert.match(sidebar, /from "@\/utils\/navigation\.js"/);
-  assert.match(sidebar, /distributionNavSections\(NAV_SECTIONS, saleSystemCtx\)\.map/);
+  assert.match(sidebar, /distributionNavSections\(NAV_SECTIONS, saleSystemCtx\)/);
   assert.match(sidebar, /isNavItemActive\(item, pathname, search\)/);
-  assert.match(sidebar, /navItemMatchesSearch/);
+  assert.match(sidebar, /searchBloom\(pool, searchQuery/, 'bloom search over shared menu');
   assert.match(sidebar, /requiresWholesale/);
   // Keyboard roving + scrollbar-follows-focus preserved.
   assert.match(sidebar, /rovingNextIndex/);

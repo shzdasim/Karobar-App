@@ -848,7 +848,7 @@ export default function PurchaseInvoiceShow() {
                       className="invoice-cell-product border px-2 text-left font-medium text-gray-900 dark:text-gray-100 dark:border-slate-600"
                     >
                       <div className="flex items-center justify-between gap-1.5 min-w-0">
-                        <span className="truncate">{fmt(item.product?.name ?? item.product_id)}</span>
+                        <span className="truncate">{fmt(item.product?.name ?? item.product_name ?? 'Product #' + item.product_id)}</span>
                         {item.product?.product_code && (
                           <span className="shrink-0 px-1 py-0.2 rounded text-[9.5px] font-mono text-gray-500 dark:text-slate-400 bg-gray-100 dark:bg-slate-700/70">
                             {item.product.product_code}

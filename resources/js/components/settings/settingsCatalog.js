@@ -96,8 +96,8 @@ export const SETTINGS_TABS = [
     fields: [],
     keywords: "backup restore database server terminals pairing sessions diagnostics storage schedule encryption import export" },
   { id: "navigation", label: "Appearance", group: "System", subtitle: "Light / dark mode & screen layout", perms: S,
-    fields: ["navigation_style"],
-    keywords: "appearance theme dark light mode colour color navigation sidebar layout display mascot" },
+    fields: ["navigation_style", "sidebar_evening_halo_enabled"],
+    keywords: "appearance theme dark light mode colour color navigation sidebar layout display mascot evening halo wasooli" },
   { id: "license", label: "License", group: "System", subtitle: "Activation, plan & expiry", perms: S,
     fields: [],
     keywords: "license licence activation key plan expiry modules seats" },
@@ -238,6 +238,7 @@ export const FIELD_LABELS = {
   ntn_no: "NTN number (print)", strn_no: "STRN number (print)",
   bank_details: "Bank details (print)", payment_qr_text: "Payment QR text (print)",
   navigation_style: "Navigation style",
+  sidebar_evening_halo_enabled: "Sidebar evening halo (Recovery & day-close in the evening)",
   sale_system: "Sale system (Retail / Wholesale / Both)", shop_type: "Shop type",
   business_mode: "Business Mode (Retail / Distribution / Both)",
   distribution_licence_mode: "Distribution customer licence & NTN rule (Off / Warn / Enforce)",
@@ -452,6 +453,7 @@ export const FIELD_SYNONYMS = {
   cube_ai_enabled: "ai assistant guide cube",
   currency_symbol: "rupee rs money price",
   store_name: "shop business name",
+  sidebar_evening_halo_enabled: "evening halo sidebar wasooli recovery day close sunset glow",
 };
 
 // Old Settings #hash -> new tab (old links keep working).

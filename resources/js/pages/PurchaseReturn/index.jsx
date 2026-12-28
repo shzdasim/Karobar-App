@@ -172,7 +172,14 @@ export default function PurchaseReturnsIndex() {
     }
     try {
       setLoading(true);
-      const res = await axios.get("/api/purchase-returns", { signal });
+      const res = await axios.get("/api/purchase-returns", { signal, params: { per_page: 200, page: 1 } });
+      // Fetch every page: imported history exceeds the old 500-row cap.
+      if (res.data?.total > (res.data?.data?.length || 0)) {
+        const pages = Math.ceil(res.data.total / 200);
+        const rest = await Promise.all(Array.from({ length: pages - 1 }, (_, i) =>
+          axios.get("/api/purchase-returns", { signal, params: { per_page: 200, page: i + 2 } })));
+        res.data.data = [...res.data.data, ...rest.flatMap((r) => r.data?.data || [])];
+      }
       const data = Array.isArray(res.data) ? res.data : (Array.isArray(res.data?.data) ? res.data.data : []);
       setReturns(data);
       setTotal(res.data?.total ?? data.length);

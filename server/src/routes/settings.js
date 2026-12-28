@@ -136,7 +136,7 @@ function maskSecrets(row) {
 
 const SETTING_DEFAULTS = {
   printer_type: 'thermal', thermal_template: 'standard', a4_template: 'standard',
-  share_paper_size: 'a4', share_show_logo: 1, navigation_style: 'sidebar',
+  share_paper_size: 'a4', share_show_logo: 1, navigation_style: 'sidebar', sidebar_evening_halo_enabled: 1,
   sale_system: 'retail_wholesale', shop_type: 'pharmacy', currency_code: 'PKR',
   // Distribution Module 1: fresh rows carry an explicit mode with
   // grandfathered = 0 (legacy rows derive + grandfather on first read).
@@ -384,6 +384,7 @@ const EXTRA_SETTINGS_COLUMNS = [
   ['distribution_print_licence_ntn', 'TINYINT(1) NOT NULL DEFAULT 1'],
   ['distribution_grandfathered', 'TINYINT(1) NOT NULL DEFAULT 0'],
   // Phone Upload hub (migration 2026-12-27-phone-upload).
+  ['sidebar_evening_halo_enabled', 'TINYINT(1) NOT NULL DEFAULT 1'],
   ['phone_upload_enabled', 'TINYINT(1) NOT NULL DEFAULT 1'],
   ['phone_upload_document_approval', "VARCHAR(16) NOT NULL DEFAULT 'approval'"],
   // Distribution Module 2 (migration 2026-12-27-distribution-module2).
@@ -439,7 +440,7 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
     const existingCols = await ensureSettingsColumns();
     const b = req.body || {};
     const allowed = ['store_name', 'logo_path', 'phone_number', 'address', 'license_number', 'note',
-      'printer_type', 'thermal_template', 'navigation_style', 'sale_system', 'a4_template', 'shop_type',
+      'printer_type', 'thermal_template', 'navigation_style', 'sidebar_evening_halo_enabled', 'sale_system', 'a4_template', 'shop_type',
       'business_mode', 'distribution_licence_mode', 'distribution_licence_warn_days',
       'distribution_customer_types', 'distribution_doctor_label', 'distribution_print_licence_ntn',
       'distribution_claims_enabled', 'distribution_claim_approval_required',
@@ -1083,7 +1084,7 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'loyalty_enabled', 'loyalty_exclude_controlled', 'insurance_enabled',
       'refill_enabled', 'refill_exclude_controlled', 'refill_exclude_antibiotics',
       'advance_tax_enabled', 'advance_tax_shop_atl', 'advance_tax_purchase_record','purchase_ocr_enabled','smart_ocr_enabled','purchase_tax_fields_enabled','purchase_tax_gst_default','purchase_tax_further_default','purchase_tax_adv_default','purchase_tax_fed_default','purchase_tax_wht_default',
-      'zakat_enabled', 'zakat_include_advance_tax', 'distribution_print_licence_ntn', 'phone_upload_enabled',
+      'zakat_enabled', 'zakat_include_advance_tax', 'distribution_print_licence_ntn', 'phone_upload_enabled', 'sidebar_evening_halo_enabled',
       'distribution_claims_enabled', 'distribution_claim_approval_required',
       'distribution_recovery_urdu_headings', 'distribution_recovery_show_zero_balance',
       'distribution_gatepass_enabled', 'distribution_schemes_enabled',
@@ -1449,6 +1450,7 @@ router.get('/sale-system', async (req, res, next) => {
             return {
               advance_tax_enabled: a.advance_tax_enabled === 1,
               purchase_ocr_enabled: Number(s.purchase_ocr_enabled ?? 0)===1, smart_ocr_enabled: Number(s.smart_ocr_enabled ?? 0)===1,
+              sidebar_evening_halo_enabled: Number(s.sidebar_evening_halo_enabled ?? 1)===1,
               purchase_tax_fields_enabled: Number(s.purchase_tax_fields_enabled ?? 1)===1,
               purchase_tax_gst_default: Number(s.purchase_tax_gst_default ?? 1)===1,
               purchase_tax_further_default: Number(s.purchase_tax_further_default ?? 1)===1,

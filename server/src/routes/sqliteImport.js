@@ -1078,6 +1078,10 @@ router.post('/settings/sqlite-import/commit', requirePerm(PERM), async (req, res
         }
       }
       const active = mappings.filter((mm) => mm.source_column || mm.static_value !== null);
+      session.progress.current_table = job.target;
+      session.progress.current_table_rows = Math.min(Number(src?.rowCount) || 0, MAX_COMMIT_ROWS_PER_TABLE);
+      session.progress.current_table_processed = 0;
+      await new Promise((r) => setImmediate(r));
       const allRows = await readAllSourceRows(session, job.source);
       const truncated = allRows.length > MAX_COMMIT_ROWS_PER_TABLE;
       const rows = truncated ? allRows.slice(0, MAX_COMMIT_ROWS_PER_TABLE) : allRows;
@@ -1232,6 +1236,14 @@ router.post('/settings/sqlite-import/commit', requirePerm(PERM), async (req, res
           // Derive missing-but-computable item fields, and give legacy
           // products the masters/codes the current schema requires, so
           // rows are not silently skipped (Malik, 2026-12-12).
+          // Malik: PD2010 COUNTER is the walk-in customer. Rename on
+          // import (same id, invoices/ledger/credits untouched); if a
+          // Walk-in Customer already exists, unique-name binding above
+          // maps this row onto it instead of duplicating.
+          if (job.target === 'customers' && typeof payload.name === 'string'
+            && payload.name.trim().toUpperCase() === 'COUNTER') {
+            payload.name = 'Walk-in Customer';
+          }
           deriveImportedItemFields(job.target, payload);
           if (job.target === 'products') {
             if (payload.product_code === undefined || payload.product_code === null || payload.product_code === '') {
@@ -1345,6 +1357,10 @@ router.post('/settings/sqlite-import/commit', requirePerm(PERM), async (req, res
             if (result.errors.length < 5) result.errors.push(e.message);
           }
           bumpProgress();
+          // SQLite driver is synchronous: without yielding, the event
+          // loop is blocked for the whole table and progress polls
+          // cannot be served (bar frozen at 0% until done).
+          if (rowIdx % 200 === 0) await new Promise((r) => setImmediate(r));
         }
       });
       totalInserted += result.inserted;

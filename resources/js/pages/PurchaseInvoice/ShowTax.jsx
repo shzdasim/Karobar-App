@@ -917,8 +917,8 @@ export default function PurchaseInvoiceShow() {
                       data-label="Product"
                       className="invoice-cell-product border px-2 text-left text-gray-900 dark:text-gray-100 dark:border-slate-600"
                     >
-                      <span className="ps-product-name" title={fmt(item.product?.name ?? item.product_id)}>
-                        {fmt(item.product?.name ?? item.product_id)}
+                      <span className="ps-product-name" title={fmt(item.product?.name ?? item.product_name ?? 'Product #' + item.product_id)}>
+                        {fmt(item.product?.name ?? item.product_name ?? 'Product #' + item.product_id)}
                       </span>
                       <span className="ps-product-meta">
                         {[brand, item.pack_size ? `Pack ${fmtQty(item.pack_size)}` : "", item.product?.product_code || ""]
