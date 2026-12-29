@@ -556,6 +556,72 @@ test('HTTPS listener whitelist + IP change flag', async () => {
   assert.equal(r.status, 404);
   r = await get('/api/settings');
   assert.equal(r.status, 404);
+  // REGRESSION (Malik iPhone 2026-12-29): pairing POST through the
+  // real HTTPS capture listener (3444 in the shop) must register a
+  // pending request. The capture app once had no JSON body parser,
+  // so pair_token arrived empty -> 410 "connection has ended" and
+  // the desktop never saw a pending phone. Main-HTTP pairing in
+  // pairPhone() could not catch that.
+  const httpsReq = (pathname, { method = 'GET', body = null, headers = {} } = {}) =>
+    new Promise((resolve, reject) => {
+      const payload = body === null ? null : JSON.stringify(body);
+      const req = https.request({
+        host: '127.0.0.1', port: CAPTURE_PORT, path: pathname, method,
+        rejectUnauthorized: false,
+        headers: {
+          ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
+          ...headers,
+        },
+      }, (resp) => {
+        let data = '';
+        resp.on('data', (c) => { data += c; });
+        resp.on('end', () => {
+          let json = {};
+          try { json = JSON.parse(data); } catch { /* html */ }
+          resolve({ status: resp.statusCode, json, text: data });
+        });
+      });
+      req.on('error', reject);
+      if (payload) req.write(payload);
+      req.end();
+    });
+  const stHttps = await api(adminToken, '/api/phone-upload/status');
+  const httpsPairToken = stHttps.json.pairing.url.split('/').pop();
+  let hp = await httpsReq('/api/phone-upload/phone/pair', {
+    method: 'POST',
+    body: { pair_token: httpsPairToken, code: stHttps.json.pairing.code, phone_name: 'Iphone' },
+  });
+  assert.equal(hp.status, 200, hp.text);
+  const pendingHttps = (await api(adminToken, '/api/phone-upload/status')).json.pending;
+  assert.equal(pendingHttps.length, 1, 'desktop must see the pending iPhone');
+  assert.equal(pendingHttps[0].phone_name, 'Iphone');
+  const wc = await api(adminToken, '/api/phone-upload/waiting-count');
+  assert.equal(wc.json.pending_count, 1, 'sidebar badge must count pending approval');
+  const approveHttps = await api(adminToken,
+    `/api/phone-upload/pairing/${pendingHttps[0].id}/approve`, { method: 'POST' });
+  assert.equal(approveHttps.status, 200, approveHttps.text);
+  hp = await httpsReq(
+    `/api/phone-upload/phone/pair/${hp.json.pending_id}?secret=${hp.json.secret}`);
+  assert.equal(hp.json.status, 'approved', hp.text);
+  const httpsDevice = hp.json.device_token;
+  hp = await httpsReq('/api/phone-upload/phone/me', {
+    headers: { 'X-Phone-Token': httpsDevice },
+  });
+  assert.equal(hp.status, 200, hp.text);
+  assert.equal(hp.json.phone_name, 'Iphone');
+  // JSON upload-start through HTTPS too (same parser), then clean up
+  // the extra phone so later disconnect counts stay exact.
+  hp = await httpsReq('/api/phone-upload/phone/uploads', {
+    method: 'POST',
+    headers: { 'X-Phone-Token': httpsDevice },
+    body: { client_upload_id: 'test-https-pair-1', section: 'other_document', customer_id: customerId },
+  });
+  assert.ok([200, 201].includes(hp.status), hp.text);
+  const phonesNow = (await api(adminToken, '/api/phone-upload/status')).json.phones;
+  const iphoneRow = phonesNow.find((p) => p.name === 'Iphone');
+  assert.ok(iphoneRow);
+  const disc = await api(adminToken, `/api/phone-upload/phones/${iphoneRow.id}`, { method: 'DELETE' });
+  assert.equal(disc.status, 200, disc.text);
   // IP change since pairing QR creation is flagged on desktop.
   hub._state.pairing.hostIp = '10.0.0.99';
   const st = await api(adminToken, '/api/phone-upload/status');

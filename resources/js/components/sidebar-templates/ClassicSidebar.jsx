@@ -37,6 +37,7 @@ import {
 } from "@/utils/focusPanel.js";
 import { SidebarNavSkeleton } from "@/components/PageSkeleton.jsx";
 import { focusElement, rovingNextIndex } from "@/utils/keyboardNav.js";
+import { schedulePageFocus } from "@/utils/pageFocus.js";
 
 const LEGACY_FAVORITES_STORAGE_KEY = "karobar_sidebar_favorites";
 const OPEN_DEPT_STORAGE_PREFIX = "karobar_sidebar_open_dept_v1:";
@@ -129,6 +130,7 @@ export default function ClassicSidebar({
   const returnFocusRef = useRef(null);
   const bloomOpenRef = useRef(false);
   bloomOpenRef.current = bloomOpen;
+  const cancelPageFocusRef = useRef(null);
 
   const { pathname, search } = useLocation();
   const navigate = useNavigate();
@@ -198,7 +200,7 @@ export default function ClassicSidebar({
     const load = () => {
       import("axios").then(({ default: axios }) =>
         axios.get("/api/phone-upload/waiting-count")
-          .then(({ data }) => { if (alive) setPhoneUploadWaiting(Number(data?.waiting_count || 0)); })
+          .then(({ data }) => { if (alive) setPhoneUploadWaiting(Number(data?.waiting_count || 0) + Number(data?.pending_count || 0)); })
           .catch(() => {}));
     };
     load();
@@ -441,6 +443,8 @@ export default function ClassicSidebar({
         closeBloom(true);
         return;
       }
+      cancelPageFocusRef.current?.();
+      cancelPageFocusRef.current = null;
       if (e.detail?.returnFocus) returnFocusRef.current = e.detail.returnFocus;
       setCollapsed(false);
       setBloomOpen(true);
@@ -460,6 +464,13 @@ export default function ClassicSidebar({
     returnFocusRef.current = null;
     if (!isPinned && onRequestCloseDock) onRequestCloseDock();
     navigate(item.path);
+    // Malik 2026-12-28: after selecting a page, focus must shift
+    // to the page so its keyboard shortcuts work — it must not
+    // stay in the search box. Applies to Enter and mouse click.
+    cancelPageFocusRef.current?.();
+    cancelPageFocusRef.current = schedulePageFocus({
+      searchInput: searchInputRef.current,
+    });
   };
 
   const onSearchKeyDown = (e) => {
@@ -849,7 +860,11 @@ export default function ClassicSidebar({
                   setBloomOpen(true);
                   setBloomIndex(0);
                 }}
-                onFocus={() => setBloomOpen(true)}
+                onFocus={() => {
+                    cancelPageFocusRef.current?.();
+                    cancelPageFocusRef.current = null;
+                    setBloomOpen(true);
+                  }}
                 onBlur={() => window.setTimeout(() => setBloomOpen(false), 120)}
                 onKeyDown={onSearchKeyDown}
                 placeholder="Search · udhar, recovery…"
