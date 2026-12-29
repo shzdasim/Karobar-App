@@ -57,7 +57,7 @@ export default function UploadInbox() {
 
   useEffect(() => {
     load(tab);
-    timer.current = setInterval(() => load(tab), 5000);
+    timer.current = setInterval(() => load(tab), 3000);
     return () => clearInterval(timer.current);
   }, [tab, load]);
 
@@ -268,7 +268,9 @@ export default function UploadInbox() {
                           ? "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200"
                           : "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200"
                     }`}>
-                      {item.status === "waiting" ? "Waiting" : item.status}
+                      {item.status === "waiting" ? "Waiting"
+                        : item.status === "receiving" ? "Receiving…"
+                        : item.status}
                       {item.direct_saved ? " · saved directly" : ""}
                     </span>
                     {item.reject_reason && (

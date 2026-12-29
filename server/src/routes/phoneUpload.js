@@ -707,11 +707,17 @@ router.get('/inbox', async (req, res, next) => {
     if (!allowed.includes(status)) {
       return res.status(422).json({ message: 'Unknown inbox filter.' });
     }
+    // 'receiving' rows show in Waiting/All as "Receiving…" so the
+    // desktop sees an upload arriving live instead of an empty
+    // inbox while the phone is still sending pages.
     const [rows] = status === 'all'
       ? await pool.query(
-        "SELECT * FROM phone_upload_inbox WHERE status != 'receiving' ORDER BY id DESC LIMIT 200")
-      : await pool.query(
-        'SELECT * FROM phone_upload_inbox WHERE status = ? ORDER BY id DESC LIMIT 200', [status]);
+        'SELECT * FROM phone_upload_inbox ORDER BY id DESC LIMIT 200')
+      : status === 'waiting'
+        ? await pool.query(
+          "SELECT * FROM phone_upload_inbox WHERE status IN ('waiting', 'receiving') ORDER BY id DESC LIMIT 200")
+        : await pool.query(
+          'SELECT * FROM phone_upload_inbox WHERE status = ? ORDER BY id DESC LIMIT 200', [status]);
     const out = [];
     for (const row of rows) {
       out.push(hub.serializeInbox(row, await loadFiles(row.id)));
