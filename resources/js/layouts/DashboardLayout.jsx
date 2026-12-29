@@ -485,7 +485,7 @@ export default function DashboardLayout({ children }) {
             setDockOpen((v) => !v);
           }}
         />
-        <main className="workspace-content">
+        <main className="workspace-content" tabIndex={-1} data-page-focus-target>
           <div className="workspace-page">
             <Toaster position="top-right" reverseOrder={false} />
             <ProtectedRoute>

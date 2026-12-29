@@ -782,6 +782,20 @@ capturePhoneApp.use((req, res, next) => {
   }
   return res.status(404).json({ message: 'Not found.' });
 });
+// JSON bodies: the phone page posts JSON (pair code, upload start/
+// finish). This listener is a separate Express app from the main
+// server, so it needs its own parser — without it req.body is
+// undefined on 3444 and pairing always failed 410 "connection has
+// ended" with no pending request on the desktop (Malik's iPhone,
+// 2026-12-29). Raw photo routes keep their own express.raw parsers;
+// express.json skips non-JSON content types.
+capturePhoneApp.use(express.json({ limit: '1mb' }));
+capturePhoneApp.use((err, req, res, next) => {
+  if (err && (err.type === 'entity.parse.failed' || err.status === 400)) {
+    return res.status(400).json({ message: 'The computer could not read that. Please try again.' });
+  }
+  return next(err);
+});
 capturePhoneApp.use('/api/purchase-ocr', router);
 // Customer licence/NTN document phone capture (Distribution Module
 // 1): token-gated phone routes only pass the whitelist above; its

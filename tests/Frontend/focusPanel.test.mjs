@@ -210,3 +210,74 @@ test('sidebar rendering: focus panel, bloom, keyboard, real badges only', () => 
   assert.match(layout, /sidebar-bloom-open/);
   assert.match(layout, /close-sidebar-bloom/);
 });
+
+import { focusMainPage, schedulePageFocus } from '../../resources/js/utils/pageFocus.js';
+
+// Minimal fake DOM for the page-focus shift (Malik 2026-12-28:
+// after selecting a page in the bloom, focus leaves the search
+// box and lands on the page so shortcuts work).
+function fakeDom() {
+  const main = {
+    tag: 'main', attrs: {}, contains: (el) => el?.insideMain === true,
+    hasAttribute(k) { return k in this.attrs; },
+    setAttribute(k, v) { this.attrs[k] = v; },
+    focus() { doc.activeElement = main; },
+  };
+  const search = { tag: 'input', closest: (s) => (s === '.workspace-sidebar' ? {} : null) };
+  const doc = {
+    body: { tag: 'body' }, activeElement: search,
+    querySelector: (s) => (s === 'main.workspace-content' ? main : null),
+  };
+  return { doc, main, search };
+}
+
+test('page focus: selection shifts focus from search box to page', () => {
+  const { doc, main, search } = fakeDom();
+  assert.equal(focusMainPage({ doc, searchInput: search }), true);
+  assert.equal(doc.activeElement, main, 'focus on page, not searchbar');
+  assert.equal(main.attrs.tabindex, '-1');
+});
+
+test('page focus: never steals invoice autofocus or user-moved focus', () => {
+  const a = fakeDom();
+  const invoiceField = { tag: 'input', insideMain: true };
+  a.doc.activeElement = invoiceField;
+  focusMainPage({ doc: a.doc, searchInput: a.search });
+  assert.equal(a.doc.activeElement, invoiceField, 'invoice field keeps focus');
+  const b = fakeDom();
+  const elsewhere = { tag: 'button', closest: () => null };
+  b.doc.activeElement = elsewhere;
+  assert.equal(focusMainPage({ doc: b.doc, searchInput: b.search }), false);
+  assert.equal(b.doc.activeElement, elsewhere, 'user-moved focus untouched');
+});
+
+test('page focus: scheduled after render, cancellable on bloom reopen', () => {
+  const { doc, main, search } = fakeDom();
+  const timers = [];
+  const win = {
+    requestAnimationFrame: (fn) => { timers.push(fn); },
+    setTimeout: (fn) => { timers.push(fn); return timers.length; },
+    clearTimeout: () => {},
+  };
+  const cancel = schedulePageFocus({ doc, win, searchInput: search });
+  cancel();
+  timers.forEach((fn) => fn());
+  assert.equal(doc.activeElement, search, 'cancelled shift does not steal');
+  const timers2 = [];
+  win.requestAnimationFrame = (fn) => { timers2.push(fn); };
+  win.setTimeout = (fn) => { timers2.push(fn); return 1; };
+  schedulePageFocus({ doc, win, searchInput: search });
+  // double rAF: first frame queues second, second focuses
+  timers2[0](); timers2[timers2.length - 1]();
+  assert.equal(doc.activeElement, main);
+});
+
+test('page focus wiring: Enter + mouse select, Esc exact return kept', () => {
+  const sidebar = read('resources/js/components/sidebar-templates/ClassicSidebar.jsx');
+  assert.match(sidebar, /schedulePageFocus\(\{\s*searchInput: searchInputRef\.current/);
+  assert.match(sidebar, /onClick=\{\(\) => openBloomResult\(item\)\}/, 'mouse click same path');
+  assert.match(sidebar, /e\.key === "Enter"[\s\S]{0,120}openBloomResult/, 'Enter same path');
+  assert.match(sidebar, /closeBloom\(true\)/, 'Esc restores exact focus');
+  const layout = read('resources/js/layouts/DashboardLayout.jsx');
+  assert.match(layout, /<main className="workspace-content" tabIndex=\{-1\} data-page-focus-target>/);
+});

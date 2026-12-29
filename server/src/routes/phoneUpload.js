@@ -589,11 +589,16 @@ router.get('/status', async (req, res, next) => {
 
 router.get('/waiting-count', async (req, res, next) => {
   try {
-    if (!canViewInbox(req.user)) return res.json({ waiting_count: 0 });
+    if (!canViewInbox(req.user)) return res.json({ waiting_count: 0, pending_count: 0 });
     await ensureSchema();
     const [[waiting]] = await pool.query(
       "SELECT COUNT(*) AS n FROM phone_upload_inbox WHERE status = 'waiting'");
-    return res.json({ waiting_count: Number(waiting?.n || 0) });
+    // A phone waiting for approval is waiting work too: the sidebar
+    // badge must show it even when the Phone Upload page is closed.
+    return res.json({
+      waiting_count: Number(waiting?.n || 0),
+      pending_count: hub.publicPending().length,
+    });
   } catch (e) { return next(e); }
 });
 

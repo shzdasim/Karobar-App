@@ -564,6 +564,9 @@ body:has(.login-page) { overflow: hidden; transform: none; }
 }
 .workspace-main { display: flex; flex-direction: column; flex: 1; min-width: 0; max-width: 100%; }
 .workspace-content { flex: 1; min-width: 0; max-width: 100%; }
+/* Page landmark receives focus after sidebar search selection so
+   page shortcuts work; it is a container, not a control. */
+.workspace-content:focus { outline: none; }
 .workspace-page { padding: 16px 0 8px; }
 .workspace-sidebar-position { position: sticky; top: 12px; height: calc(100dvh - 24px); }
 .workspace-sidebar-slot { align-self: stretch; }

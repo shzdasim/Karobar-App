@@ -20,6 +20,15 @@ import SettingsGearLink from "@/components/settings/SettingsGearLink.jsx";
 const errText = (e, fallback) =>
   e?.response?.data?.message || e?.message || fallback;
 
+function countdownText(iso) {
+  if (!iso) return "";
+  const ms = new Date(iso).getTime() - Date.now();
+  if (Number.isNaN(ms)) return "";
+  if (ms <= 0) return "now";
+  const s = Math.ceil(ms / 1000);
+  return s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} sec` : `${s} sec`;
+}
+
 function whenText(iso) {
   if (!iso) return "—";
   const d = new Date(iso);
@@ -174,7 +183,12 @@ export default function PhoneUpload() {
                 </p>
               )}
               <div className="text-center">
-                <div className="text-xs text-gray-500">6-digit code (changes every 10 minutes)</div>
+                <div className="text-xs text-gray-500">
+                  6-digit code (changes every 10 minutes
+                  {pairing.code_expires_at
+                    ? ` · new code in ${countdownText(pairing.code_expires_at)}`
+                    : ""})
+                </div>
                 <div data-phone-upload-code className="text-4xl font-extrabold tracking-[0.3em]">
                   {pairing.code}
                 </div>
@@ -229,7 +243,10 @@ export default function PhoneUpload() {
                 >
                   <p className="text-sm">
                     <b>{p.phone_name}</b> wants to connect. Check the phone is
-                    yours, then approve.
+                    yours, then approve
+                    {p.expires_at
+                      ? <> within <b>{countdownText(p.expires_at)}</b></>
+                      : null}.
                   </p>
                   <div className="flex gap-2 mt-2">
                     <button
