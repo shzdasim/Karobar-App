@@ -94,9 +94,9 @@ label{font-size:14px;color:var(--muted)}
     <p id="fileInfo" class="muted"></p>
     <button id="cameraBtn">Take Photo · تصویر لیں</button>
     <button id="galleryBtn" class="secondary">Gallery / PDF · گیلری</button>
+    <p id="sendStatus" class="muted" role="status"></p>
     <button id="sendBtn" disabled>Send · بھیجیں</button>
     <button id="backBtn" class="secondary">Back · واپس</button>
-    <p id="sendStatus" class="muted"></p>
   </div>
 </div>
 
@@ -155,7 +155,21 @@ function api(path, opts){
   opts = opts || {};
   opts.headers = opts.headers || {};
   if (deviceToken) opts.headers['X-Phone-Token'] = deviceToken;
-  return fetch(BASE + path, opts).then(readJson);
+  var timeoutMs = opts.timeoutMs || 30000;
+  delete opts.timeoutMs;
+  var timer = null;
+  if (window.AbortController) {
+    var ctrl = new AbortController();
+    opts.signal = ctrl.signal;
+    timer = setTimeout(function(){ ctrl.abort(); }, timeoutMs);
+  }
+  return fetch(BASE + path, opts).then(readJson).catch(function(e){
+    if (e && e.name === 'AbortError') {
+      throw new Error('The computer did not answer in time. Check Wi-Fi, then use Retry.');
+    }
+    throw e;
+  }).then(function(v){ if (timer) clearTimeout(timer); return v; },
+    function(e){ if (timer) clearTimeout(timer); throw e; });
 }
 function apiJson(path, body){
   return api(path, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body || {}) });
@@ -170,20 +184,65 @@ function idb(){
     req.onerror = function(){ reject(req.error); };
   });
 }
-function queuePut(item){
-  return idb().then(function(db){
-    return new Promise(function(resolve, reject){
-      var tx = db.transaction('queue', 'readwrite');
-      tx.objectStore('queue').put(item);
-      tx.oncomplete = resolve; tx.onerror = function(){ reject(tx.error); };
+function serializeItem(item){
+  var copy = {};
+  Object.keys(item).forEach(function(k){ if (k !== 'files') copy[k] = item[k]; });
+  copy.files = [];
+  var chain = Promise.resolve();
+  (item.files || []).forEach(function(f){
+    chain = chain.then(function(){
+      var blob = f.blob;
+      var toBuf = blob && blob.arrayBuffer ? blob.arrayBuffer()
+        : new Promise(function(resolve){
+            var r = new FileReader();
+            r.onload = function(){ resolve(r.result); };
+            r.onerror = function(){ resolve(new ArrayBuffer(0)); };
+            r.readAsArrayBuffer(blob);
+          });
+      return toBuf.then(function(buf){
+        copy.files.push({ name: f.name, type: (blob && blob.type) || 'image/jpeg', data: buf });
+      });
     });
   });
+  return chain.then(function(){ return copy; });
+}
+function deserializeItem(item){
+  if (item && item.files) {
+    item.files = item.files.map(function(f){
+      if (f.blob) return f;
+      return { name: f.name, blob: new Blob([f.data || new ArrayBuffer(0)],
+        { type: f.type || 'image/jpeg' }) };
+    });
+  }
+  return item;
+}
+function queuePut(item){
+  return serializeItem(item).then(function(copy){
+    return idb().then(function(db){
+      return new Promise(function(resolve, reject){
+        var done = false;
+        var timer = setTimeout(function(){
+          if (!done) { done = true; reject(new Error('queue timeout')); }
+        }, 8000);
+        var tx = db.transaction('queue', 'readwrite');
+        tx.objectStore('queue').put(copy);
+        tx.oncomplete = function(){ if (!done) { done = true; clearTimeout(timer); resolve(); } };
+        tx.onerror = function(){ if (!done) { done = true; clearTimeout(timer); reject(tx.error); } };
+        tx.onabort = tx.onerror;
+      });
+    });
+  });
+}
+// Queueing keeps photos safe for Retry, but a phone storage hiccup
+// must never stop the send itself reaching the computer.
+function queuePutSafe(item){
+  return queuePut(item).catch(function(){ return null; });
 }
 function queueAll(){
   return idb().then(function(db){
     return new Promise(function(resolve, reject){
       var req = db.transaction('queue').objectStore('queue').getAll();
-      req.onsuccess = function(){ resolve(req.result || []); };
+      req.onsuccess = function(){ resolve((req.result || []).map(deserializeItem)); };
       req.onerror = function(){ reject(req.error); };
     });
   }).catch(function(){ return []; });
@@ -237,9 +296,9 @@ function preparedName(file, body){
 // Send one queued item. Any failure keeps the item in the queue
 // with its photos; Retry sends the same item again (the computer
 // recognises it and never makes a duplicate).
-function sendItem(item){
+function sendItem(item, onProgress){
   item.state = 'sending'; item.error = '';
-  return queuePut(item).then(function(){
+  return queuePutSafe(item).then(function(){
     return apiJson('/phone/uploads', {
       client_upload_id: item.clientId, section: item.section,
       customer_id: item.customerId, supplier_id: item.supplierId, note: item.note
@@ -252,9 +311,11 @@ function sendItem(item){
       var pageNo = i + 1;
       if (received.indexOf(pageNo) >= 0 && start.status !== 'receiving') return;
       chain = chain.then(function(){
+        if (onProgress) onProgress(pageNo, item.files.length);
         return api('/phone/uploads/' + item.serverId + '/files?page_no=' + pageNo +
           '&name=' + encodeURIComponent(f.name), {
-          method:'POST', headers:{'Content-Type':'application/octet-stream'}, body:f.blob
+          method:'POST', headers:{'Content-Type':'application/octet-stream'}, body:f.blob,
+          timeoutMs: 180000
         });
       });
     });
@@ -263,14 +324,14 @@ function sendItem(item){
     });
   }).then(function(done){
     item.state = 'sent'; item.serverStatus = done.status; item.error = '';
-    return queuePut(item).then(function(){ return item; });
+    return queuePutSafe(item).then(function(){ return item; });
   }).catch(function(e){
     item.state = 'failed';
     item.error = (e && e.message) || 'Could not reach the computer. Check Wi-Fi, then use Retry.';
     if (e && e.code === 'phone_not_connected') {
       item.error = 'This phone was disconnected on the computer, or the computer restarted. Your uploads are safe here. Ask Admin or Manager to open Phone Upload on the computer and connect this phone again, then use Retry.';
     }
-    return queuePut(item).then(function(){ throw item; });
+    return queuePutSafe(item).then(function(){ throw item; });
   });
 }
 function retryAll(){
@@ -492,9 +553,17 @@ $('sendBtn').onclick = function(){
     files: current.files, state:'queued', error:'', createdAt: Date.now()
   };
   $('sendBtn').disabled = true;
-  $('sendStatus').textContent = 'Sending…';
-  queuePut(item).then(function(){ return sendItem(item); })
+  $('sendBtn').textContent = 'Sending… · بھیجا جا رہا ہے';
+  $('sendStatus').textContent = 'Sending to the computer… keep this page open.';
+  queuePutSafe(item).then(function(){
+    return sendItem(item, function(pageNo, total){
+      $('sendStatus').textContent = 'Sending page ' + pageNo + ' of ' + total +
+        '… keep this page open.';
+      $('sendBtn').textContent = 'Sending page ' + pageNo + '/' + total + '…';
+    });
+  })
     .then(function(sent){
+      $('sendBtn').textContent = 'Send · بھیجیں';
       $('sendStatus').textContent = sent.serverStatus === 'approved'
         ? 'Done. Saved on the computer.'
         : 'Sent. Waiting for approval on the computer. See My Uploads.';
@@ -509,11 +578,18 @@ $('sendBtn').onclick = function(){
       btn.textContent = 'Retry · دوبارہ کوشش';
       btn.onclick = function(){
         btn.disabled = true;
-        sendItem(failed).then(function(){
+        btn.textContent = 'Sending… · بھیجا جا رہا ہے';
+        sendItem(failed, function(pageNo, total){
+          btn.textContent = 'Sending page ' + pageNo + '/' + total + '…';
+        }).then(function(){
           $('sendStatus').textContent = 'Sent. Waiting for approval on the computer.';
-        }).catch(function(){ btn.disabled = false; });
+        }).catch(function(){
+          btn.disabled = false;
+          btn.textContent = 'Retry · دوبارہ کوشش';
+        });
       };
       $('sendStatus').appendChild(p); $('sendStatus').appendChild(btn);
+      $('sendBtn').textContent = 'Send · بھیجیں';
       $('sendBtn').disabled = false;
     });
 };

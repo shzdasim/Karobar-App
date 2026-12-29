@@ -617,6 +617,57 @@ test('HTTPS listener whitelist + IP change flag', async () => {
     body: { client_upload_id: 'test-https-pair-1', section: 'other_document', customer_id: customerId },
   });
   assert.ok([200, 201].includes(hp.status), hp.text);
+  // REGRESSION (Malik iPhone 2026-12-29): 2-page purchase invoice
+  // send through HTTPS: start -> raw pages -> finish must land in
+  // desktop inbox Waiting. Raw pages were only ever tested via
+  // main HTTP, never the capture listener the iPhone actually uses.
+  const httpsRaw = (pathname, buffer, headers = {}) => new Promise((resolve, reject) => {
+    const req = https.request({
+      host: '127.0.0.1', port: CAPTURE_PORT, path: pathname, method: 'POST',
+      rejectUnauthorized: false,
+      headers: { 'Content-Type': 'application/octet-stream',
+        'Content-Length': buffer.length, ...headers },
+    }, (resp) => {
+      let data = '';
+      resp.on('data', (c) => { data += c; });
+      resp.on('end', () => {
+        let json = {};
+        try { json = JSON.parse(data); } catch { /* html */ }
+        resolve({ status: resp.statusCode, json, text: data });
+      });
+    });
+    req.on('error', reject);
+    req.write(buffer); req.end();
+  });
+  hp = await httpsReq('/api/phone-upload/phone/uploads', {
+    method: 'POST', headers: { 'X-Phone-Token': httpsDevice },
+    body: { client_upload_id: 'test-https-invoice-2p', section: 'purchase_invoice' },
+  });
+  assert.ok([200, 201].includes(hp.status), hp.text);
+  const httpsInvId = hp.json.id;
+  const BIG1 = Buffer.concat([Buffer.from([0xff,0xd8,0xff,0xe0]), Buffer.alloc(3*1024*1024, 7)]);
+  const BIG2 = Buffer.concat([Buffer.from([0xff,0xd8,0xff,0xe0]), Buffer.alloc(3*1024*1024, 9)]);
+  for (const [pageNo, buf] of [[1, BIG1], [2, BIG2]]) {
+    const fr = await httpsRaw(
+      `/api/phone-upload/phone/uploads/${httpsInvId}/files?page_no=${pageNo}&name=IMG_${pageNo}.jpg`,
+      buf, { 'X-Phone-Token': httpsDevice });
+    assert.equal(fr.status, 200, `page ${pageNo}: ${fr.text}`);
+  }
+  hp = await httpsReq(`/api/phone-upload/phone/uploads/${httpsInvId}/finish`, {
+    method: 'POST', headers: { 'X-Phone-Token': httpsDevice }, body: {},
+  });
+  assert.equal(hp.status, 200, hp.text);
+  assert.equal(hp.json.status, 'waiting', hp.text);
+  const inboxWaiting = await api(adminToken, '/api/phone-upload/inbox?status=waiting');
+  // Phone page must never sit grey/silent: timeout + Sending label
+  // + ArrayBuffer queue (Safari Blob-in-IDB) are in the served page.
+  const pageHtml = await get('/api/phone-upload/app');
+  for (const needle of ['Sending page', 'AbortController', 'arrayBuffer',
+    'queuePutSafe', 'did not answer in time']) {
+    assert.ok(pageHtml.data.includes(needle), `phone page missing ${needle}`);
+  }
+  assert.ok(inboxWaiting.json.items?.some((i) => i.id === httpsInvId),
+    `inbox Waiting must show invoice: ${inboxWaiting.text}`);
   const phonesNow = (await api(adminToken, '/api/phone-upload/status')).json.phones;
   const iphoneRow = phonesNow.find((p) => p.name === 'Iphone');
   assert.ok(iphoneRow);
