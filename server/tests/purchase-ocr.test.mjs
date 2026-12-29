@@ -1308,3 +1308,70 @@ test('special prices: already-applied rate does not double-reduce amount/net', (
   assert.equal(sp.totalMatched, true);
   assert.deepEqual(rows.map((x) => [x.row.tp, x.row.amount, x.row.net]), [[80, 160, 160], [100, 100, 100]]);
 });
+
+test('parser: Premier header-box mutations never shift qty/price columns', () => {
+  const base = parseInvoicePages([
+    loadLines('premier-73841-page1.ocr.json'),
+    loadLines('premier-73841-page2.ocr.json'),
+  ]);
+  const sig = (p) => p.rows.map((r) => [r.invoice_name, r.tp, r.qty, r.bonus, r.batch, Math.round(r.amount)]);
+  const mutate = (fn) => {
+    const pages = [loadLines('premier-73841-page1.ocr.json'),
+      loadLines('premier-73841-page2.ocr.json')].map((lines) =>
+      lines.map((l) => ({ ...l })));
+    pages.forEach(fn);
+    return parseInvoicePages(pages);
+  };
+  const cases = {
+    'desc merged left': (lines) => lines.forEach((l) => {
+      if (/description/i.test(l.text)) { l.x -= 86; l.text = 'S. No. Description'; }
+    }),
+    'desc clipped right': (lines) => lines.forEach((l) => {
+      if (/description/i.test(l.text)) l.x += 64;
+    }),
+    'mrp header right': (lines) => lines.forEach((l) => {
+      if (/m\.?r\.?p/i.test(l.text)) { l.x += 48; l.x1 += 48; }
+    }),
+    'mrp header left': (lines) => lines.forEach((l) => {
+      if (/m\.?r\.?p/i.test(l.text)) { l.x -= 62; l.x1 -= 62; }
+    }),
+    'mrp garbled': (lines) => lines.forEach((l) => {
+      if (/m\.?r\.?p/i.test(l.text)) l.text = 'M.P.P';
+    }),
+    'slope drift': (lines) => lines.forEach((l) => {
+      const dx = Math.max(0, l.y - 360) * 0.06; l.x += dx; l.x1 += dx;
+    }),
+  };
+  for (const [name, fn] of Object.entries(cases)) {
+    const p = mutate(fn);
+    assert.equal(p.format, 'premier', `${name}: stays premier`);
+    assert.deepEqual(sig(p), sig(base), `${name}: identical tp/qty/bonus/batch/amount`);
+    assert.ok(Math.abs(p.totals.amount - 11076.94) <= 1, `${name}: amount total exact`);
+    assert.ok(p.rows.every((r) => r.qty > 0 && r.tp > 0), `${name}: no zero qty/tp`);
+  }
+});
+
+test('repair: qty zero, price-in-qty swap, printed amount kept', () => {
+  const zero = { tp: 225.25, qty: 0, bonus: 1, amount: 3153.5,
+    dist_disc: 0, comp_disc: 0, gst: 0, add_gst: 0, net: 3153.5, flags: [] };
+  repairPremierRow(zero);
+  assert.equal(zero.qty, 14);
+  assert.ok(zero.flags.some((f) => /qty repaired/.test(f)));
+
+  const swapped = { tp: null, qty: 340, bonus: 0, amount: 340,
+    dist_disc: 0, comp_disc: 0, gst: 0, add_gst: 0, net: 340, flags: [] };
+  repairPremierRow(swapped);
+  assert.equal(swapped.tp, 340);
+  assert.equal(swapped.qty, 1);
+
+  const kept = { tp: 225.25, qty: 1, bonus: 0, amount: 260,
+    dist_disc: 0, comp_disc: 0, gst: 0, add_gst: 0, net: 260, flags: [] };
+  repairPremierRow(kept);
+  assert.equal(kept.amount, 260, 'plausible printed amount never overwritten');
+  assert.ok(kept.flags.some((f) => /amount mismatch/.test(f)));
+
+  const stuck = { tp: null, qty: 0, bonus: 0, amount: null,
+    dist_disc: 0, comp_disc: 0, gst: 0, add_gst: 0, net: null, flags: [] };
+  repairPremierRow(stuck);
+  assert.ok(stuck.flags.some((f) => /qty is 0/.test(f)));
+});

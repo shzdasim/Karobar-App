@@ -134,33 +134,152 @@ function extractHeader(allLines) {
 }
 
 const isPremier = (lines) =>
-  lines.some((l) => /m\.?r\.?p/i.test(l.text)) &&
-  lines.some((l) => /description/i.test(l.text)) &&
+  // Description word may merge into a tall detector box on a far
+  // phone photo (2026-12-29 simulation) — TP+Qty+Bon anchors suffice.
+  (lines.some((l) => /description/i.test(l.text)) ||
+    lines.some((l) => /m\.?r\.?p/i.test(l.text))) &&
+  lines.some((l) => /\bt\.?p\.?\b/i.test(l.text)) &&
+  lines.some((l) => /\bqty\.?\b|\bquantity\b/i.test(l.text)) &&
   // Premier print also carries Bon / DistDisc / CompDisc / 236(h);
-  // a generic invoice with Description+M.R.P is not Premier layout.
+  // M.R.P may be garbled/missing — never fall through to the generic
+  // right-edge parser, which shifts Premier columns by construction.
   lines.some((l) => /\bbon\b|dist\s*disc|comp\s*disc|236\s*\(?h/i.test(l.text));
 
 // ---- Premier-style -------------------------------------------------------
 const BRAND_GROUP_RE = /(laboratories|pharmaceuticals|pharma\b|limited|\(pvt\)|\(private\)|health \(|pakistan limited)/i;
 
 function parsePremierPage(lines, state) {
-  const sorted = [...lines].sort((a, b) => a.y - b.y || a.x - b.x);
-  const desc = sorted.find((l) => /description/i.test(l.text));
+  // Split merged two-number cells ("14 1" qty+bonus, "225.25 14"
+  // tp+qty) into proportional sub-boxes; num() must never
+  // concatenate them into 141 / 225.2514.
+  const expanded = [];
+  for (const l of lines) {
+    const toks = String(l.text || '').trim().split(/\s+/);
+    if (toks.length === 2 && toks.every((t) => /^[\d.,%]+$/.test(t)) &&
+        (l.x1 || l.x) - l.x > 24) {
+      const total = toks[0].length + toks[1].length + 1;
+      const splitX = l.x + ((l.x1 || l.x) - l.x) * ((toks[0].length + 0.5) / total);
+      expanded.push({ ...l, text: toks[0], x1: splitX });
+      expanded.push({ ...l, text: toks[1], x: splitX });
+    } else expanded.push(l);
+  }
+  const sorted = expanded.sort((a, b) => a.y - b.y || a.x - b.x);
+  let desc = sorted.find((l) => /description/i.test(l.text));
   const mrpH = sorted.find((l) => /m\.?r\.?p/i.test(l.text));
-  if (!desc || !mrpH) return;
-  const headerY = Math.min(desc.y, mrpH.y);
+  if (!desc && !mrpH) return;
+  if (!desc) desc = { text: 'Description', x: Math.max(0, mrpH.x - 186), x1: mrpH.x, y: mrpH.y };
+  const headerY = mrpH ? Math.min(desc.y, mrpH.y) : desc.y;
   const pageW = Math.max(...sorted.map((l) => l.x1 || l.x), 1);
   // Column bands anchored on Description->M.R.P distance (Premier print
   // layout is fixed; centres measured on 73841 p1+p2 in anchor units).
-  const u = Math.max(50, mrpH.x - desc.x);
-  const CENTRES = { mrp: 1.55, tp: 1.85, qty: 2.26, bonus: 2.49, batch: 2.68,
+  // Malik 2026-12-29 phone photo: fixed bands alone shifted one column
+  // (TP landed in Qty, Bon 0 became Qty) when OCR merged/widened the
+  // Description or M.R.P header box, changing the anchor distance.
+  // Printed header tokens are therefore the primary centres whenever
+  // OCR read them (merged header boxes are split proportionally by
+  // character position); fixed centres only fill unread headers.
+  const u = mrpH ? Math.max(50, mrpH.x - desc.x) : 180;
+  const FIXED = { mrp: 1.55, tp: 1.85, qty: 2.26, bonus: 2.49, batch: 2.68,
     amount: 3.09, distDisc: 3.42, compDisc: 3.77, gst: 4.05, addGst: 4.41, net: 4.71 };
-  const keys = Object.keys(CENTRES);
+  const keys = Object.keys(FIXED);
+  // Affine header fit (Malik 2026-12-29): every printed header token
+  // votes for column scale/offset, so one merged/clipped Description
+  // or M.R.P box cannot shift TP into Qty and Bon 0 into Qty.
+  // Token centre = a*(FIXED[k]-OFFSET[k]) + b; OFFSET is the measured
+  // header-word to right-aligned-cell-centre gap in anchor units.
+  const OFFSET = { mrp: 0.40, tp: 0.30, qty: 0.26, bonus: 0.24, batch: 0.18,
+    amount: 0.15, distDisc: 0.14, compDisc: 0.17, gst: 0.17, addGst: 0.15, net: 0.20 };
+  const TOKENS = [
+    ['mrp', /m\.?\s*r\.?\s*p\.?/i], ['tp', /\bt\.?p\.?\b/i],
+    ['qty', /\bqty\.?\b|\bquantity\b|\boty\b/i],
+    ['bonus', /\bbon\.?\b|\bbonus\b|\bbonu\b|\bbns\b/i],
+    ['batch', /\bbatch\b|\bbatih\w*\b/i], ['amount', /\bamount\b|\bamou\b/i],
+    ['distDisc', /dist\.?\s*disc/i], ['compDisc', /comp\.?\s*disc/i],
+    ['gst', /\bgst\b/i], ['addGst', /add\.?\s*gst/i], ['net', /\bnet\b/i],
+  ];
+  const tokenPts = [];
+  for (const l of sorted) {
+    if (l.y < headerY - 10 || l.y > headerY + 65) continue;
+    const text = String(l.text || '');
+    for (const [k, re] of TOKENS) {
+      const m = text.match(re);
+      if (!m || m.index == null) continue;
+      if (k === 'gst' && (/add/i.test(text.slice(Math.max(0, m.index - 6), m.index)) ||
+          /amount/i.test(text.slice(m.index + m[0].length, m.index + m[0].length + 8)))) continue;
+      if (k === 'amount' && /(net|gst|add)/i.test(text.slice(Math.max(0, m.index - 6), m.index))) continue;
+      const width = Math.max(1, (l.x1 || l.x) - l.x);
+      const cx = text.trim().length <= m[0].length + 2
+        ? l.x + width / 2
+        : l.x + width * ((m.index + m[0].length / 2) / Math.max(1, text.length));
+      tokenPts.push({ k, x: FIXED[k] - OFFSET[k], cx });
+    }
+  }
+  let a = u; let b = desc.x;
+  const fitAffine = (pts) => {
+    if (pts.length < 3) return null;
+    const mx = pts.reduce((s, p) => s + p.x, 0) / pts.length;
+    const my = pts.reduce((s, p) => s + p.cx, 0) / pts.length;
+    const den = pts.reduce((s, p) => s + (p.x - mx) ** 2, 0);
+    if (!den) return null;
+    const slope = pts.reduce((s, p) => s + (p.x - mx) * (p.cx - my), 0) / den;
+    return { a: slope, b: my - slope * mx };
+  };
+  let fit = fitAffine(tokenPts);
+  if (fit && fit.a > 30) {
+    // Iteratively drop the worst header outlier (one merged/clipped
+    // header box) and refit; a single bad token must not pull scale.
+    let kept = [...tokenPts];
+    for (let iter = 0; iter < 4 && kept.length > 4; iter++) {
+      let worst = -1; let worstRes = 0;
+      kept.forEach((p, i) => {
+        const res = Math.abs(p.cx - (fit.a * p.x + fit.b));
+        if (res > worstRes) { worstRes = res; worst = i; }
+      });
+      if (worstRes <= 0.08 * fit.a) break;
+      kept.splice(worst, 1);
+      const refit = fitAffine(kept);
+      if (!refit || refit.a <= 30) break;
+      fit = refit;
+    }
+    a = fit.a; b = fit.b;
+  }
+  const centres = {};
+  for (const k of keys) centres[k] = a * FIXED[k] + b;
+  // Slope: columns drift sideways down a skewed photo page
+  // (73841 Qty 595 top -> 627 bottom). Estimate from description
+  // name-line left edges vs y — numeric-cell residuals lie once a
+  // drifted cell crosses into the next band. Clamped, outlier-trimmed.
+  let slope = 0;
+  {
+    let pts = sorted
+      .filter((l) => l.y > headerY + 30 && l.y < headerY + 1200 &&
+        l.x >= desc.x - 28 && l.x <= desc.x + 90 &&
+        (/\*/.test(l.text) || /^\d+\s+\d{3,}/.test(l.text) ||
+          /\d+\s*(MG|ML|GM|G|SACHET|TABLET|TAB|SYRUP|SUSP|DROPS|CAPSULE)/i.test(l.text)) &&
+        !BRAND_GROUP_RE.test(l.text))
+      .map((l) => ({ y: l.y - headerY, x: l.x }));
+    const regress = (list) => {
+      if (list.length < 6) return 0;
+      const my = list.reduce((s, p) => s + p.y, 0) / list.length;
+      const mx = list.reduce((s, p) => s + p.x, 0) / list.length;
+      const den = list.reduce((s, p) => s + (p.y - my) ** 2, 0);
+      if (!den) return 0;
+      return list.reduce((s, p) => s + (p.y - my) * (p.x - mx), 0) / den;
+    };
+    slope = regress(pts);
+    if (slope) {
+      const my = pts.reduce((s, p) => s + p.y, 0) / pts.length;
+      const mx = pts.reduce((s, p) => s + p.x, 0) / pts.length;
+      pts = pts.filter((p) => Math.abs(p.x - (mx + slope * (p.y - my))) <= 24);
+      slope = regress(pts) || slope;
+    }
+    slope = Math.max(-0.12, Math.min(0.12, slope));
+  }
+  const centreAt = (k, y) => centres[k] + slope * Math.max(0, (y ?? headerY) - headerY);
   const COLS = {};
   keys.forEach((k, i) => {
-    const lo = i === 0 ? 0.95 : (CENTRES[keys[i - 1]] + CENTRES[k]) / 2;
-    const hi = i === keys.length - 1 ? 5.4 : (CENTRES[k] + CENTRES[keys[i + 1]]) / 2;
-    COLS[k] = [desc.x + lo * u, desc.x + hi * u];
+    COLS[k] = [i === 0 ? desc.x + 0.95 * u : null,
+      i === keys.length - 1 ? centres[k] + 0.7 * a : null];
   });
   const colOf = (l) => {
     // Wide merged batch/expiry cell, incl. slash misread as 7/space
@@ -168,7 +287,13 @@ function parsePremierPage(lines, state) {
     if (/[A-Za-z0-9]+[\/~-]+\d{1,2}-\d/.test(l.text)) return 'batch';
     if (/^[A-Za-z0-9]{4,}\s+7?\d{1,2}-\d{1,2}$/.test(l.text.trim())) return 'batch';
     const cx = (l.x + (l.x1 || l.x)) / 2;
-    for (const [k, [a, b]] of Object.entries(COLS)) if (cx >= a && cx < b) return k;
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const lo = i === 0 ? COLS[k][0] : (centreAt(keys[i - 1], l.y) + centreAt(k, l.y)) / 2;
+      const hi = i === keys.length - 1 ? COLS[k][1] + slope * Math.max(0, l.y - headerY)
+        : (centreAt(k, l.y) + centreAt(keys[i + 1], l.y)) / 2;
+      if (cx >= lo && cx < hi) return k;
+    }
     return null;
   };
   const totalRow = sorted.find((l) => /total amoun/i.test(l.text));
@@ -189,20 +314,28 @@ function parsePremierPage(lines, state) {
     return true;
   });
 
-  { // vote cell offset from TP/MRP numeric cells nearest each name line
-    const offs = [];
+  { // Vote cell-vs-name y offset. TP/MRP alone proved fragile when a
+    // shifted band reclassified those cells (2026-12-29): the vote
+    // flipped sign and every cell above its name line was excluded.
+    // All numeric table cells vote into 6px bins; the fullest bin is
+    // the row pitch offset, stray subtotal cells cannot outvote it.
+    const bins = new Map();
     for (const nl of nameLines) {
-      let best = null;
       for (const l of sorted) {
         const c = colOf(l);
-        if ((c === 'tp' || c === 'mrp') && /^[\d.,\s]+$/.test(l.text.trim()) && Math.abs(l.y - nl.y) < 40) {
-          if (!best || Math.abs(l.y - nl.y) < Math.abs(best.y - nl.y)) best = l;
-        }
+        if (!['mrp', 'tp', 'qty', 'bonus', 'amount', 'net'].includes(c)) continue;
+        if (!/^[\d.,\s%]+$/.test(l.text.trim())) continue;
+        const d = l.y - nl.y;
+        if (Math.abs(d) > 30) continue;
+        const bin = Math.round(d / 6);
+        if (!bins.has(bin)) bins.set(bin, []);
+        bins.get(bin).push(d);
       }
-      if (best) offs.push(best.y - nl.y);
     }
-    offs.sort((a, b) => a - b);
-    state.cellOffset = offs.length ? offs[Math.floor(offs.length / 2)] : 0;
+    let best = [];
+    for (const diffs of bins.values()) if (diffs.length > best.length) best = diffs;
+    best.sort((a, b) => a - b);
+    state.cellOffset = best.length ? best[Math.floor(best.length / 2)] : 0;
   }
   for (const nl of nameLines) {
     let t = nl.text.replace(/\s+/g, ' ').trim();
@@ -403,13 +536,63 @@ function repairPremierRow(row) {
     }
   }
   const disc = (row.dist_disc || 0) + (row.comp_disc || 0);
+  // Column-shift guard (Malik 2026-12-29): Qty 0 is never a real
+  // purchase row, and a price-sized integer in Qty is a shifted TP
+  // cell. When Amount/TP is a clean whole quantity, that arithmetic
+  // quantity wins over a zero/mismatched Qty cell — flagged, never
+  // silent. This runs BEFORE amount repair so a correct printed
+  // Amount is never overwritten to fit a wrong quantity.
+  if (row.tp > 0 && row.amount > 0) {
+    const q = (row.amount + disc) / row.tp;
+    const qRound = Math.round(q);
+    const qtyBad = row.qty == null || row.qty <= 0 ||
+      Math.abs(row.qty * row.tp - disc - row.amount) >
+        Math.max(1.5, row.amount * 0.02);
+    if (qtyBad && qRound >= 1 && qRound <= 999 &&
+        Math.abs(q - qRound) < 0.02 && qRound !== row.qty) {
+      row.flags.push(`qty repaired from amount/tp (${row.qty ?? 'missing'} -> ${qRound}) — check invoice`);
+      row.qty = qRound;
+    }
+  }
+  if ((row.qty == null || row.qty <= 0) && row.tp > 0 && row.net > 0 && !row.gst) {
+    const q = row.net / row.tp;
+    if (q >= 1 && q <= 999 && Math.abs(q - Math.round(q)) < 0.02) {
+      row.flags.push(`qty repaired from net/tp (${row.qty ?? 'missing'} -> ${Math.round(q)}) — check invoice`);
+      row.qty = Math.round(q);
+    }
+  }
+  // Price-in-qty swap: qty cell holds the TP (340) and TP is missing;
+  // amount/qty is then a clean small quantity. Never derive tp=1.
+  if ((row.tp == null || row.tp <= 0) && row.qty > 0 && row.amount > 0) {
+    const q = row.amount / row.qty;
+    if ((row.qty > 999 || (q >= 1 && q <= 999 && Math.abs(q - Math.round(q)) < 0.02)) &&
+        row.qty >= 1) {
+      const priceCell = row.qty;
+      row.tp = priceCell;
+      row.qty = Math.max(1, Math.round(q));
+      row.flags.push(`price was in qty column — tp/qty swapped (${priceCell} -> tp, qty ${row.qty}) — check invoice`);
+    }
+  }
+  if ((row.tp == null || row.tp <= 0) && row.qty > 0 && row.qty <= 999 && row.amount > 0) {
+    const derivedTp = r2((row.amount + disc) / row.qty);
+    if (derivedTp >= 1 && (!row.mrp || derivedTp <= row.mrp * 1.02)) {
+      row.tp = derivedTp;
+      row.flags.push('tp derived from amount/qty (cell clipped/missing) — check invoice');
+    }
+  }
   // Amount clipped to a fragment (e.g. 34 for 3154, 11 for 1185): detect
   // when tp*qty is far larger and amount looks like a suffix/fragment.
   if (row.tp != null && row.qty != null && row.amount != null) {
     const expect = row.qty * row.tp - disc;
     if (Math.abs(expect - row.amount) > 1.5 && expect > 0) {
-      row.flags.push(`amount repaired from qty*tp (${row.amount} -> ${r2(expect)})`);
-      row.amount = r2(expect);
+      if (row.amount < expect * 0.5 || row.amount > expect * 2) {
+        row.flags.push(`amount repaired from qty*tp (${row.amount} -> ${r2(expect)})`);
+        row.amount = r2(expect);
+      } else {
+        // Printed amount is plausible money: keep it and flag the
+        // mismatch instead of overwriting evidence of a column shift.
+        row.flags.push(`amount mismatch: qty*tp=${r2(expect)} vs printed ${row.amount} — check invoice`);
+      }
     }
   }
   if (row.amount == null && row.tp != null && row.qty != null) {
@@ -451,7 +634,7 @@ function repairPremierRow(row) {
     row.flags.push('net derived from amount+gst+add_gst (cell clipped/missing)');
   }
   if (row.bonus == null) row.bonus = 0;
-  if (row.qty == null) row.flags.push('qty missing — check invoice');
+  if (row.qty == null || row.qty <= 0) row.flags.push(row.qty === 0 ? 'qty is 0 — check invoice' : 'qty missing — check invoice');
   if (row.tp == null) row.flags.push('tp missing — check invoice');
   if (row.amount == null) row.flags.push('amount missing — check invoice');
   row.disc_amt = disc > 0 ? r2(disc) : 0; // row discount, never bill-level
@@ -1560,7 +1743,7 @@ function parseGenericPage(lines, state) {
         row.flags.push('advance tax derived from net-amount (not printed per row)');
       }
     }
-    if (row.qty == null) row.flags.push('qty missing — check invoice');
+    if (row.qty == null || row.qty <= 0) row.flags.push('qty missing — check invoice');
     if (row.tp == null) row.flags.push('tp missing — check invoice');
     delete row._y;
     state.rows.push(row);
