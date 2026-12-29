@@ -414,9 +414,46 @@ function pdfTextToParsed(text) {
 // 2026-12-24: upright 12 rows, rotated 0). Retries run only on a
 // 0-row page, sequentially, stopping at the first orientation that
 // yields rows, so normal scans pay nothing.
+function pageParseScore(lines) {
+  const parsed = parseInvoicePages([lines]);
+  let score = parsed.rows.length * 3;
+  for (const r of parsed.rows) {
+    if (r.qty > 0) score += 2;
+    if (r.tp > 0) score += 2;
+    if (r.amount != null) score += 1;
+    if (r.batch) score += 1;
+    if (r.qty > 0 && r.tp > 0 && r.amount != null &&
+        Math.abs(r.qty * r.tp - r.amount) <= Math.max(1.5, r.amount * 0.02)) score += 3;
+    score -= (r.flags || []).length;
+  }
+  return { parsed, score };
+}
+
 async function ocrPageWithOrientation(buffer, scanWarnings, onRetry = null) {
   const first = await ocrEngine.ocrImage(buffer);
-  if (parseInvoicePages([first.lines]).rows.length > 0) return first;
+  const firstScore = pageParseScore(first.lines);
+  const badRows = firstScore.parsed.rows.filter((r) => !(r.qty > 0) || !(r.tp > 0)).length;
+  const needsHiRes = firstScore.parsed.rows.length === 0 ||
+    badRows >= Math.max(1, Math.ceil(firstScore.parsed.rows.length * 0.25));
+  if (!needsHiRes) return first;
+  // Far phone photo: invoice occupies part of frame, detector scale
+  // too small (2026-12-29 degraded Premier simulation: 80% frame
+  // width collapsed to 3 rows; detMax 2560 recovered 12). Try hi-res
+  // before orientation rotations; accept only on clear score gain.
+  try {
+    if (onRetry) onRetry();
+    const hi = await ocrEngine.ocrImage(buffer, { detMax: 2560 });
+    if (pageParseScore(hi.lines).score > firstScore.score) {
+      scanWarnings.push(
+        'Photo was far/small — re-read at higher resolution. Please check every row.');
+      hi.seconds = Math.round((first.seconds + hi.seconds) * 100) / 100;
+      if (firstScore.parsed.rows.length > 0) return hi;
+      // 0-row first read: hi-res may still be sideways gibberish;
+      // only accept outright when it found rows.
+      if (pageParseScore(hi.lines).parsed.rows.length > 0) return hi;
+    }
+  } catch (_) { /* hi-res is best-effort */ }
+  if (firstScore.parsed.rows.length > 0) return first;
   for (const degrees of [90, -90, 180]) {
     if (onRetry) onRetry();
     let rotated;
@@ -496,7 +533,7 @@ async function scanFiles(files, supplierId, onProgress = null) {
       progress('Reading invoice', i + 1, imageBuffers.length);
       ocrResults.push(await ocrPageWithOrientation(imageBuffers[i], scanWarnings,
         () => progress('Photo looks sideways — trying another way', i + 1, imageBuffers.length)));
-      if (imageBuffers.length > 1) imageBuffers[i] = null; // free photo, keep lines
+      if (imageBuffers.length > 6) imageBuffers[i] = null; // free photo, keep lines; <=6 kept for enlarged second read
     }
     progress('Checking rows and matching products', imageBuffers.length, imageBuffers.length);
     const pages = ocrResults.map((r) => r.lines);
@@ -507,22 +544,31 @@ async function scanFiles(files, supplierId, onProgress = null) {
     const parsed = pdfParsed && !pages.length
       ? pdfParsed
       : parseInvoicePages(pages);
-    // Rigorous second pass (single photo): flagged batch/expiry/qty
-    // rows get an enlarged table-crop re-read; only those fields
-    // merge, matched by batch or row order, and every merge is
-    // flagged. Money fields never change from the crop read.
-    if (!pdfParsed && imageBuffers.length === 1 && parsed.rows.length &&
-        parsed.rows.some((r) => (r.flags || []).some((f) =>
-          /batch missing|expiry missing|expiry year repaired|qty repaired|qty derived|amount mismatch/.test(f)))) {
-      try {
-        const crop = await ocrEngine.cropTableRegion(imageBuffers[0], pages[0]);
-        if (crop) {
+    // Rigorous second pass (Malik 2026-12-29: his Premier invoice was
+    // 2 pages and this used to run single-photo only): flagged
+    // batch/expiry/qty/price rows get an enlarged table-crop re-read
+    // per page; only those fields merge, matched by batch or name,
+    // arithmetic must agree, and every merge is flagged.
+    if (!pdfParsed && imageBuffers.length >= 1 && imageBuffers.length <= 6 &&
+        parsed.rows.length &&
+        parsed.rows.some((r) => !(r.qty > 0) || !(r.tp > 0) ||
+          (r.flags || []).some((f) =>
+            /batch missing|expiry missing|expiry year repaired|qty repaired|qty derived|qty is 0|qty missing|tp missing|price was in qty|amount mismatch/.test(f)))) {
+      let merged = 0;
+      for (let pageIdx = 0; pageIdx < imageBuffers.length; pageIdx++) {
+        if (!imageBuffers[pageIdx]) continue;
+        try {
+          const crop = await ocrEngine.cropTableRegion(imageBuffers[pageIdx], pages[pageIdx]);
+          if (!crop) continue;
           const second = parseInvoicePages([(await ocrEngine.ocrImage(crop)).lines]);
-          let merged = 0;
-          parsed.rows.forEach((row, i) => {
+          const norm = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+          for (const row of parsed.rows) {
             const cand = second.rows.find((r) => row.batch && r.batch === row.batch) ||
-              (second.rows.length === parsed.rows.length ? second.rows[i] : null);
-            if (!cand) return;
+              second.rows.find((r) => norm(r.invoice_name) &&
+                (norm(r.invoice_name) === norm(row.invoice_name) ||
+                  norm(r.invoice_name).startsWith(norm(row.invoice_name).slice(0, 12)) ||
+                  norm(row.invoice_name).startsWith(norm(r.invoice_name).slice(0, 12))));
+            if (!cand) continue;
             const flagged = (re) => (row.flags || []).some((f) => re.test(f));
             if (cand.batch && (!row.batch || flagged(/batch missing/))) {
               if (row.batch !== cand.batch) { row.batch = cand.batch; merged++; }
@@ -535,20 +581,24 @@ async function scanFiles(files, supplierId, onProgress = null) {
               }
               row.flags = row.flags.filter((f) => !/expiry missing|expiry year repaired/.test(f));
             }
-            if (cand.qty != null && flagged(/qty repaired|qty derived/) &&
-                row.tp > 0 && row.amount != null &&
-                Math.abs(cand.qty * row.tp - row.amount) <= 1.5 &&
-                cand.qty !== row.qty) {
-              row.flags.push(`qty confirmed by enlarged second read (${row.qty} -> ${cand.qty}) — check invoice`);
-              row.qty = cand.qty; merged++;
+            const qtyBad = !(row.qty > 0) || flagged(/qty repaired|qty derived|qty is 0|qty missing|price was in qty/);
+            const tpBad = !(row.tp > 0) || flagged(/tp missing|price was in qty/);
+            if ((qtyBad || tpBad) && cand.qty > 0 && cand.tp > 0 &&
+                (row.amount == null ||
+                  Math.abs(cand.qty * cand.tp - row.amount) <= Math.max(1.5, row.amount * 0.02))) {
+              if (cand.qty !== row.qty || cand.tp !== row.tp) {
+                row.flags.push(`qty/price confirmed by enlarged second read (qty ${row.qty} -> ${cand.qty}, TP ${row.tp} -> ${cand.tp}) — check invoice`);
+                row.qty = cand.qty; row.tp = cand.tp; merged++;
+              }
+              row.flags = row.flags.filter((f) => !/qty is 0|qty missing|tp missing/.test(f));
             }
-          });
-          if (merged) {
-            parsed.warnings.push(
-              'Enlarged second read checked batch/expiry/quantity — please check flagged rows.');
           }
-        }
-      } catch (_) { /* second pass is best-effort; first parse stands */ }
+        } catch (_) { /* second pass is best-effort; first parse stands */ }
+      }
+      if (merged) {
+        parsed.warnings.push(
+          'Enlarged second read checked batch/expiry/quantity/price — please check flagged rows.');
+      }
     }
     if (pdfParsed && pages.length) {
       parsed.warnings.push('PDF page(s) in the same scan were ignored — scan PDF and photos separately');

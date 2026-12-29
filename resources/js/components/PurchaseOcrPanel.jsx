@@ -352,7 +352,9 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
   const duplicate = result?.duplicate?.exists ? result.duplicate : null;
   const duplicateExact = duplicate?.severity === "exact";
   const missingProduct = rows.filter((r) => !r.product_id);
+  const badQtyPrice = rows.filter((r) => !(Number(r.qty) > 0) || !(Number(r.tp) > 0));
   const canApply = Boolean(supplier?.id) && rows.length > 0 && missingProduct.length === 0
+    && badQtyPrice.length === 0
     && !(duplicateExact && !duplicateAck) && !applying;
 
   const poCandidates = result?.po_candidates || [];
@@ -922,6 +924,11 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
             {duplicateExact && !duplicateAck && (
               <span className="text-xs font-semibold text-red-700 dark:text-red-300">
                 Exact duplicate — tick “This is not a duplicate — enter it anyway” above to apply.
+              </span>
+            )}
+            {badQtyPrice.length > 0 && (
+              <span className="text-xs font-semibold text-red-700 dark:text-red-300">
+                {badQtyPrice.length} row(s) have quantity or price 0 — check qty and TP against the invoice before applying.
               </span>
             )}
             {missingProduct.length > 0 && (
