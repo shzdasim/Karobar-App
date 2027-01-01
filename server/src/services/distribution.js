@@ -31,6 +31,15 @@ const DISTRIBUTION_PERMISSIONS = [
   'distribution.manage',
   'distribution.documents.view',
   'distribution.documents.manage',
+  // Block & Zone Routes (proposal Module 2).
+  'distribution.routes',
+  'distribution.routes.view',
+  'distribution.routes.manage',
+  // Med Rep / Doctor / SPO (proposal Module 3).
+  'distribution.medrep',
+  'distribution.medrep.view',
+  'distribution.medrep.manage',
+  'distribution.medrep.convert',
 ];
 
 // ---- Pure helpers (unit-tested) ----
@@ -123,9 +132,13 @@ function licenceEnforceDecision({ businessMode, saleType, licenceMode, customer,
 
 // Snapshot copied onto a distribution invoice at save time, so history
 // stays true if the customer later moves town/salesman or renews.
-function buildInvoiceSnapshot({ customer, town, area, salesman }) {
+function buildInvoiceSnapshot({ customer, town, area, salesman, zone = null, block = null, medrepTags = null }) {
   const lic = primaryLicence(customer);
   return {
+    distribution_zone_id: zone ? Number(zone.id) : null,
+    distribution_block_id: block ? Number(block.id) : null,
+    distribution_zone_name: zone ? zone.name : null,
+    distribution_block_name: block ? block.name : null,
     distribution_town_id: town ? Number(town.id) : null,
     distribution_area_id: area ? Number(area.id) : null,
     distribution_salesman_id: salesman ? Number(salesman.id) : null,
@@ -137,13 +150,30 @@ function buildInvoiceSnapshot({ customer, town, area, salesman }) {
     customer_ntn: String(customer?.tax_number || '').trim() || null,
     // Module 2 group-by dimension snapshot (history never rewrites).
     distribution_customer_type: String(customer?.distribution_customer_type || '').trim() || null,
+    // Med Rep / Doctor / SPO tags + commission-rate snapshot.
+    distribution_med_rep_id: medrepTags?.distribution_med_rep_id ?? null,
+    distribution_med_rep_name: medrepTags?.distribution_med_rep_name ?? null,
+    distribution_doctor_id: medrepTags?.distribution_doctor_id ?? null,
+    distribution_doctor_name: medrepTags?.distribution_doctor_name ?? null,
+    distribution_spo_id: medrepTags?.distribution_spo_id ?? null,
+    distribution_spo_number: medrepTags?.distribution_spo_number ?? null,
+    distribution_company_id: medrepTags?.distribution_company_id ?? null,
+    distribution_company_name: medrepTags?.distribution_company_name ?? null,
+    distribution_commission_percent: medrepTags?.distribution_commission_percent ?? null,
   };
 }
 const EMPTY_SNAPSHOT = Object.freeze({
+  distribution_zone_id: null, distribution_block_id: null,
+  distribution_zone_name: null, distribution_block_name: null,
   distribution_town_id: null, distribution_area_id: null, distribution_salesman_id: null,
   distribution_town_name: null, distribution_area_name: null, distribution_salesman_name: null,
   customer_licence_no: null, customer_licence_expiry: null, customer_ntn: null,
   distribution_customer_type: null,
+  distribution_med_rep_id: null, distribution_med_rep_name: null,
+  distribution_doctor_id: null, distribution_doctor_name: null,
+  distribution_spo_id: null, distribution_spo_number: null,
+  distribution_company_id: null, distribution_company_name: null,
+  distribution_commission_percent: null,
 });
 
 // Customer document upload validation (pure): two slots, JPG/PNG/PDF,
@@ -197,6 +227,8 @@ const CUSTOMER_COLUMNS = [
   ['area_name', 'VARCHAR(255) NULL'],
   ['distribution_salesman_id', isSqlite ? 'INTEGER NULL' : 'BIGINT UNSIGNED NULL'],
   ['supply_day', 'VARCHAR(32) NULL'],
+  ['route_sequence', 'INT NULL'],
+  ['route_day', 'VARCHAR(32) NULL'],
   ['price_list', 'VARCHAR(100) NULL'],
   ['drug_licence_no', 'VARCHAR(100) NULL'],
   ['drug_licence_category', 'VARCHAR(100) NULL'],
@@ -208,6 +240,10 @@ const CUSTOMER_COLUMNS = [
   ['specialisation', 'VARCHAR(255) NULL'],
 ];
 const SALE_INVOICE_COLUMNS = [
+  ['distribution_zone_id', isSqlite ? 'INTEGER NULL' : 'BIGINT UNSIGNED NULL'],
+  ['distribution_block_id', isSqlite ? 'INTEGER NULL' : 'BIGINT UNSIGNED NULL'],
+  ['distribution_zone_name', 'VARCHAR(255) NULL'],
+  ['distribution_block_name', 'VARCHAR(255) NULL'],
   ['distribution_town_id', isSqlite ? 'INTEGER NULL' : 'BIGINT UNSIGNED NULL'],
   ['distribution_area_id', isSqlite ? 'INTEGER NULL' : 'BIGINT UNSIGNED NULL'],
   ['distribution_salesman_id', isSqlite ? 'INTEGER NULL' : 'BIGINT UNSIGNED NULL'],
@@ -218,6 +254,15 @@ const SALE_INVOICE_COLUMNS = [
   ['customer_licence_expiry', isSqlite ? 'TEXT NULL' : 'DATE NULL'],
   ['customer_ntn', 'VARCHAR(100) NULL'],
   ['distribution_customer_type', 'VARCHAR(100) NULL'],
+  ['distribution_med_rep_id', isSqlite ? 'INTEGER NULL' : 'BIGINT UNSIGNED NULL'],
+  ['distribution_med_rep_name', 'VARCHAR(255) NULL'],
+  ['distribution_doctor_id', isSqlite ? 'INTEGER NULL' : 'BIGINT UNSIGNED NULL'],
+  ['distribution_doctor_name', 'VARCHAR(255) NULL'],
+  ['distribution_spo_id', isSqlite ? 'INTEGER NULL' : 'BIGINT UNSIGNED NULL'],
+  ['distribution_spo_number', 'VARCHAR(32) NULL'],
+  ['distribution_company_id', isSqlite ? 'INTEGER NULL' : 'BIGINT UNSIGNED NULL'],
+  ['distribution_company_name', 'VARCHAR(255) NULL'],
+  ['distribution_commission_percent', isSqlite ? 'NUMERIC(5,2) NULL' : 'DECIMAL(5,2) NULL'],
 ];
 const SETTINGS_COLUMNS = [
   ['business_mode', 'VARCHAR(32) NULL'],
@@ -227,6 +272,9 @@ const SETTINGS_COLUMNS = [
   ['distribution_doctor_label', `VARCHAR(255) NULL DEFAULT '${DEFAULT_DOCTOR_LABEL}'`],
   ['distribution_print_licence_ntn', 'TINYINT(1) NOT NULL DEFAULT 1'],
   ['distribution_grandfathered', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  ['distribution_require_route_mode', "VARCHAR(16) NOT NULL DEFAULT 'off'"],
+  ['distribution_medrep_commission_percent', isSqlite ? 'NUMERIC(5,2) NOT NULL DEFAULT 0' : 'DECIMAL(5,2) NOT NULL DEFAULT 0'],
+  ['distribution_require_medrep_mode', "VARCHAR(16) NOT NULL DEFAULT 'off'"],
 ];
 
 function tableDdl() {
@@ -277,6 +325,11 @@ function tableDdl() {
         PRIMARY KEY (company_id, brand_id),
         CONSTRAINT dist_cb_company_fk FOREIGN KEY (company_id) REFERENCES distribution_companies (id) ON DELETE CASCADE,
         CONSTRAINT dist_cb_brand_fk FOREIGN KEY (brand_id) REFERENCES brands (id) ON DELETE CASCADE)`,
+      `CREATE TABLE IF NOT EXISTS distribution_company_sync_exclusions (
+        brand_id INTEGER NOT NULL PRIMARY KEY,
+        created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT dist_sync_excl_brand_fk FOREIGN KEY (brand_id)
+          REFERENCES brands (id) ON DELETE CASCADE)`,
       `CREATE TABLE IF NOT EXISTS customer_documents (
         id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
         customer_id INTEGER NOT NULL, slot VARCHAR(32) NOT NULL,
@@ -346,6 +399,12 @@ function tableDdl() {
       CONSTRAINT dist_cb_company_fk FOREIGN KEY (company_id) REFERENCES distribution_companies (id) ON DELETE CASCADE,
       CONSTRAINT dist_cb_brand_fk FOREIGN KEY (brand_id) REFERENCES brands (id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+    `CREATE TABLE IF NOT EXISTS distribution_company_sync_exclusions (
+      brand_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT dist_sync_excl_brand_fk FOREIGN KEY (brand_id)
+        REFERENCES brands (id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
     `CREATE TABLE IF NOT EXISTS customer_documents (
       id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
       customer_id BIGINT UNSIGNED NOT NULL, slot VARCHAR(32) NOT NULL,
@@ -381,6 +440,11 @@ function ensureDistributionSchema() {
       await addColumns('customers', CUSTOMER_COLUMNS);
       await addColumns('sale_invoices', SALE_INVOICE_COLUMNS);
       await addColumns('settings', SETTINGS_COLUMNS);
+      // Block & Zone Routes masters/columns (lazy require: the routes
+      // service must not load this file at module scope).
+      try {
+        await require('./distributionRoutes').ensureRouteSchema();
+      } catch (_) { /* migrator backstop */ }
       // Permissions: create once + grant Admin (existing custom roles are
       // untouched — grant deliberately in Roles, same as lane-D).
       for (const name of DISTRIBUTION_PERMISSIONS) {
@@ -471,6 +535,12 @@ async function distributionContext(conn = pool) {
     trial: addon?.trial || null,
     bookers_included: addon?.bookers_included ?? 0,
     licence_mode: normalizeLicenceMode(s.distribution_licence_mode),
+    require_route_mode: require('./distributionRoutes')
+      .normalizeRequireRouteMode(s.distribution_require_route_mode),
+    medrep_commission_percent: require('./distributionMedRep')
+      .normalizeCommission(s.distribution_medrep_commission_percent, 0) || 0,
+    require_medrep_mode: require('./distributionMedRep')
+      .normalizeRequireMode(s.distribution_require_medrep_mode),
     warn_days: normalizeWarnDays(s.distribution_licence_warn_days ?? 30),
     customer_types: parseCustomerTypes(s.distribution_customer_types),
     doctor_label: String(s.distribution_doctor_label || '').trim() || DEFAULT_DOCTOR_LABEL,
@@ -490,7 +560,10 @@ async function resolveMaster(conn, table, id, field) {
     err.body = { message: err.message, errors: { [field]: [err.message] } };
     throw err;
   }
-  const [rows] = await conn.query(`SELECT id, name${table === 'distribution_areas' ? ', town_id' : ''} FROM ${table} WHERE id = ? LIMIT 1`, [n]);
+  const extra = table === 'distribution_areas' ? ', town_id'
+    : table === 'distribution_towns' ? ', zone_id, block_id'
+      : table === 'distribution_blocks' ? ', zone_id' : '';
+  const [rows] = await conn.query(`SELECT id, name${extra} FROM ${table} WHERE id = ? LIMIT 1`, [n]);
   if (!rows.length) {
     const err = new Error(`The selected ${field} does not exist.`);
     err.status = 422;
@@ -600,12 +673,81 @@ async function prepareDistributionSale(conn, { data, existingInvoice = null }) {
     err.body = { message: err.message, errors: { distribution_area_id: [err.message] } };
     throw err;
   }
+  // Block & Zone snapshot: explicit payload wins, else the town's
+  // assignment, else the existing invoice's (legacy edit forms).
+  // Optional at every level — unassigned is a valid snapshot.
+  const routeSvc = require('./distributionRoutes');
+  const block = await resolveMaster(conn, 'distribution_blocks',
+    data.distribution_block_id !== undefined
+      ? data.distribution_block_id
+      : (town?.block_id ?? existingInvoice?.distribution_block_id ?? null),
+    'distribution_block_id');
+  const zone = await resolveMaster(conn, 'distribution_zones',
+    data.distribution_zone_id !== undefined
+      ? data.distribution_zone_id
+      : (town?.zone_id ?? block?.zone_id ?? existingInvoice?.distribution_zone_id ?? null),
+    'distribution_zone_id');
+  const hierErr = routeSvc.hierarchyError({ townZoneId: zone?.id, block });
+  if (hierErr) {
+    const err = new Error(hierErr);
+    err.status = 422;
+    err.body = { message: err.message, errors: { distribution_block_id: [err.message] } };
+    throw err;
+  }
   const ctx = await distributionContext(conn);
   // Module 5: expired add-on/trial past grace = distribution
   // read-only. New wholesale (distribution) bills pause with a plain
   // message; retail never reaches here, collecting old dues and
   // viewing/export stay allowed, data is never deleted.
   if (ctx.distribution_read_only) throw readOnlyError(ctx);
+  // Require block/zone (Off default): Enforce refuses a wholesale
+  // bill with no block/zone; Warn reports only. Retail never here.
+  const routeGate = routeSvc.routeGateDecision({
+    businessMode: ctx.business_mode, saleType: 'wholesale',
+    mode: ctx.require_route_mode, zoneId: zone?.id, blockId: block?.id,
+  });
+  if (routeGate.blocked) {
+    const missing = routeGate.problems
+      .map((p) => (p === 'block_missing' ? 'block' : 'zone')).join(' and ');
+    const message = `Cannot save this distribution invoice: no ${missing} is set for this customer/town. `
+      + 'Assign the town to a block/zone under Towns, Blocks & Zones, or set '
+      + 'Settings > Distribution > Block/Zone on invoice to Warn or Off.';
+    const err = new Error(message);
+    err.status = 422;
+    err.body = {
+      message, requires_route: true, problems: routeGate.problems,
+      errors: { distribution_block_id: [message] },
+    };
+    throw err;
+  }
+  // Med Rep / Doctor / SPO tags (proposal Module 3): explicit payload
+  // wins, SPO fills rep/doctor/company, update keeps existing tags.
+  // Require rep/doctor (Off default): Enforce refuses a wholesale bill
+  // with no rep/doctor; Warn reports only. Retail never reaches here.
+  const medrepSvc = require('./distributionMedRep');
+  const medrepSettings = await medrepSvc.medrepSettings(conn);
+  const medrepTags = await medrepSvc.resolveSaleTags(conn, {
+    data, existingInvoice, settings: medrepSettings,
+  });
+  const medrepGate = medrepSvc.medrepGateDecision({
+    businessMode: ctx.business_mode, saleType: 'wholesale',
+    mode: medrepSettings.require_mode,
+    medRepId: medrepTags.medRepId, doctorId: medrepTags.doctorId,
+  });
+  if (medrepGate.blocked) {
+    const missing = medrepGate.problems
+      .map((p) => (p === 'med_rep_missing' ? 'med rep' : 'doctor')).join(' and ');
+    const message = `Cannot save this distribution invoice: no ${missing} is selected. `
+      + 'Pick the med rep and doctor on the invoice, or set '
+      + 'Settings > Distribution > Med Rep / Doctor on invoice to Warn or Off.';
+    const err = new Error(message);
+    err.status = 422;
+    err.body = {
+      message, requires_medrep: true, problems: medrepGate.problems,
+      errors: { distribution_med_rep_id: [message] },
+    };
+    throw err;
+  }
   const decision = licenceEnforceDecision({
     businessMode: ctx.business_mode, saleType: 'wholesale',
     licenceMode: ctx.licence_mode, customer, warnDays: ctx.warn_days,
@@ -636,10 +778,107 @@ async function prepareDistributionSale(conn, { data, existingInvoice = null }) {
     override = { authorizingUser: authorizer, problems: decision.problems, status: decision.status };
   }
   return {
-    snapshot: buildInvoiceSnapshot({ customer, town, area, salesman }),
+    snapshot: buildInvoiceSnapshot({
+      customer, town, area, salesman, zone, block,
+      medrepTags: medrepTags.snapshot,
+    }),
     override,
     licence_status: decision.status,
+    route_warnings: routeGate.warned ? routeGate.problems : [],
+    medrep_warnings: medrepGate.warned ? medrepGate.problems : [],
   };
+}
+
+// ---- Principal master sync from product companies/brands ----
+// Products carry their company as brand_id; the principal master
+// (distribution_companies) started empty, so Claims / Principal Excel /
+// scheme company dropdowns showed nothing although every product had a
+// company. Sync: every brand that has products gets a principal of the
+// same name with the brand linked. A principal a person already made
+// under that name (any case) adopts the brand instead of duplicating.
+// Deliberate delete/unlink records an exclusion so sync never resurrects
+// it; manually re-adding/re-linking clears the exclusion.
+const normalizeCompanyName = (v) => String(v || '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+async function recordCompanySyncExclusions(brandIds, conn = pool) {
+  const ids = [...new Set((brandIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  for (const id of ids) {
+    // eslint-disable-next-line no-await-in-loop
+    await conn.query(
+      'INSERT IGNORE INTO distribution_company_sync_exclusions (brand_id) VALUES (?)', [id]);
+  }
+}
+async function clearCompanySyncExclusions(brandIds, conn = pool) {
+  const ids = [...new Set((brandIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  if (!ids.length) return;
+  await conn.query(
+    `DELETE FROM distribution_company_sync_exclusions
+      WHERE brand_id IN (${ids.map(() => '?').join(', ')})`, ids);
+}
+// Manual create/rename to a brand's name is a person re-adding that
+// principal: clear its exclusion so sync links the brand to it.
+async function clearCompanySyncExclusionForName(name, conn = pool) {
+  const wanted = normalizeCompanyName(name);
+  if (!wanted) return;
+  const [brands] = await conn.query('SELECT id, name FROM brands');
+  const ids = brands.filter((b) => normalizeCompanyName(b.name) === wanted)
+    .map((b) => Number(b.id));
+  await clearCompanySyncExclusions(ids, conn);
+}
+
+let principalSyncChain = Promise.resolve();
+function syncPrincipalsFromProductBrands(conn = pool) {
+  const run = async () => {
+    await ensureDistributionSchema().catch(() => {});
+    const [brands] = await conn.query(
+      `SELECT b.id, b.name FROM brands b
+        WHERE EXISTS (SELECT 1 FROM products p WHERE p.brand_id = b.id)
+        ORDER BY b.name`);
+    if (!brands.length) return { created: 0, linked: 0 };
+    const [links] = await conn.query(
+      'SELECT brand_id FROM distribution_company_brands');
+    const linkedBrandIds = new Set(links.map((r) => Number(r.brand_id)));
+    let excluded = new Set();
+    try {
+      const [rows] = await conn.query(
+        'SELECT brand_id FROM distribution_company_sync_exclusions');
+      excluded = new Set(rows.map((r) => Number(r.brand_id)));
+    } catch (_) { /* table not migrated yet: nothing excluded */ }
+    const [companies] = await conn.query(
+      'SELECT id, name FROM distribution_companies ORDER BY id');
+    const companyByName = new Map();
+    for (const c of companies) {
+      const key = normalizeCompanyName(c.name);
+      if (key && !companyByName.has(key)) companyByName.set(key, Number(c.id));
+    }
+    let created = 0;
+    let linked = 0;
+    for (const brand of brands) {
+      const brandId = Number(brand.id);
+      const name = String(brand.name || '').trim();
+      if (!name || linkedBrandIds.has(brandId) || excluded.has(brandId)) continue;
+      let companyId = companyByName.get(normalizeCompanyName(name));
+      if (!companyId) {
+        // eslint-disable-next-line no-await-in-loop
+        const [ins] = await conn.query(
+          'INSERT INTO distribution_companies (name) VALUES (?)', [name.slice(0, 255)]);
+        companyId = Number(ins.insertId);
+        companyByName.set(normalizeCompanyName(name), companyId);
+        created += 1;
+      }
+      // eslint-disable-next-line no-await-in-loop
+      await conn.query(
+        'INSERT IGNORE INTO distribution_company_brands (company_id, brand_id) VALUES (?, ?)',
+        [companyId, brandId]);
+      linkedBrandIds.add(brandId);
+      linked += 1;
+    }
+    return { created, linked };
+  };
+  // Serialize in-process so two dropdown reads cannot race-create the
+  // same principal (company name has no unique constraint).
+  principalSyncChain = principalSyncChain.then(run, run);
+  return principalSyncChain;
 }
 
 module.exports = {
@@ -672,4 +911,8 @@ module.exports = {
   resolveLicencePinAuthorizer,
   prepareDistributionSale,
   assertWholesaleWritable,
+  syncPrincipalsFromProductBrands,
+  recordCompanySyncExclusions,
+  clearCompanySyncExclusions,
+  clearCompanySyncExclusionForName,
 };
