@@ -1546,6 +1546,12 @@ async function buildTaxReturn(from, to, taxScope) {
   const [purchases] = await pool.query(
     `SELECT pi.id, pi.posted_number, pi.invoice_number, pi.posted_date, pi.invoice_amount,
             pi.discount_amount, pi.tax_percentage, pi.tax_amount, pi.total_amount, pi.supplier_id,
+            COALESCE(pi.gst_amount, 0) AS gst_amount,
+            COALESCE(pi.gst_claimable_amount, 0) AS gst_claimable_amount,
+            COALESCE(pi.further_amount, 0) AS further_amount,
+            COALESCE(pi.fed_amount, 0) AS fed_amount,
+            COALESCE(pi.wht_amount, 0) AS wht_amount,
+            COALESCE(pi.advance_tax_amount, 0) AS advance_tax_amount,
             COALESCE(s.name, 'Supplier') AS party_name,
             COALESCE(s.tax_number, '') AS party_tax_number,
             COALESCE(s.tax_status, 'registered') AS party_tax_status
@@ -1557,6 +1563,7 @@ async function buildTaxReturn(from, to, taxScope) {
   const [purchaseReturns] = await pool.query(
     `SELECT pr.id, pr.posted_number, pr.date, pr.gross_total, pr.discount_amount,
             pr.tax_percentage, pr.tax_amount, pr.total, pr.supplier_id,
+            COALESCE(pr.advance_tax_amount, 0) AS advance_tax_amount,
             COALESCE(s.name, 'Supplier') AS party_name,
             COALESCE(s.tax_number, '') AS party_tax_number,
             COALESCE(s.tax_status, 'registered') AS party_tax_status
@@ -1611,8 +1618,16 @@ async function buildTaxReturn(from, to, taxScope) {
   let taxablePurchasesBase = 0, exemptPurchasesBase = 0, inputTaxPaid = 0;
   let taxablePurchasesCount = 0, exemptPurchasesCount = 0;
   for (const p of purchases) {
-    const taxAmt = r2(p.tax_amount), taxPct = r2(p.tax_percentage), total = r2(p.total_amount);
-    const taxableValue = r2(Math.max(0, total - taxAmt));
+    // Input tax = legacy invoice tax + claimable per-item GST.
+    // Taxable base strips every tax component (WHT was withheld, so
+    // it is added back) instead of total - legacy tax only.
+    const taxAmt = r2(r2(p.tax_amount) + r2(p.gst_claimable_amount));
+    const total = r2(p.total_amount);
+    const taxableValue = r2(Math.max(0, total - r2(p.tax_amount) - r2(p.gst_amount)
+      - r2(p.further_amount) - r2(p.fed_amount) - r2(p.advance_tax_amount)
+      + r2(p.wht_amount)));
+    const taxPct = taxableValue > 0 && taxAmt > 0
+      ? r2((taxAmt / taxableValue) * 100) : r2(p.tax_percentage);
     if (taxAmt > 0 || taxPct > 0) {
       taxablePurchasesBase = r2(taxablePurchasesBase + taxableValue);
       inputTaxPaid = r2(inputTaxPaid + taxAmt);
@@ -1629,12 +1644,15 @@ async function buildTaxReturn(from, to, taxScope) {
       party_tax_number: p.party_tax_number || '—',
       party_tax_status: p.party_tax_status || 'registered',
       taxable_amount: taxableValue, tax_percentage: taxPct, tax_amount: taxAmt, invoice_total: total,
+      gst_amount: r2(p.gst_amount), gst_claimable_amount: r2(p.gst_claimable_amount),
+      further_amount: r2(p.further_amount), fed_amount: r2(p.fed_amount),
+      wht_amount: r2(p.wht_amount), advance_tax_amount: r2(p.advance_tax_amount),
     });
   }
   let purchaseReturnsBase = 0, purchaseReturnsTaxReversed = 0;
   for (const pr of purchaseReturns) {
     const taxAmt = r2(pr.tax_amount), taxPct = r2(pr.tax_percentage), total = r2(pr.total);
-    const baseVal = r2(Math.max(0, total - taxAmt));
+    const baseVal = r2(Math.max(0, total - taxAmt - r2(pr.advance_tax_amount)));
     purchaseReturnsBase = r2(purchaseReturnsBase + baseVal);
     purchaseReturnsTaxReversed = r2(purchaseReturnsTaxReversed + taxAmt);
     if (taxScope === 'taxable_only' && taxAmt <= 0 && taxPct <= 0) continue;

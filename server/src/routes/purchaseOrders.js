@@ -384,6 +384,20 @@ router.get('/forecast', requirePerm('purchase-order.generate'), async (req, res,
     const projectedDays = Number(body.projected_days);
     if (!body.projected_days || !Number.isInteger(projectedDays) || projectedDays < 1) errors.projected_days = ['The projected days must be an integer greater than or equal to 1.'];
     if (body.date_from && body.date_to && String(body.date_to) < String(body.date_from)) errors.date_to = ['The date to must be a date after or equal to date from.'];
+    for (const f of ['safety_packs', 'moq_packs']) {
+      if (body[f] !== undefined && body[f] !== ''
+        && (!Number.isInteger(Number(body[f])) || Number(body[f]) < 0)) {
+        errors[f] = [`The ${f.replace('_', ' ')} must be a non-negative integer.`];
+      }
+    }
+    if (body.supplier_id !== undefined && body.supplier_id !== ''
+      && (!Number.isInteger(Number(body.supplier_id)) || Number(body.supplier_id) <= 0)) {
+      errors.supplier_id = ['The supplier id must be a positive integer.'];
+    }
+    if (body.brand_id !== undefined && body.brand_id !== ''
+      && (!Number.isInteger(Number(body.brand_id)) || Number(body.brand_id) <= 0)) {
+      errors.brand_id = ['The brand id must be a positive integer.'];
+    }
     if (Object.keys(errors).length) return validationError(res, errors);
     const from = String(body.date_from).slice(0, 10);
     const to = String(body.date_to).slice(0, 10);
@@ -405,13 +419,13 @@ router.get('/forecast', requirePerm('purchase-order.generate'), async (req, res,
       `SELECT sii.product_id, SUM(sii.quantity + COALESCE(sii.bonus, 0)) AS units_sold_raw,
               MAX(si.date) AS last_sold_date_in_range
        FROM sale_invoice_items sii JOIN sale_invoices si ON si.id = sii.sale_invoice_id
-       WHERE si.date BETWEEN ? AND ? AND (si.status IS NULL OR si.status != 'reversed')
-       GROUP BY sii.product_id`, [from, to]);
+       WHERE si.date >= ? AND si.date <= ? AND (si.status IS NULL OR si.status != 'reversed')
+       GROUP BY sii.product_id`, [from, `${to} 23:59:59`]);
     const [retRows] = await pool.query(
       `SELECT sri.product_id, SUM(sri.unit_return_quantity) AS units_returned
        FROM sale_return_items sri JOIN sale_returns sr ON sr.id = sri.sale_return_id
-       WHERE sr.date BETWEEN ? AND ?
-       GROUP BY sri.product_id`, [from, to]);
+       WHERE sr.date >= ? AND sr.date <= ?
+       GROUP BY sri.product_id`, [from, `${to} 23:59:59`]);
     const returnedByProduct = new Map(retRows.map((r) => [Number(r.product_id), Number(r.units_returned)]));
     const soldByProduct = new Map();
     for (const r of saleRows) {
@@ -422,7 +436,11 @@ router.get('/forecast', requirePerm('purchase-order.generate'), async (req, res,
     const productFilter = (alias) => {
       const conds = [];
       const params = [];
-      if (supplierId) { conds.push(`${alias}.supplier_id = ?`); params.push(supplierId); }
+      if (supplierId) {
+        conds.push(`(${alias}.supplier_id = ? OR EXISTS (SELECT 1 FROM product_suppliers psf
+          WHERE psf.product_id = ${alias}.id AND psf.supplier_id = ?))`);
+        params.push(supplierId, supplierId);
+      }
       if (brandIds.length) { conds.push(`${alias}.brand_id IN (${brandIds.map(() => '?').join(',')})`); params.push(...brandIds); }
       return { conds, params };
     };
@@ -434,7 +452,8 @@ router.get('/forecast', requirePerm('purchase-order.generate'), async (req, res,
       const [rows] = await pool.query(
         `SELECT p.id AS product_id, p.product_code, p.name AS product_name, p.pack_size AS product_pack_size,
                 p.quantity AS current_stock_units, p.unit_purchase_price, p.pack_purchase_price,
-                p.unit_sale_price, p.brand_id, p.supplier_id, b.name AS brand_name, s.name AS supplier_name
+                p.unit_sale_price, p.brand_id, p.supplier_id, p.avg_price, b.name AS brand_name, s.name AS supplier_name,
+                (SELECT ps.last_purchase_price FROM product_suppliers ps WHERE ps.product_id = p.id ${supplierId ? `AND ps.supplier_id = ${Number(supplierId)}` : ''} ORDER BY ps.is_preferred DESC, ps.id LIMIT 1) AS supplier_last_price
          FROM products p LEFT JOIN brands b ON b.id = p.brand_id LEFT JOIN suppliers s ON s.id = p.supplier_id
          WHERE p.id IN (${soldIds.map(() => '?').join(',')}) ${conds.length ? 'AND ' + conds.join(' AND ') : ''}
          ORDER BY CASE p.id ${soldIds.map((_, i) => `WHEN ? THEN ${i}`).join(' ')} ELSE ${soldIds.length} END`,
@@ -450,13 +469,14 @@ router.get('/forecast', requirePerm('purchase-order.generate'), async (req, res,
     const [demandRows] = await pool.query(
       `SELECT p.id AS product_id, p.product_code, p.name AS product_name, p.pack_size AS product_pack_size,
               p.quantity AS current_stock_units, p.unit_purchase_price, p.pack_purchase_price,
-              p.unit_sale_price, p.brand_id, p.supplier_id, b.name AS brand_name, s.name AS supplier_name,
+              p.unit_sale_price, p.brand_id, p.supplier_id, p.avg_price, b.name AS brand_name, s.name AS supplier_name,
+              (SELECT ps.last_purchase_price FROM product_suppliers ps WHERE ps.product_id = p.id ${supplierId ? `AND ps.supplier_id = ${Number(supplierId)}` : ''} ORDER BY ps.is_preferred DESC, ps.id LIMIT 1) AS supplier_last_price,
               SUM(ud.requested_quantity) AS units_sold, MAX(ud.created_at) AS last_sold_date, 1 AS is_user_demand
        FROM user_demands ud JOIN products p ON p.id = ud.product_id
        LEFT JOIN brands b ON b.id = p.brand_id LEFT JOIN suppliers s ON s.id = p.supplier_id
        WHERE ud.status = 'pending' ${dConds.length ? 'AND ' + dConds.join(' AND ') : ''}
        GROUP BY p.id, p.product_code, p.name, p.pack_size, p.quantity, p.unit_purchase_price,
-                p.pack_purchase_price, p.unit_sale_price, p.brand_id, p.supplier_id, b.name, s.name`,
+                p.pack_purchase_price, p.unit_sale_price, p.brand_id, p.supplier_id, p.avg_price, b.name, s.name`,
       dParams);
     const [demandInfoRows] = await pool.query(
       `SELECT ud.product_id, GROUP_CONCAT(DISTINCT COALESCE(c.name, ud.requested_name)) AS customer_names,
@@ -470,7 +490,7 @@ router.get('/forecast', requirePerm('purchase-order.generate'), async (req, res,
       `SELECT pri.product_id, SUM(pri.return_unit_quantity) AS returned_units, MAX(pr.date) AS last_purchase_return_date
        FROM purchase_return_items pri JOIN purchase_returns pr ON pr.id = pri.purchase_return_id
        WHERE pr.date >= ? AND pr.date <= ?
-       GROUP BY pri.product_id`, [from, to]);
+       GROUP BY pri.product_id`, [from, `${to} 23:59:59`]);
     const purchaseRetByProduct = new Map(purchaseRetRows.map((r) => [Number(r.product_id), r]));
 
     const seen = new Set();
@@ -485,6 +505,37 @@ router.get('/forecast', requirePerm('purchase-order.generate'), async (req, res,
       merged.push({ ...r, units_sold: Number(r.units_sold), is_user_demand: 1 });
     }
 
+    // Open PO still-to-receive units (ordered + bonus - received on
+    // linked non-reversed purchase invoices) are already coming:
+    // deduct them so the forecast does not double-order.
+    const onOrderByProduct = new Map();
+    if (merged.length) {
+      const ids = merged.map((r) => Number(r.product_id));
+      const [poRows] = await pool.query(
+        `SELECT poi.product_id,
+                SUM(COALESCE(poi.ordered_quantity, 0) + COALESCE(poi.unit_bonus, 0)) AS ordered_units
+         FROM purchase_order_items poi
+         JOIN purchase_orders po ON po.id = poi.purchase_order_id
+         WHERE po.status IN ('ordered', 'partially_received')
+           AND poi.product_id IN (${ids.map(() => '?').join(',')})
+         GROUP BY poi.product_id`, ids).catch(() => [[]]);
+      const [recvRows] = await pool.query(
+        `SELECT pii.product_id,
+                SUM(COALESCE(pii.unit_quantity, 0) + COALESCE(pii.unit_bonus, 0)) AS received_units
+         FROM purchase_invoice_items pii
+         JOIN purchase_invoices pi ON pi.id = pii.purchase_invoice_id
+         JOIN purchase_orders po ON po.id = pi.purchase_order_id
+         WHERE po.status IN ('ordered', 'partially_received')
+           AND (pi.status IS NULL OR pi.status != 'reversed')
+           AND pii.product_id IN (${ids.map(() => '?').join(',')})
+         GROUP BY pii.product_id`, ids).catch(() => [[]]);
+      const recv = new Map(recvRows.map((r) => [Number(r.product_id), Number(r.received_units || 0)]));
+      for (const r of poRows) {
+        onOrderByProduct.set(Number(r.product_id),
+          Math.max(0, Number(r.ordered_units || 0) - (recv.get(Number(r.product_id)) || 0)));
+      }
+    }
+
     const items = merged.map((row) => {
       const packSize = Math.max(1, Number(row.product_pack_size || 0));
       const unitsSold = Number(row.units_sold || 0);
@@ -492,13 +543,20 @@ router.get('/forecast', requirePerm('purchase-order.generate'), async (req, res,
       const projUnits = dailyUnits * proj;
       const stockUnits = Number(row.current_stock_units || 0);
       const safetyUnits = safetyPacks * packSize;
-      const endingUnits = stockUnits - projUnits;
+      const onOrderUnits = onOrderByProduct.get(Number(row.product_id)) || 0;
+      const endingUnits = stockUnits + onOrderUnits - projUnits;
       const dueUnits = Math.max(0, safetyUnits - endingUnits);
       let suggested = Math.ceil(dueUnits / packSize);
       if (suggested > 0 && moqPacks > 0) suggested = Math.max(suggested, moqPacks);
-      const ppu = Number(row.unit_purchase_price || 0);
-      const ppp = Number(row.pack_purchase_price || 0);
-      const packPrice = ppp > 0 ? ppp : (ppu > 0 ? ppu * packSize : 0);
+      // One consistent cost: landed average, else this supplier's last
+      // price, else product unit price, else pack price / pack size.
+      const unitCost = Number(row.avg_price || 0) > 0 ? Number(row.avg_price)
+        : Number(row.supplier_last_price || 0) > 0 ? Number(row.supplier_last_price)
+        : Number(row.unit_purchase_price || 0) > 0 ? Number(row.unit_purchase_price)
+        : Number(row.pack_purchase_price || 0) > 0 ? Number(row.pack_purchase_price) / packSize : 0;
+      const ppu = r2(unitCost);
+      const packPrice = r2(unitCost * packSize);
+      const ppp = packPrice;
       const demandInfo = demandInfoByProduct.get(Number(row.product_id));
       const returnInfo = purchaseRetByProduct.get(Number(row.product_id));
       const isUserDemand = Number(row.is_user_demand) === 1 || !!demandInfo;
@@ -513,12 +571,13 @@ router.get('/forecast', requirePerm('purchase-order.generate'), async (req, res,
         pack_size: packSize,
         units_sold: unitsSold,
         current_stock_units: stockUnits,
+        on_order_units: onOrderUnits,
         projected_days: proj,
         suggested_packs: suggested,
         suggested_units: suggested * packSize,
         pack_price: r2(packPrice),
         pack_purchase_price: ppp,
-        last_sold_date: row.last_sold_date ? String(row.last_sold_date).slice(0, 10) : null,
+        last_sold_date: row.last_sold_date ? (row.last_sold_date instanceof Date ? row.last_sold_date.toISOString().slice(0, 10) : String(row.last_sold_date).slice(0, 10)) : null,
         unit_purchase_price: ppu,
         unit_sale_price: row.unit_sale_price,
         is_user_demand: isUserDemand ? 1 : 0,
@@ -526,7 +585,7 @@ router.get('/forecast', requirePerm('purchase-order.generate'), async (req, res,
         user_demand_quantity: demandInfo ? Number(demandInfo.demand_quantity) : 0,
         has_purchase_return: returnInfo ? 1 : 0,
         purchase_return_units: returnInfo ? Number(returnInfo.returned_units) : 0,
-        last_purchase_return_date: returnInfo ? String(returnInfo.last_purchase_return_date).slice(0, 10) : null,
+        last_purchase_return_date: returnInfo ? (returnInfo.last_purchase_return_date instanceof Date ? returnInfo.last_purchase_return_date.toISOString().slice(0, 10) : String(returnInfo.last_purchase_return_date).slice(0, 10)) : null,
         policy: {
           daily_units: Math.round(dailyUnits * 10000) / 10000,
           proj_units: r2(projUnits),

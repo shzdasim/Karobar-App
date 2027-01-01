@@ -215,6 +215,17 @@ router.post('/', requirePerm('payment.create'), async (req, res, next) => {
     // via SQL, never through this endpoint, so it is not in the list.
     if (data.payment_method && !['cash', 'card', 'bank_transfer', 'cheque', 'mobile_wallet', 'other'].includes(data.payment_method)) errors.payment_method = ['The selected payment method is invalid.'];
     if (data.cheque_status && !['pending', 'deposited', 'cleared'].includes(data.cheque_status)) errors.cheque_status = ['The selected cheque status is invalid.'];
+    if (data.payment_method === 'cheque') {
+      if (!String(data.cheque_number ?? data.reference ?? '').trim()) errors.cheque_number = ['Enter the cheque number.'];
+      if (!String(data.bank_name || '').trim()) errors.bank_name = ['Enter the bank name on the cheque.'];
+      if (!data.cheque_date || !isCalendarDate(String(data.cheque_date).slice(0, 10))) errors.cheque_date = ['Enter a correct cheque date.'];
+      else if (String(data.cheque_date).slice(0, 10) > new Date().toISOString().slice(0, 10)
+        && ['cleared', 'deposited'].includes(data.cheque_status)) {
+        errors.cheque_status = ['A future-dated cheque cannot be deposited or cleared yet.'];
+      }
+    } else if (data.cheque_status) {
+      errors.cheque_status = ['Cheque status is only valid for cheque payments.'];
+    }
     if (Array.isArray(data.allocations)) {
       data.allocations.forEach((a, i) => {
         if (!a || !a.invoice_id) errors[`allocations.${i}.invoice_id`] = ['The allocations.' + i + '.invoice id field is required.'];

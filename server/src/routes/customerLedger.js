@@ -959,6 +959,8 @@ router.post('/settle-invoice', requirePerm('customer-ledger.update'), async (req
           account_id: data.account_id || null,
           cheque_status: data.cheque_status ?? null,
           cheque_date: data.cheque_date ? String(data.cheque_date).slice(0, 10) : null,
+          cheque_number: data.cheque_number ?? null,
+          bank_name: data.bank_name ?? null,
           reference: 'Inv #' + postedNumber,
           notes: 'Settled Sale Invoice ' + postedNumber,
           allocations: [{ invoice_id: invoice.id, amount: cashToPay }],

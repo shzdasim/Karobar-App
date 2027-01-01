@@ -58,6 +58,14 @@ router.get('/:id/print', requireSignedOrBearer((req) => purchasePrintScope(req.p
         enteredByName = userRows[0]?.name || '';
       } catch (_) { enteredByName = ''; }
     }
+    // Print summary must reconcile: Gross - item discount - bill
+    // discount + taxes = total. Item discount is what the rows gave
+    // up (qty x price - sub_total), not zero.
+    const printItemDiscount = Math.round((inv.items || []).reduce((sum, it) => {
+      const qty = Number(it.unit_quantity ?? it.quantity ?? 0);
+      const price = Number(it.unit_purchase_price ?? 0);
+      return sum + Math.max(0, qty * price - Number(it.sub_total ?? qty * price));
+    }, 0) * 100) / 100;
     const doc = {
       kind: 'purchase_invoice',
       title: 'PURCHASE INVOICE',
@@ -73,11 +81,12 @@ router.get('/:id/print', requireSignedOrBearer((req) => purchasePrintScope(req.p
       refValue: inv.invoice_number || '',
       ref2Label: 'PO Ref',
       ref2Value: inv.purchase_order?.order_number || (inv.purchase_order_id ? `PO-${inv.purchase_order_id}` : ''),
-      gross: Number(inv.total_amount || 0) + Number(inv.discount_amount || 0)
+      gross: Math.round((Number(inv.total_amount || 0) + Number(inv.discount_amount || 0)
         - Number(inv.tax_amount || 0) - Number(inv.advance_tax_amount || 0)
         - Number(inv.gst_amount || 0) - Number(inv.further_amount || 0)
-        - Number(inv.fed_amount || 0) + Number(inv.wht_amount || 0),
-      itemDiscount: 0,
+        - Number(inv.fed_amount || 0) + Number(inv.wht_amount || 0)
+        + printItemDiscount) * 100) / 100,
+      itemDiscount: printItemDiscount,
       billDiscount: Number(inv.discount_amount || 0),
       tax: Number(inv.tax_amount || 0),
       taxPct: Number(inv.tax_percentage || 0),
@@ -1013,7 +1022,7 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
         batch: g.source.batch ?? null,
         expiry: g.source.expiry ?? null,
         pack_size: g.source.pack_size ?? null,
-        pricing: g.source,
+        pricing: (data.update_product_sale_prices === false || data.update_sale_prices === false) ? { ...g.source, pack_sale_price: null, unit_sale_price: null, whole_sale_pack_price: null, whole_sale_unit_price: null } : g.source,
         storage_location_id: g.source.storage_location_id ?? null,
         rack: g.source.rack ?? null,
       })));
@@ -1252,7 +1261,7 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
           batch: source.batch ?? null,
           expiry: source.expiry ?? null,
           pack_size: source.pack_size ?? null,
-          pricing: newGroup ? source : null,
+          pricing: newGroup ? ((data.update_product_sale_prices === false || data.update_sale_prices === false) ? { ...source, pack_sale_price: null, unit_sale_price: null, whole_sale_pack_price: null, whole_sale_unit_price: null } : source) : null,
           storage_location_id: source.storage_location_id ?? null,
           rack: source.rack ?? null,
         });

@@ -189,6 +189,10 @@ function validateEmployeeBody(req, res, isUpdate, existingId) {
   num('default_allowances', 0);
   num('hourly_overtime_rate', 0);
   num('commission_rate', 0);
+  if (['net_sales_percent', 'gross_profit_percent'].includes(String(body.commission_type || ''))
+    && body.commission_rate !== undefined && Number(body.commission_rate) > 100) {
+    errors.commission_rate = ['Commission percentage cannot be more than 100.'];
+  }
   num('monthly_sales_target', 0);
   num('target_bonus_amount', 0);
   str('bank_name', 120);
@@ -216,12 +220,12 @@ async function calculateEmployeeCommission(conn, employee, fromDate, toDate) {
       `SELECT id, gross_amount, discount_amount, item_discount, tax_amount, total, advance_tax_amount, advance_tax_mode FROM sale_invoices
         WHERE date BETWEEN ? AND ? AND (status IS NULL OR status != 'reversed')
           AND (salesman_id = ? OR (salesman_id IS NULL AND user_id = ?))`,
-      [from, to, employee.id, employee.user_id]);
+      [from, `${to} 23:59:59`, employee.id, employee.user_id]);
   } else {
     [invRows] = await conn.query(
       `SELECT id, gross_amount, discount_amount, item_discount, tax_amount, total, advance_tax_amount, advance_tax_mode FROM sale_invoices
         WHERE date BETWEEN ? AND ? AND (status IS NULL OR status != 'reversed') AND salesman_id = ?`,
-      [from, to, employee.id]);
+      [from, `${to} 23:59:59`, employee.id]);
   }
   const invoicesCount = invRows.length;
   let grossSales = r2(invRows.reduce((s, i) => s + toNum(i.gross_amount), 0));
@@ -238,17 +242,26 @@ async function calculateEmployeeCommission(conn, employee, fromDate, toDate) {
       `SELECT COALESCE(SUM(COALESCE(sii.cost_price_snapshot, p.avg_price, p.unit_purchase_price, 0) * (COALESCE(sii.quantity, 0) + COALESCE(sii.bonus, 0))), 0) AS total_cogs
        FROM sale_invoice_items sii LEFT JOIN products p ON p.id = sii.product_id
        WHERE sii.sale_invoice_id IN (${placeholders})`, ids);
+    // Returns claw back only in the period they are dated in: a
+    // future return must not reduce a past month's commission.
     const [retRows] = await conn.query(
-      `SELECT COALESCE(SUM(COALESCE(sr.gross_total, sr.total, 0)), 0) AS gross_ret,
+      `SELECT sr.sale_invoice_id,
+              COALESCE(SUM(COALESCE(sr.gross_total, sr.total, 0)), 0) AS gross_ret,
               COALESCE(SUM(GREATEST(0, COALESCE(sr.gross_total, sr.total, 0) - COALESCE(sr.discount_amount, 0))), 0) AS net_ret
-       FROM sale_returns sr WHERE sr.sale_invoice_id IN (${placeholders})`, ids);
+       FROM sale_returns sr WHERE sr.sale_invoice_id IN (${placeholders})
+         AND sr.date >= ? AND sr.date <= ?
+       GROUP BY sr.sale_invoice_id`, [...ids, from, `${to} 23:59:59`]);
+    const grossRet = retRows.reduce((sum, r) => sum + toNum(r.gross_ret), 0);
+    const netRet = retRows.reduce((sum, r) => sum + toNum(r.net_ret), 0);
+    const retByInvoice = new Map(retRows.map((r) => [Number(r.sale_invoice_id), toNum(r.net_ret)]));
     const [[retCogsRow]] = await conn.query(
       `SELECT COALESCE(SUM(COALESCE(sri.cost_price_snapshot, p.avg_price, p.unit_purchase_price, 0) * COALESCE(sri.unit_return_quantity, 0)), 0) AS ret_cogs
        FROM sale_return_items sri JOIN sale_returns sr ON sr.id = sri.sale_return_id
        LEFT JOIN products p ON p.id = sri.product_id
-       WHERE sr.sale_invoice_id IN (${placeholders})`, ids);
-    grossSales = r2(Math.max(0, grossSales - toNum(retRows[0]?.gross_ret)));
-    netSales = r2(Math.max(0, netSales - toNum(retRows[0]?.net_ret)));
+       WHERE sr.sale_invoice_id IN (${placeholders})
+         AND sr.date >= ? AND sr.date <= ?`, [...ids, from, `${to} 23:59:59`]);
+    grossSales = r2(Math.max(0, grossSales - grossRet));
+    netSales = r2(Math.max(0, netSales - netRet));
     cogsTotal = r2(Math.max(0, toNum(cogsRow?.total_cogs) - toNum(retCogsRow?.ret_cogs)));
   }
   const grossProfit = r2(Math.max(0, netSales - cogsTotal));
@@ -257,7 +270,16 @@ async function calculateEmployeeCommission(conn, employee, fromDate, toDate) {
   let earnedCommission = 0;
   if (commType === 'net_sales_percent' && commRate > 0) earnedCommission = r2(netSales * commRate / 100);
   else if (commType === 'gross_profit_percent' && commRate > 0) earnedCommission = r2(grossProfit * commRate / 100);
-  else if (commType === 'fixed_per_invoice' && commRate > 0) earnedCommission = r2(invoicesCount * commRate);
+  else if (commType === 'fixed_per_invoice' && commRate > 0) {
+    const billable = invRows.filter((i) => {
+      const invNet = Math.max(0, toNum(i.total) - toNum(i.tax_amount)
+        - (i.advance_tax_mode === 'charge' ? toNum(i.advance_tax_amount) : 0));
+      const returned = typeof retByInvoice !== 'undefined'
+        ? (retByInvoice.get(Number(i.id)) || 0) : 0;
+      return invNet <= 0 || returned < invNet - 0.009;
+    }).length;
+    earnedCommission = r2(billable * commRate);
+  }
   const target = Math.max(0, toNum(employee.monthly_sales_target));
   const targetBonusConfig = Math.max(0, toNum(employee.target_bonus_amount));
   const targetAchieved = target > 0 && netSales >= target;

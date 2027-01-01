@@ -388,7 +388,7 @@ async function getGeneralLedger(conn, filters) {
        LEFT JOIN users u ON u.id = je.created_by
        LEFT JOIN accounts a ON a.id = je.account_id
        WHERE je.entry_date BETWEEN ? AND ? ORDER BY je.entry_date DESC, je.id DESC`,
-      [from, to]
+      [from, endOfDayStr(to)]
     );
     for (const je of jes) {
       const [lines] = await conn.query(
@@ -428,11 +428,15 @@ async function getGeneralLedger(conn, filters) {
        LEFT JOIN customers c ON c.id = si.customer_id
        WHERE si.date BETWEEN ? AND ? AND (si.status IS NULL OR si.status != 'reversed')
        ORDER BY si.date DESC, si.id DESC LIMIT 150`,
-      [from, to]
+      [from, endOfDayStr(to)]
     );
     for (const s of sales) {
-      const total = r2(s.total), tax = r2(s.tax_amount), disc = r2(s.discount_amount);
-      const gross = r2(s.gross_amount !== null && s.gross_amount !== undefined ? s.gross_amount : (total - tax + disc));
+      const total = r2(s.total), tax = r2(s.tax_amount), billDisc = r2(s.discount_amount);
+      const advCharge = String(s.advance_tax_mode || '') === 'charge' ? r2(s.advance_tax_amount) : 0;
+      const gross = r2(s.gross_amount !== null && s.gross_amount !== undefined ? s.gross_amount : (total - tax - advCharge + billDisc));
+      // Item discount is inside gross: gross - item - bill + tax + adv = total.
+      const itemDisc = r2(Math.max(0, gross - (total - tax - advCharge + billDisc)));
+      const disc = r2(billDisc + itemDisc);
       const rawReceived = (s.invoice_type || 'debit') === 'debit' && num(s.total_receive) <= 0 ? total : r2(s.total_receive);
       const received = Math.min(total, rawReceived);
       const excessRecv = r2(Math.max(0, rawReceived - total));
@@ -440,9 +444,10 @@ async function getGeneralLedger(conn, filters) {
       const lines = [];
       if (rawReceived > 0) lines.push({ account_code: '1010', account_name: 'Cash & Bank Equivalents', description: 'Payment received on sale', debit: rawReceived, credit: 0 });
       if (arPortion > 0) lines.push({ account_code: '1200', account_name: 'Accounts Receivable', description: s.customer_name || 'Customer Receivable', debit: arPortion, credit: 0 });
-      if (disc > 0) lines.push({ account_code: '4300', account_name: 'Sales Discounts Allowed', description: 'Invoice discount', debit: disc, credit: 0 });
-      lines.push({ account_code: s.sale_type === 'wholesale' ? '4120' : '4110', account_name: s.sale_type === 'wholesale' ? 'Wholesale Sales Revenue' : 'Retail Sales Revenue', description: `${String(s.sale_type || 'retail')[0].toUpperCase()}${String(s.sale_type || 'retail').slice(1)} sale`, debit: 0, credit: r2(total + disc - tax) });
+      if (disc > 0) lines.push({ account_code: '4300', account_name: 'Sales Discounts Allowed', description: itemDisc > 0 ? 'Item + invoice discount' : 'Invoice discount', debit: disc, credit: 0 });
+      lines.push({ account_code: s.sale_type === 'wholesale' ? '4120' : '4110', account_name: s.sale_type === 'wholesale' ? 'Wholesale Sales Revenue' : 'Retail Sales Revenue', description: `${String(s.sale_type || 'retail')[0].toUpperCase()}${String(s.sale_type || 'retail').slice(1)} sale`, debit: 0, credit: gross });
       if (tax > 0) lines.push({ account_code: '2200', account_name: 'Output Tax Payable (GST/VAT)', description: `Output tax (${s.tax_percentage}%)`, debit: 0, credit: tax });
+      if (advCharge > 0) lines.push({ account_code: '2210', account_name: 'Advance Tax Payable', description: 'Advance tax charged on sale', debit: 0, credit: advCharge });
       if (excessRecv > 0) lines.push({ account_code: '1200', account_name: 'Accounts Receivable', description: `${s.customer_name || 'Customer'} (Excess payment credited to ledger)`, debit: 0, credit: excessRecv });
       const sumDr = r2(lines.reduce((a, l) => a + l.debit, 0));
       entries.push({
@@ -464,7 +469,7 @@ async function getGeneralLedger(conn, filters) {
        LEFT JOIN suppliers s ON s.id = pi.supplier_id
        WHERE pi.posted_date BETWEEN ? AND ? AND (pi.status IS NULL OR pi.status != 'reversed')
        ORDER BY pi.posted_date DESC, pi.id DESC LIMIT 150`,
-      [from, to]
+      [from, endOfDayStr(to)]
     );
     for (const p of purchases) {
       const total = r2(p.total_amount), tax = r2(p.tax_amount);
@@ -512,7 +517,7 @@ async function getGeneralLedger(conn, filters) {
        LEFT JOIN expense_categories ec ON ec.id = e.expense_category_id
        WHERE e.date BETWEEN ? AND ? AND e.deleted_at IS NULL
        ORDER BY e.date DESC, e.id DESC LIMIT 100`,
-      [from, to]
+      [from, endOfDayStr(to)]
     );
     for (const exp of expenses) {
       const amt = r2(exp.amount);
@@ -812,23 +817,30 @@ async function computeOperationalMetrics(conn, from, to, memo) {
 
   const [[periodSales]] = await conn.query(
     `SELECT SUM(COALESCE(gross_amount, total - COALESCE(tax_amount, 0) + COALESCE(discount_amount, 0))) AS gross_sales,
-            SUM(COALESCE(discount_amount, 0)) AS discount_amount,
+            SUM(COALESCE(discount_amount, 0) + CASE WHEN gross_amount IS NULL THEN 0
+              WHEN gross_amount - (total - COALESCE(tax_amount, 0)
+                - CASE WHEN advance_tax_mode = 'charge' THEN COALESCE(advance_tax_amount, 0) ELSE 0 END
+                + COALESCE(discount_amount, 0)) > 0
+              THEN gross_amount - (total - COALESCE(tax_amount, 0)
+                - CASE WHEN advance_tax_mode = 'charge' THEN COALESCE(advance_tax_amount, 0) ELSE 0 END
+                + COALESCE(discount_amount, 0))
+              ELSE 0 END) AS discount_amount,
             SUM(COALESCE(tax_amount, 0)) AS tax_amount,
             SUM(COALESCE(total, 0)) AS net_total
      FROM sale_invoices WHERE date BETWEEN ? AND ? AND (status IS NULL OR status != 'reversed')`,
-    [from, to]
+    [from, endOfDayStr(to)]
   );
   const [[periodSaleReturns]] = await conn.query(
     `SELECT SUM(COALESCE(total, 0) - COALESCE(tax_amount, 0)) AS net_returns,
             SUM(COALESCE(tax_amount, 0)) AS tax_amount,
             SUM(COALESCE(total, 0)) AS total_returns
      FROM sale_returns WHERE date BETWEEN ? AND ?`,
-    [from, to]
+    [from, endOfDayStr(to)]
   );
   const [[periodPurchases]] = await conn.query(
     `SELECT SUM(COALESCE(tax_amount, 0) + COALESCE(gst_claimable_amount, 0)) AS tax_amount, SUM(COALESCE(total_amount, 0)) AS total_amount
      FROM purchase_invoices WHERE posted_date BETWEEN ? AND ? AND (status IS NULL OR status != 'reversed')`,
-    [from, to]
+    [from, endOfDayStr(to)]
   );
   const [[periodPurchaseReturnTax]] = await conn.query(
     'SELECT COALESCE(SUM(COALESCE(tax_amount, 0)), 0) AS v FROM purchase_returns WHERE date BETWEEN ? AND ?',
@@ -841,7 +853,7 @@ async function computeOperationalMetrics(conn, from, to, memo) {
      JOIN sale_invoices si ON si.id = sii.sale_invoice_id
      JOIN products p ON p.id = sii.product_id
      WHERE si.date BETWEEN ? AND ? AND (si.status IS NULL OR si.status != 'reversed')`,
-    [from, to]
+    [from, endOfDayStr(to)]
   );
   const [[cogsReturns]] = await conn.query(
     `SELECT COALESCE(SUM(COALESCE(sri.unit_return_quantity, 0) * COALESCE(sri.cost_price_snapshot, CASE WHEN p.avg_price IS NULL OR p.avg_price = 0 THEN COALESCE(p.unit_purchase_price, 0) ELSE p.avg_price END)), 0) AS v
@@ -849,7 +861,7 @@ async function computeOperationalMetrics(conn, from, to, memo) {
      JOIN sale_returns sr ON sr.id = sri.sale_return_id
      JOIN products p ON p.id = sri.product_id
      WHERE sr.date BETWEEN ? AND ?`,
-    [from, to]
+    [from, endOfDayStr(to)]
   );
   const periodCogs = r2(Math.max(0, num(cogsSales.v) - num(cogsReturns.v)));
 
@@ -862,7 +874,7 @@ async function computeOperationalMetrics(conn, from, to, memo) {
        JOIN expense_categories ec ON ec.id = e.expense_category_id
        WHERE e.date BETWEEN ? AND ? AND e.deleted_at IS NULL
          AND ec.code IN ('stock_disposal_writeoff', 'stock_shrinkage_writeoff')`,
-      [from, to]
+      [from, endOfDayStr(to)]
     );
     periodShrinkage = r2(Math.max(0, num(shrink.v)));
   }
@@ -874,7 +886,7 @@ async function computeOperationalMetrics(conn, from, to, memo) {
        LEFT JOIN expense_categories ec ON ec.id = e.expense_category_id
        WHERE e.date BETWEEN ? AND ? AND e.deleted_at IS NULL
          AND (ec.code IS NULL OR ec.code NOT IN ('stock_disposal_writeoff', 'stock_shrinkage_writeoff'))`,
-      [from, to]
+      [from, endOfDayStr(to)]
     );
     periodExpenses = r2(num(exp.v));
   }
@@ -1079,7 +1091,7 @@ async function getCashFlowStatement(conn, from, to, ops) {
   const [[rawSales]] = await conn.query(
     `SELECT COALESCE(SUM(CASE WHEN COALESCE(invoice_type, 'debit') = 'debit' AND COALESCE(total_receive, 0) <= 0 THEN COALESCE(total, 0) ELSE COALESCE(total_receive, 0) END - ${loyaltyExpr} - ${insurerExpr}), 0) AS v
      FROM sale_invoices WHERE date BETWEEN ? AND ? AND (status IS NULL OR status != 'reversed')`,
-    [from, to]
+    [from, endOfDayStr(to)]
   );
   let allocatedOnSales = 0;
   if (await tableExists(conn, 'payment_allocations')) {
@@ -1088,7 +1100,7 @@ async function getCashFlowStatement(conn, from, to, ops) {
        JOIN sale_invoices si ON si.id = pa.invoice_id AND pa.invoice_type = 'sale_invoice'
        JOIN payments p ON p.id = pa.payment_id
        WHERE si.date BETWEEN ? AND ? AND (si.status IS NULL OR si.status != 'reversed') AND p.status = 'posted'`,
-      [from, to]
+      [from, endOfDayStr(to)]
     );
     allocatedOnSales = num(a.v);
   }
@@ -1107,7 +1119,7 @@ async function getCashFlowStatement(conn, from, to, ops) {
   const [[rawPurch]] = await conn.query(
     `SELECT COALESCE(SUM(COALESCE(total_paid, 0)), 0) AS v FROM purchase_invoices
      WHERE posted_date BETWEEN ? AND ? AND (status IS NULL OR status != 'reversed')`,
-    [from, to]
+    [from, endOfDayStr(to)]
   );
   let allocatedOnPurch = 0;
   if (await tableExists(conn, 'payment_allocations')) {
@@ -1116,7 +1128,7 @@ async function getCashFlowStatement(conn, from, to, ops) {
        JOIN purchase_invoices pi ON pi.id = pa.invoice_id AND pa.invoice_type = 'purchase_invoice'
        JOIN payments p ON p.id = pa.payment_id
        WHERE pi.posted_date BETWEEN ? AND ? AND (pi.status IS NULL OR pi.status != 'reversed') AND p.status = 'posted'`,
-      [from, to]
+      [from, endOfDayStr(to)]
     );
     allocatedOnPurch = num(a.v);
   }
@@ -1138,7 +1150,7 @@ async function getCashFlowStatement(conn, from, to, ops) {
   const [[srRefunds]] = await conn.query(
     `SELECT COALESCE(SUM(COALESCE(total, 0) - ${claimReductionExpr} - ${loyaltyRestoreExpr}), 0) AS v
      FROM sale_returns WHERE date BETWEEN ? AND ? AND settlement_mode = 'cash_refund'`,
-    [from, to]
+    [from, endOfDayStr(to)]
   );
   // Insurance claim payments are operating cash in (the insurer share
   // excluded from cash_from_sales above); advance-tax deposits are
@@ -1170,7 +1182,7 @@ async function getCashFlowStatement(conn, from, to, ops) {
        LEFT JOIN expense_categories ec ON ec.id = e.expense_category_id
        WHERE e.date BETWEEN ? AND ? AND e.deleted_at IS NULL
          AND (ec.code IS NULL OR ec.code NOT IN ('stock_disposal_writeoff', 'stock_shrinkage_writeoff'))`,
-      [from, to]
+      [from, endOfDayStr(to)]
     );
     operatingExpensesPaid = num(e.v);
   }
@@ -1179,21 +1191,21 @@ async function getCashFlowStatement(conn, from, to, ops) {
      JOIN journal_entries je ON je.id = jel.journal_entry_id
      JOIN chart_of_accounts coa ON coa.id = jel.chart_of_account_id
      WHERE je.status = 'posted' AND je.entry_date BETWEEN ? AND ? AND coa.sub_type = 'fixed_asset'`,
-    [from, to]
+    [from, endOfDayStr(to)]
   );
   const [[capital]] = await conn.query(
     `SELECT COALESCE(SUM(jel.credit - jel.debit), 0) AS v FROM journal_entry_lines jel
      JOIN journal_entries je ON je.id = jel.journal_entry_id
      JOIN chart_of_accounts coa ON coa.id = jel.chart_of_account_id
      WHERE je.status = 'posted' AND je.entry_date BETWEEN ? AND ? AND coa.system_key = 'owners_capital'`,
-    [from, to]
+    [from, endOfDayStr(to)]
   );
   const [[drawings]] = await conn.query(
     `SELECT COALESCE(SUM(jel.debit - jel.credit), 0) AS v FROM journal_entry_lines jel
      JOIN journal_entries je ON je.id = jel.journal_entry_id
      JOIN chart_of_accounts coa ON coa.id = jel.chart_of_account_id
      WHERE je.status = 'posted' AND je.entry_date BETWEEN ? AND ? AND coa.system_key = 'owners_drawings'`,
-    [from, to]
+    [from, endOfDayStr(to)]
   );
   const totalOperatingIn = r2(cashOnSales + num(custPay.v) + num(prRefunds.v) + insuranceClaimPayments);
   const totalOperatingOut = r2(cashOnPurchases + num(suppPay.v) + num(srRefunds.v) + operatingExpensesPaid + advanceTaxDeposits);
