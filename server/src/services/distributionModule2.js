@@ -1386,12 +1386,15 @@ async function recoverySheet(conn, { asOf = todayStr(), townId = null, salesmanI
       balance: due,
     });
   }
-  // Zone/block come from the town. A due customer with no town must
-  // never silently vanish from a zone/block-filtered sheet (full-test
-  // B2: due 461, zone view showed 0): keep them in a visible
-  // "Not Set — assign town" bucket beside the filtered rows.
+  // Zone/block come from the town. A due customer missing the
+  // filtered hierarchy level must never silently vanish, but also
+  // must not contaminate the filtered route: unassigned customers
+  // are returned separately (unassigned_rows / unassigned_towns)
+  // with their own totals. A customer assigned to a DIFFERENT zone
+  // or block is not "unassigned" for this filter.
   const routeFilter = Boolean(zoneId || blockId);
   const rows = [];
+  const unassignedRows = [];
   let filteredDue = 0;
   let unassignedDue = 0;
   for (const r of allRows) {
@@ -1405,41 +1408,78 @@ async function recoverySheet(conn, { asOf = todayStr(), townId = null, salesmanI
       rows.push(r);
       filteredDue = r2(filteredDue + r.total_due);
     } else if (routeFilter && r.total_due > 0
+      && (!zoneId || !r.zone_id || zoneOk)
+      && (!blockId || !r.block_id || blockOk)
       && ((zoneId && !r.zone_id) || (blockId && !r.block_id))) {
-      rows.push({ ...r, unassigned: true, town_name: 'Not Set — assign town' });
+      unassignedRows.push({
+        ...r, unassigned: true,
+        assignment_issue: !r.town_id ? 'assign town'
+          : (zoneId && !r.zone_id) ? 'assign zone' : 'assign block',
+      });
       unassignedDue = r2(unassignedDue + r.total_due);
     }
   }
-  const towns = new Map();
-  for (const r of rows) {
-    const key = r.town_id || 'not-set';
-    if (!towns.has(key)) {
-      towns.set(key, {
-        town_id: r.town_id, town_name: r.town_name,
-        zone_id: r.zone_id, zone_name: r.zone_name,
-        block_id: r.block_id, block_name: r.block_name,
-        customers: [],
-        total_due: 0, overdue: 0, total_overdue: 0, collected_today: 0, customer_count: 0,
-      });
+  const groupTowns = (list) => {
+    const towns = new Map();
+    for (const r of list) {
+      const key = r.town_id || 'not-set';
+      if (!towns.has(key)) {
+        towns.set(key, {
+          town_id: r.town_id, town_name: r.town_name,
+          zone_id: r.zone_id, zone_name: r.zone_name,
+          block_id: r.block_id, block_name: r.block_name,
+          customers: [],
+          total_due: 0, overdue: 0, total_overdue: 0, collected_today: 0, customer_count: 0,
+        });
+      }
+      const t = towns.get(key);
+      t.customers.push(r);
+      t.total_due = r2(t.total_due + r.total_due);
+      t.overdue = r2(t.overdue + r.overdue);
+      t.total_overdue = t.overdue;
+      t.collected_today = r2(t.collected_today + r.collected_today);
+      t.customer_count += 1;
     }
-    const t = towns.get(key);
-    t.customers.push(r);
-    t.total_due = r2(t.total_due + r.total_due);
-    t.overdue = r2(t.overdue + r.overdue);
-    t.total_overdue = t.overdue;
-    t.collected_today = r2(t.collected_today + r.collected_today);
-    t.customer_count += 1;
+    return [...towns.values()];
+  };
+  // Collected today follows the same filter (paid-off customers
+  // included), with unassigned collections separate.
+  let collectedFiltered = 0;
+  let collectedUnassigned = 0;
+  for (const c of customers) {
+    const last = lastById.get(Number(c.id));
+    const amt = last ? r2(last.today_amount) : 0;
+    if (!amt) continue;
+    if (townId && Number(c.town_id || 0) !== Number(townId)) continue;
+    if (salesmanId && Number(c.distribution_salesman_id || 0) !== Number(salesmanId)) continue;
+    if (q && !`${c.name} ${c.town_name || ''} ${c.zone_name || ''} ${c.block_name || ''} ${c.salesman_name || ''}`
+      .toLowerCase().includes(q)) continue;
+    const zoneOk = !zoneId || Number(c.zone_id || 0) === Number(zoneId);
+    const blockOk = !blockId || Number(c.block_id || 0) === Number(blockId);
+    if (zoneOk && blockOk) collectedFiltered = r2(collectedFiltered + amt);
+    else if (routeFilter
+      && (!zoneId || !c.zone_id || zoneOk)
+      && (!blockId || !c.block_id || blockOk)
+      && ((zoneId && !c.zone_id) || (blockId && !c.block_id))) {
+      collectedUnassigned = r2(collectedUnassigned + amt);
+    }
   }
+  const sumRows = (list, f) => r2(list.reduce((sum, r) => sum + r[f], 0));
   const totals = {
-    total_due: r2(rows.reduce((s, r) => s + r.total_due, 0)),
-    overdue: r2(rows.reduce((s, r) => s + r.overdue, 0)),
-    total_overdue: r2(rows.reduce((s, r) => s + r.overdue, 0)),
-    collected_today: r2(lastPayments.reduce((s, r) => s + n(r.today_amount), 0)),
-    customer_count: rows.length,
-    // Filtered rows vs the unassigned (no town) bucket beside them;
-    // total_due above is rows shown = filtered + unassigned.
+    // total_due is the FILTERED route total; unassigned and grand
+    // are separate so a zone sheet never mixes the two.
+    total_due: filteredDue,
     filtered_due: filteredDue,
     unassigned_due: unassignedDue,
+    grand_total_due: r2(filteredDue + unassignedDue),
+    overdue: sumRows(rows, 'overdue'),
+    total_overdue: sumRows(rows, 'overdue'),
+    unassigned_overdue: sumRows(unassignedRows, 'overdue'),
+    collected_today: collectedFiltered,
+    unassigned_collected_today: collectedUnassigned,
+    grand_collected_today: r2(collectedFiltered + collectedUnassigned),
+    customer_count: rows.length,
+    unassigned_customer_count: unassignedRows.length,
     // The reconciliation anchor: Aging report customer total, same as-of.
     aging_total_due: r2(aging.summary.customers.total),
     aging_total_overdue: r2(aging.summary.customers.total_overdue),
@@ -1452,7 +1492,10 @@ async function recoverySheet(conn, { asOf = todayStr(), townId = null, salesmanI
       total_due: r.total_due,
     })));
   return {
-    as_of: asOf, towns: [...towns.values()], rows, totals, settings,
+    as_of: asOf, towns: groupTowns(rows), rows,
+    unassigned_towns: groupTowns(unassignedRows),
+    unassigned_rows: unassignedRows,
+    totals, settings,
     route_reconcile: routeReconcile,
   };
 }
@@ -1667,7 +1710,7 @@ function recoveryPrintHtml(sheet, { format = 'a4', urdu = false, shopName = 'Kar
     : { title: 'Recovery Sheet', customer: 'Customer', town: 'Town', due: 'Total Due', collected: 'Collected', sign: 'Sign', total: 'Grand Total Due', route: 'Route Total' };
   const thermal = format === 'thermal';
   let body = '';
-  for (const town of sheet.towns) {
+  const townSection = (town) => {
     body += `<h3>${esc(town.town_name)} — ${H.route}: ${money(town.total_due)}</h3>`;
     body += '<table><thead><tr>'
       + `<th>${H.customer}</th><th>${H.town}</th><th class="r">${H.due}</th>`
@@ -1679,6 +1722,11 @@ function recoveryPrintHtml(sheet, { format = 'a4', urdu = false, shopName = 'Kar
     }
     body += `<tr class="total"><td colspan="2">${H.route} — ${esc(town.town_name)}</td>`
       + `<td class="r">${money(town.total_due)}</td><td></td><td></td></tr></tbody></table>`;
+  };
+  for (const town of sheet.towns) townSection(town);
+  if ((sheet.unassigned_towns || []).length) {
+    body += `<h2>Unassigned — assign town/zone/block (not in route total): ${money(sheet.totals.unassigned_due)}</h2>`;
+    for (const town of sheet.unassigned_towns) townSection(town);
   }
   return `<!doctype html><html lang="${urdu ? 'ur' : 'en'}"><head><meta charset="utf-8">
 <title>${H.title} ${esc(date)}</title><style>
@@ -1693,7 +1741,7 @@ td{border-bottom:1px solid #ddd;padding:6px;vertical-align:top}
 @media print{button{display:none}}
 </style></head><body>
 <h1>${esc(shopName)} — ${H.title}</h1>
-<p>Date: ${esc(date)} · ${H.total}: <b>${money(sheet.totals.total_due)}</b> · Customers: ${sheet.totals.customer_count}</p>
+<p>Date: ${esc(date)} · ${H.total}: <b>${money(sheet.totals.total_due)}</b> · Customers: ${sheet.totals.customer_count}${sheet.totals.unassigned_due ? ` · Unassigned (separate): <b>${money(sheet.totals.unassigned_due)}</b> · Grand: <b>${money(sheet.totals.grand_total_due)}</b>` : ''}</p>
 ${body || '<p>No recovery due.</p>'}
 <div class="footer"><span>Cash collected: __________</span><span>Cheques: __________</span><span>Sign: __________</span></div>
 <script>window.addEventListener('load',()=>setTimeout(()=>window.print(),250))</script>

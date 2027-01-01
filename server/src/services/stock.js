@@ -100,7 +100,7 @@ const unitsOf = (row) => (Number(row.quantity) || 0) + Math.max(0, Number(row.bo
 // Validate requested sale quantities against on-hand stock, honouring the
 // original items of an invoice being updated (their stock is "restored").
 async function validateSaleAvailability(conn, items, originalItems, opts = {}) {
-  const { user, expiredOverride = false, canOverrideExpired, allowFreeDuplicateLine = false } = opts;
+  const { user, expiredOverride = false, canOverrideExpired } = opts;
   const originals = originalItems || [];
   const ids = [...new Set([...items, ...originals].map((r) => Number(r.product_id)).filter(Boolean))].sort((a, b) => a - b);
   const [products] = ids.length
@@ -125,7 +125,7 @@ async function validateSaleAvailability(conn, items, originalItems, opts = {}) {
   const requested = new Map();
   const batchRequested = new Map();
   const unbatchedRequested = new Map();
-  const seenAllocations = new Map(); // productId -> Map(allocationKey -> {paid, free})
+  const seenAllocations = new Map(); // productId -> Set(allocationKey)
 
   const expiredBlock = (product, batch, index) => {
     if (!expiredOverride) {
@@ -158,29 +158,14 @@ async function validateSaleAvailability(conn, items, originalItems, opts = {}) {
 
     const batchNo = String(row.batch_number ?? row.batch ?? '').trim();
     const allocationKey = (batchNo !== '' && batchNo !== '__unbatched__') ? `batch:${batchNo}` : 'unbatched';
-    // Customer-app deal free lines (2026-12-18) ride as their own
-    // 0-price line for a product the customer also paid for, from the
-    // same batch/unbatched stock. That ONE free duplicate is allowed
-    // ONLY for a customer-app order invoice (allowFreeDuplicateLine,
-    // set by saleInvoices create/update for a linked customer order);
-    // every other sale keeps the strict one-line-per-allocation rule:
-    // requested/unbatchedRequested accumulate across rows, so the
-    // availability maths above stays exact. Two paid lines (or two
-    // free lines) on one allocation still reject as before.
-    const rowIsFree = Number(row.price) === 0;
-    if (!seenAllocations.has(pid)) seenAllocations.set(pid, new Map());
-    const seenForProduct = seenAllocations.get(pid);
-    const prior = seenForProduct.get(allocationKey);
-    if (prior && !(allowFreeDuplicateLine && rowIsFree && !prior.free)) {
+    if (!seenAllocations.has(pid)) seenAllocations.set(pid, new Set());
+    if (seenAllocations.get(pid).has(allocationKey)) {
       if (allocationKey === 'unbatched') {
         vfail({ [`items.${index}.quantity`]: [`Unassigned stock for ${product.name} can only be added once per invoice.`] });
       }
       vfail({ [`items.${index}.batch_number`]: [`Duplicate batch '${batchNo}' for ${product.name}. Each batch can only be selected once per invoice.`] });
     }
-    seenForProduct.set(allocationKey, {
-      paid: Boolean(prior?.paid) || !rowIsFree,
-      free: Boolean(prior?.free) || rowIsFree,
-    });
+    seenAllocations.get(pid).add(allocationKey);
 
     if (allocationKey.startsWith('batch:')) {
       const batch = matchBatch(batches, row);
@@ -259,7 +244,9 @@ async function applySaleDeltas(conn, deltas) {
       const batchNo = String(d.batch_number ?? '').trim();
       if (batchNo === '' || batchNo === '__unbatched__') continue;
       const matches = matchingBatches(batches.map((b) => ({ ...b, quantity: batchQty.get(Number(b.id)) })), d);
-      if (!matches.length) continue; // no matching batch: product qty still moves
+      if (!matches.length) {
+        vfail({ items: [`Unknown batch '${batchNo}' for ${product.name}.`] });
+      }
       if (d.delta < 0) {
         let remaining = Math.abs(d.delta);
         const totalAvail = matches.reduce((s, b) => s + batchQty.get(Number(b.id)), 0);
@@ -399,10 +386,15 @@ async function applyPurchaseChanges(conn, changes) {
         refreshMargins(p);
       }
     } else if (delta < 0) {
-      // revertPurchaseFromItem
+      // revertPurchaseFromItem — never clamp silently: removing more
+      // than on hand (stock already sold) must reject, not zero out
+      // other stock.
       const removal = Math.abs(delta);
       const remainingQty = currentQty - removal;
-      if (remainingQty <= 0) {
+      if (remainingQty < 0) {
+        vfail({ items: [`Cannot remove ${removal} units of ${p.name}: only ${currentQty} on hand. The stock may already have been sold.`] });
+      }
+      if (remainingQty === 0) {
         p.quantity = 0;
         p.avg_price = 0;
         refreshMargins(p);
@@ -425,7 +417,10 @@ async function applyPurchaseChanges(conn, changes) {
         if (pending) { b = pending; }
       }
       if (b) {
-        const newQty = Math.max(0, toNum(b.quantity) + delta);
+        const newQty = toNum(b.quantity) + delta;
+        if (newQty < 0) {
+          vfail({ items: [`Cannot remove ${Math.abs(delta)} units from batch ${batchNo} of ${p.name}: only ${toNum(b.quantity)} in that batch.`] });
+        }
         b.quantity = newQty;
         if (c.pricing && delta > 0) {
           for (const f of ['pack_purchase_price', 'unit_purchase_price', 'pack_sale_price', 'unit_sale_price', 'whole_sale_pack_price', 'whole_sale_unit_price']) {
@@ -433,6 +428,8 @@ async function applyPurchaseChanges(conn, changes) {
           }
         }
         if (!b._new) batchUpdates.set(Number(b.id), b);
+      } else if (delta < 0) {
+        vfail({ items: [`Unknown batch '${batchNo}' for ${p.name}.`] });
       } else if (delta > 0) {
         const nb = {
           _key: key, _new: true,

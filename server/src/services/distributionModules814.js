@@ -1137,6 +1137,10 @@ async function chequeRow(conn, id) {
   return rows[0] ? shapeCheque(rows[0]) : null;
 }
 async function createCheque(conn, data, user, { openingBatchId = null } = {}) {
+  if (data.direction !== undefined && data.direction !== null && data.direction !== ''
+    && !['issued', 'received'].includes(String(data.direction))) {
+    vfail('direction', 'Direction must be received or issued.');
+  }
   const direction = data.direction === 'issued' ? 'issued' : 'received';
   const partyType = direction === 'issued' ? 'supplier' : 'customer';
   if (data.party_type && data.party_type !== partyType) {
@@ -1151,6 +1155,7 @@ async function createCheque(conn, data, user, { openingBatchId = null } = {}) {
   const chequeNumber = cleanStr(data.cheque_number, 100);
   if (!chequeNumber) vfail('cheque_number', 'Enter the cheque number.');
   const bankName = cleanStr(data.bank_name, 255);
+  if (!bankName) vfail('bank_name', 'Enter the bank name on the cheque.');
   const amount = r2(data.amount);
   if (!(amount > 0)) vfail('amount', 'Cheque amount must be more than zero.');
   const chequeDate = cleanDate(data.cheque_date);
@@ -1172,7 +1177,13 @@ async function createCheque(conn, data, user, { openingBatchId = null } = {}) {
   const payment = await paymentsSvc.recordPayment(conn, partyType, partyId, {
     amount, payment_method: 'cheque', cheque_number: chequeNumber,
     bank_name: bankName, cheque_date: chequeDate, cheque_status: 'pending',
-    payment_date: cleanDate(data.received_date || data.date) || todayStr(),
+    payment_date: (() => {
+      const raw = data.received_date || data.date;
+      if (!raw) return todayStr();
+      const d = cleanDate(raw);
+      if (!d) vfail('received_date', 'Enter a correct received date.');
+      return d;
+    })(),
     allocations, notes: cleanStr(data.notes, 1000),
     idempotency_key: data.idempotency_key || null,
   }, user);
@@ -1208,8 +1219,11 @@ async function transitionCheque(conn, id, action, data, user) {
       vfail('account_id', 'Choose the bank account for deposit.');
     }
     const [acc] = await conn.query(
-      'SELECT id, name, type FROM accounts WHERE id = ? LIMIT 1', [accountId]);
+      'SELECT id, name, type, is_active FROM accounts WHERE id = ? LIMIT 1', [accountId]);
     if (!acc.length) vfail('account_id', 'That bank account was not found.');
+    if (acc[0].type !== 'bank' || !Number(acc[0].is_active)) {
+      vfail('account_id', 'A cheque can only be deposited into an active bank account.');
+    }
     await paymentsSvc.updateChequeStatus(conn, payment, 'deposited', accountId, null, user);
     await conn.query(
       `UPDATE cheque_register SET status = 'deposited', deposit_account_id = ?,
@@ -1224,6 +1238,11 @@ async function transitionCheque(conn, id, action, data, user) {
     const accountId = cleanId(data.account_id ?? data.deposit_account_id)
       || cheque.deposit_account_id;
     if (!accountId) vfail('account_id', 'Deposit the cheque in a bank first, or choose the bank account.');
+    const [clearAcc] = await conn.query(
+      'SELECT id, type, is_active FROM accounts WHERE id = ? LIMIT 1', [accountId]);
+    if (!clearAcc.length || clearAcc[0].type !== 'bank' || !Number(clearAcc[0].is_active)) {
+      vfail('account_id', 'A cheque can only clear into an active bank account.');
+    }
     await paymentsSvc.updateChequeStatus(conn, payment, 'cleared', accountId, null, user);
     await conn.query(
       `UPDATE cheque_register SET status = 'cleared', deposit_account_id = ?,
@@ -1264,6 +1283,14 @@ async function transitionCheque(conn, id, action, data, user) {
   return chequeRow(conn, id);
 }
 async function listCheques(conn, { status = null, direction = null, from = null, to = null } = {}) {
+  if (status && !['received', 'deposited', 'cleared', 'bounced'].includes(String(status))) {
+    vfail('status', 'Unknown cheque status.');
+  }
+  if (direction && !['received', 'issued'].includes(String(direction))) {
+    vfail('direction', 'Direction must be received or issued.');
+  }
+  if (from && !cleanDate(from)) vfail('from', 'Enter a correct from date.');
+  if (to && !cleanDate(to)) vfail('to', 'Enter a correct to date.');
   const where = []; const params = [];
   if (status) { where.push('cr.status = ?'); params.push(status); }
   if (direction) { where.push('cr.direction = ?'); params.push(direction); }

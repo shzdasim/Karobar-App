@@ -76,101 +76,6 @@ const distribution = require('../services/distribution');
 const distributionModule3 = require('../services/distributionModule3');
 const periodLock = require('../services/periodLock');
 
-// City Pharmacy online order -> sale invoice (Malik 2026-12-18): the
-// desk moves an order into this form prefilled; SAVING the invoice is
-// what marks the order "Invoice generated / Packed" and notifies the
-// customer's phone. Lazy requires: customerAppStatus -> relay ->
-// bookerFirebase is heavy and only needed for order-linked saves.
-const CUSTOMER_ORDER_PRE_INVOICE = ['received', 'under_review', 'accepted', 'packing'];
-async function validateCustomerOrderForInvoice(orderId) {
-  const svc = require('../services/customerAppOrders');
-  const loaded = await svc.loadCustomerOrder(pool, orderId);
-  if (!loaded || loaded.order.channel !== 'customer_app') {
-    return { error: { status: 422, body: {
-      message: 'That online order was not found. Go back to Online Orders and open it again.',
-      errors: { customer_order_id: ['Online order not found.'] },
-    } } };
-  }
-  const order = loaded.order;
-  if (order.sale_invoice_id) {
-    return { error: { status: 422, body: {
-      message: `Order ${order.reference} already has a sale invoice — a second invoice cannot be created for the same order.`,
-      errors: { customer_order_id: ['Already invoiced.'] },
-      sale_invoice_id: order.sale_invoice_id,
-    } } };
-  }
-  if (!CUSTOMER_ORDER_PRE_INVOICE.includes(order.status)) {
-    return { error: { status: 422, body: {
-      message: `Order ${order.reference} is ${order.status} and cannot be invoiced.`,
-      errors: { customer_order_id: [`Cannot invoice a ${order.status} order.`] },
-    } } };
-  }
-  if (svc.prescriptionHoldFor(order, loaded.items)) {
-    return { error: { status: 422, body: {
-      message: svc.prescriptionHoldReasonFor(order, loaded.items)
-        || 'This order is held: narcotic medicine without an accepted prescription.',
-      errors: { customer_order_id: ['Prescription hold.'] },
-    } } };
-  }
-  return { order };
-}
-// After commit: push the new stage to the customer's phone and attach
-// any uploaded prescription files to the invoice. Best-effort — the
-// sale already committed; a relay failure self-heals on the next
-// transition and must never fail the save response.
-async function afterCustomerOrderInvoiced(orderId, invoiceId) {
-  try {
-    const svc = require('../services/customerAppOrders');
-    const rxFiles = require('../services/customerAppPrescriptions');
-    const loaded = await svc.loadCustomerOrder(pool, orderId);
-    if (loaded) {
-      await rxFiles.attachPrescriptionFilesToInvoice(loaded.order, invoiceId)
-        .catch(() => 0);
-    }
-    const { syncOrderStatus } = require('../services/customerAppStatus');
-    await syncOrderStatus(orderId);
-  } catch (e) {
-    console.error('[customer-app] post-invoice status sync failed (sale unaffected):', e.message);
-  }
-}
-// Invoice edited while linked to a customer order: re-sync the
-// status doc so the phone's invoice snapshot (invoice_no /
-// invoice_total / discount_amount / delivery_fee / invoice_items /
-// fulfilment) is the edited bill, live. Best-effort — the edit
-// already committed and must never fail on a relay write.
-async function syncCustomerOrderForInvoice(invoiceId) {
-  try {
-    const [rows] = await pool.query(
-      `SELECT id FROM order_requests
-        WHERE sale_invoice_id = ? AND channel = 'customer_app' LIMIT 1`,
-      [invoiceId]).catch(() => [[]]);
-    if (!rows.length) return;
-    const { syncOrderStatus } = require('../services/customerAppStatus');
-    await syncOrderStatus(rows[0].id);
-  } catch (e) {
-    console.error('[customer-app] post-edit status sync failed (sale unaffected):', e.message);
-  }
-}
-// Invoice deleted/reversed while the order is still only packed:
-// unlink and put the order back to Accepted so staff can move it to a
-// fresh invoice. Once dispatched/delivered the order history stands
-// (flagged in the audit trail by the caller response).
-async function unlinkCustomerOrderFromInvoice(conn, invoiceId) {
-  const [rows] = await conn.query(
-    `SELECT id, reference, status FROM order_requests
-      WHERE sale_invoice_id = ? AND channel = 'customer_app' LIMIT 1`, [invoiceId])
-    .catch(() => [[]]);
-  if (!rows.length) return null;
-  const order = rows[0];
-  if (order.status === 'invoiced') {
-    await conn.query(
-      `UPDATE order_requests SET sale_invoice_id = NULL, status = 'accepted',
-         invoiced_at = NULL, updated_at = NOW() WHERE id = ?`, [order.id]);
-    return { ...order, unlinked: true };
-  }
-  return { ...order, unlinked: false };
-}
-
 const router = express.Router();
 
 // Day-mimic fix: Walk-In is a necessary system customer. If the row is
@@ -270,7 +175,7 @@ function idempotencyPayloadHash(d, items, legacy = false) {
     advance_tax_mode: d.advance_tax_mode || null,
     advance_tax_amount: r2(Number(d.advance_tax_amount) || 0),
     advance_tax_cpr_no: d.advance_tax_cpr_no || null,
-    payment_method: d.payment_method || 'cash',
+    payment_method: d.payment_method || (d.invoice_type === 'credit' ? 'credit' : 'cash'),
   };
   if (!legacy) {
     // Tender identity: the same key with the same bill but a different
@@ -680,7 +585,7 @@ async function validateSalePayload(conn, body, isUpdate, invoiceId) {
     && (!Number.isFinite(Number(b.total_receive)) || Number(b.total_receive) < 0)) {
     errors.total_receive = ['The total receive must be at least 0.'];
   }
-  if (b.payment_method && !['cash', 'card', 'bank_transfer', 'cheque', 'mobile_wallet', 'other'].includes(b.payment_method)) {
+  if (b.payment_method && !['cash', 'card', 'bank_transfer', 'cheque', 'mobile_wallet', 'other', 'credit'].includes(b.payment_method)) {
     errors.payment_method = ['The selected payment method is invalid.'];
   }
   validateSplitPaymentsShape(b, errors);
@@ -719,12 +624,12 @@ function resolveTotalReceive(data, calc, body) {
   if (invoiceType === 'debit' && !(Array.isArray(data.split_payments) && data.split_payments.length)) {
     const isFull = !hasExplicitReceive
       || (clientReceive !== null && clientTotal !== null && clientReceive >= clientTotal - 0.009)
-      || (clientReceive !== null && Math.abs(clientReceive - calc.total) <= 1.0);
+      || (clientReceive !== null && Math.abs(clientReceive - calc.total) <= 0.009);
     if (isFull) {
       if (body.cash_given !== undefined && body.cash_given !== null && body.cash_given !== '' && !Number.isNaN(Number(body.cash_given))) {
         const cashGiven = r2(Number(body.cash_given));
         const isFullCash = (clientTotal !== null && cashGiven >= clientTotal - 0.009)
-          || Math.abs(cashGiven - calc.total) <= 1.0 || cashGiven >= calc.total;
+          || Math.abs(cashGiven - calc.total) <= 0.009 || cashGiven >= calc.total;
         totalReceive = isFullCash ? calc.total : Math.min(calc.total, cashGiven);
       } else {
         totalReceive = calc.total;
@@ -732,6 +637,41 @@ function resolveTotalReceive(data, calc, body) {
     }
   }
   return totalReceive;
+}
+
+// Credit method (live-backend regression): a pure-credit sale has no
+// money method. Accept payment_method null/omitted/'credit' on a
+// credit invoice with nothing received and store 'credit' (column is
+// NOT NULL) instead of the misleading default 'cash'. Money actually
+// received needs a real method; a debit sale cannot be 'credit'.
+function normalizeSalePaymentMethod(data, existing = null) {
+  const invoiceType = data.invoice_type || existing?.invoice_type || 'debit';
+  const raw = data.payment_method === undefined
+    ? (existing ? existing.payment_method : null)
+    : data.payment_method;
+  const method = raw === null || raw === '' ? null : String(raw).toLowerCase();
+  const moneyReceived = r2(Number(data._money_receive ?? data.total_receive ?? 0));
+  const hasSplit = Array.isArray(data.split_payments) && data.split_payments.length > 0;
+  if (invoiceType === 'credit' && moneyReceived <= 0.009 && !hasSplit) {
+    // Even an explicit stale 'cash' default from the form: no money
+    // moved, so there is no cash method to record.
+    data.payment_method = 'credit';
+    data.account_id = null;
+    return;
+  }
+  if (method === 'credit' || method === null) {
+    if (method === 'credit') {
+      fail(422, {
+        message: 'The given data was invalid.',
+        errors: { payment_method: [invoiceType !== 'credit'
+          ? 'A debit (paid) sale cannot use the credit payment method.'
+          : 'Money received on a credit sale needs its payment method (cash, bank, cheque, etc.).'] },
+      });
+    }
+    data.payment_method = 'cash';
+    return;
+  }
+  data.payment_method = method;
 }
 
 // Loyalty tender (2026-12-14): payload total_receive is MONEY only and
@@ -909,7 +849,7 @@ async function prepareAdvanceTaxSale(data, body, calc, existing = null) {
   const charge = adv && adv.mode === 'charge' ? adv.amount : 0;
   data._advance_tax_charge = charge;
   if (charge > 0) {
-    calc.total = Math.round(base + calc.tax_amount + charge + Number(calc.delivery_fee || 0));
+    calc.total = r2(base + calc.tax_amount + charge);
     data.total = calc.total;
   }
   return adv;
@@ -1583,17 +1523,6 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     const body = req.body || {};
     const data = { ...body };
     data._channel = await channelSep.enforceChannel(pool, { saleType: data.sale_type || 'retail', user: req.user });
-    // Online-order-linked save: validate the order BEFORE any money
-    // moves (already invoiced / held narcotic / terminal stage all
-    // refuse here; the in-tx guard below is the race backstop).
-    data.customer_order_id = body.customer_order_id
-      ? Number(body.customer_order_id) : null;
-    let customerOrder = null;
-    if (data.customer_order_id) {
-      const checked = await validateCustomerOrderForInvoice(data.customer_order_id);
-      if (checked.error) return res.status(checked.error.status).json(checked.error.body);
-      customerOrder = checked.order;
-    }
     // SQ4-BUG-01: idempotency key (body `idempotency_key`, else the
     // `Idempotency-Key` header), following the payments precedent. A fresh
     // key per checkout/invoice; retries reuse it. Empty/absent = no dedup.
@@ -1652,7 +1581,6 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     data.discount_amount = calc.discount_amount;
     data.tax_percentage = calc.tax_percentage;
     data.tax_amount = calc.tax_amount;
-    data.delivery_fee = calc.delivery_fee || 0;
     data.total = calc.total;
     data.items = calc.items;
     await prepareAdvanceTaxSale(data, body, calc);
@@ -1667,6 +1595,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     await prepareLoyaltyReceive(data, body, calc, moneyReceive);
     await prepareInsuranceReceive(data, body, calc);
     validateSplitPaymentsSum(data, calc);
+    normalizeSalePaymentMethod(data);
     // SQ5-BUG-01: bind the key to the canonical payload (hash of the
     // server-validated payload). Computed here — after calc + total_receive
     // are final — so every dedup point below compares the same value.
@@ -1828,22 +1757,6 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       data._clinical = await clinicalChecks.validateClinicalChecks(conn, {
         data, user: req.user, via: 'create',
       });
-      // Deal free lines may duplicate a paid allocation only on a
-      // customer-app order invoice (see stock.js): either the desk
-      // form's validated customer_order_id, or convert-to-invoice,
-      // which identifies its order by passing the order's own
-      // idempotency_key as the sale idempotency_key (accepted/
-      // packing, not yet invoiced). No other sale gets the exception.
-      let allowFreeDuplicateLine = !!data.customer_order_id;
-      if (!allowFreeDuplicateLine && data.idempotency_key) {
-        const [convRows] = await conn.query(
-          `SELECT id FROM order_requests
-            WHERE idempotency_key = ? AND channel = 'customer_app'
-              AND sale_invoice_id IS NULL
-              AND status IN ('accepted', 'packing') LIMIT 1`,
-          [data.idempotency_key]).catch(() => [[]]);
-        allowFreeDuplicateLine = convRows.length > 0;
-      }
       // Distribution Module 1: snapshot town/area/salesman + customer
       // licence/NTN onto the invoice; licence Enforce gate (wholesale
       // only, manager PIN override). Retail returns an empty snapshot.
@@ -1855,7 +1768,6 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         .prepareSaleTags(conn, { data, user: req.user });
       await validateSaleAvailability(conn, calc.items, null, {
         user: req.user, expiredOverride: req.body?.expired_override === true, canOverrideExpired,
-        allowFreeDuplicateLine,
       });
       // Resolve missing expiry from matching batch for legacy `batch` payloads
       for (const it of calc.items) {
@@ -1902,7 +1814,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
              'insurance_insurer_amount', 'insurance_copay_percent', 'insurance_payer_name',
              'insurance_member_no', 'insurance_pre_auth_no', 'insurance_claim_no',
              'advance_tax_rate', 'advance_tax_amount', 'advance_tax_section',
-             'advance_tax_mode', 'advance_tax_cpr_no', 'delivery_fee',
+             'advance_tax_mode', 'advance_tax_cpr_no',
              'distribution_zone_id', 'distribution_block_id', 'distribution_zone_name',
              'distribution_block_name',
              'distribution_town_id', 'distribution_area_id', 'distribution_salesman_id',
@@ -1932,7 +1844,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         data.patient_cnic ?? null, data.patient_address ?? null, data.pharmacist_name ?? null,
         data.discount_percentage ?? 0, data.discount_amount ?? 0, data.tax_percentage ?? 0, data.tax_amount ?? 0,
         data.item_discount ?? 0, data.gross_amount, data.total, data.total_receive ?? 0,
-        data.payment_method || 'cash', data.account_id ? Number(data.account_id) : null,
+        data.payment_method || ((data.invoice_type || 'debit') === 'credit' ? 'credit' : 'cash'), data.account_id ? Number(data.account_id) : null,
         data.salesman_id ? Number(data.salesman_id) : null, data.idempotency_key ?? null,
         data.idempotency_payload_hash ?? null, currentTerminalId());
       if (hasDoc.has('loyalty_points_earned')) {
@@ -1955,10 +1867,6 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
           'advance_tax_mode', 'advance_tax_cpr_no');
         insVals.push(data.advance_tax_rate, data.advance_tax_amount || 0,
           data.advance_tax_section, data.advance_tax_mode, data.advance_tax_cpr_no);
-      }
-      if (hasDoc.has('delivery_fee')) {
-        insCols.push('delivery_fee');
-        insVals.push(data.delivery_fee || 0);
       }
       if (hasDoc.has('distribution_town_id')) {
         const snap = data._distribution?.snapshot || distribution.EMPTY_SNAPSHOT;
@@ -2133,38 +2041,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       if (Array.isArray(data.prescription_upload_ids) && data.prescription_upload_ids.length) {
         await attachStagedPrescriptions(conn, invoiceId, data.prescription_upload_ids, req.user.id);
       }
-      // Online order link, same tx as the sale: order -> Invoice
-      // generated / Packed. The guarded UPDATE is the double-invoice
-      // backstop — if another terminal invoiced this order first,
-      // affectedRows is 0 and the whole sale rolls back instead of
-      // creating a second invoice for one order.
-      let customerOrderBody = null;
-      if (data.customer_order_id) {
-        const [upd] = await conn.query(
-          `UPDATE order_requests SET sale_invoice_id = ?, status = 'invoiced',
-             invoiced_at = NOW(), updated_at = NOW()
-            WHERE id = ? AND channel = 'customer_app'
-              AND sale_invoice_id IS NULL
-              AND status IN ('received', 'under_review', 'accepted', 'packing')`,
-          [invoiceId, data.customer_order_id]);
-        if (!upd.affectedRows) {
-          const err = new Error(
-            `Order ${customerOrder?.reference || data.customer_order_id} was already invoiced or changed — this invoice was not saved. Open the order to see its current stage.`);
-          err.status = 422;
-          err.body = { message: err.message, errors: { customer_order_id: ['Already invoiced or changed.'] } };
-          throw err;
-        }
-        await conn.query(
-          'UPDATE sale_invoices SET order_request_id = ? WHERE id = ? AND (order_request_id IS NULL OR order_request_id = ?)',
-          [data.customer_order_id, invoiceId, data.customer_order_id]).catch(() => {});
-        customerOrderBody = {
-          id: data.customer_order_id,
-          reference: customerOrder?.reference || null,
-          status: 'invoiced',
-        };
-      }
       return { status: 201, body: {
-        ...(customerOrderBody ? { customer_order: customerOrderBody } : {}),
         message: 'Sale Invoice created', id: invoiceId, posted_number: posted,
         loyalty: data._loyalty || null,
         loyalty_points_earned: data._loyalty?.earned ?? 0,
@@ -2279,9 +2156,6 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     }
     if (result && result.status === 201) {
       wakeLiveBillingPublisher();
-      if (data.customer_order_id) {
-        await afterCustomerOrderInvoiced(data.customer_order_id, result.body.id);
-      }
       // FBR auto-sync (enabled + fbr_auto_sync only; fire-and-forget —
       // the queue row records the outcome, the sale never waits on FBR).
       maybeTriggerFbrAutoSync(result.body.id).catch(() => {});
@@ -2358,12 +2232,6 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
       patient_cnic: data.patient_cnic, patient_address: data.patient_address,
       pharmacist_name: data.pharmacist_name,
     })) return;
-    // Delivery fee (customer app): an omitted delivery_fee preserves the
-    // fee already on the invoice (legacy edit forms send none); an
-    // explicit value (including 0) replaces it.
-    if (data.delivery_fee === undefined || data.delivery_fee === null || data.delivery_fee === '') {
-      data.delivery_fee = Number(invoice.delivery_fee || 0);
-    }
     await distributionModule3.ensureModule3Schema().catch(() => {});
     await distributionModule3.prepareSchemeItems(pool, data, req.user, { excludeInvoiceId: id });
     const calc = await calculateAndValidateSale(data, req.user, body.discount_override === true);
@@ -2373,7 +2241,6 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
     data.discount_amount = calc.discount_amount;
     data.tax_percentage = calc.tax_percentage;
     data.tax_amount = calc.tax_amount;
-    data.delivery_fee = calc.delivery_fee || 0;
     data.total = calc.total;
     data.items = calc.items;
     await prepareAdvanceTaxSale(data, body, calc, invoice);
@@ -2421,6 +2288,7 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
     await prepareLoyaltyReceive(data, body, calc, moneyReceive);
     await prepareInsuranceReceive(data, body, calc);
     validateSplitPaymentsSum(data, calc, allocatedPre);
+    normalizeSalePaymentMethod(data, invoice);
     data._clientTotal = (body.total !== undefined && body.total !== null && body.total !== '' && !Number.isNaN(Number(body.total)))
       ? r2(Number(body.total)) : null;
     data._cash_given = body.cash_given;
@@ -2515,15 +2383,8 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
           returnTotal: ret.total, userId: req.user.id,
         });
       }
-      // Same gate on edit: only an invoice actually linked to a
-      // customer-app order may keep/add a deal free duplicate line.
-      const [custOrderRows] = await conn.query(
-        `SELECT id FROM order_requests
-          WHERE sale_invoice_id = ? AND channel = 'customer_app' LIMIT 1`,
-        [id]).catch(() => [[]]);
       await validateSaleAvailability(conn, calc.items, originalItems, {
         user: req.user, expiredOverride: body.expired_override === true, canOverrideExpired,
-        allowFreeDuplicateLine: custOrderRows.length > 0,
       });
       const costs = await productCosts(conn, calc.items);
       // Module 3: supersede old scheme applications (rest-bonus restored)
@@ -2553,7 +2414,7 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
              'insurance_insurer_amount', 'insurance_copay_percent', 'insurance_payer_name',
              'insurance_member_no', 'insurance_pre_auth_no', 'insurance_claim_no',
              'advance_tax_rate', 'advance_tax_amount', 'advance_tax_section',
-             'advance_tax_mode', 'advance_tax_cpr_no', 'delivery_fee',
+             'advance_tax_mode', 'advance_tax_cpr_no',
              'distribution_zone_id', 'distribution_block_id', 'distribution_zone_name',
              'distribution_block_name',
              'distribution_town_id', 'distribution_area_id', 'distribution_salesman_id',
@@ -2726,10 +2587,6 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
           'advance_tax_section = ?', 'advance_tax_mode = ?', 'advance_tax_cpr_no = ?');
         updVals.push(data.advance_tax_rate, data.advance_tax_amount || 0,
           data.advance_tax_section, data.advance_tax_mode, data.advance_tax_cpr_no);
-      }
-      if (hasDoc.has('delivery_fee')) {
-        updSets.push('delivery_fee = ?');
-        updVals.push(data.delivery_fee || 0);
       }
       if (hasDoc.has('distribution_town_id')) {
         const snap = data._distribution?.snapshot || distribution.EMPTY_SNAPSHOT;
@@ -2905,11 +2762,6 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
         scheme_tags: data._scheme_tags || [],
       } };
     });
-    if (result && result.status === 200) {
-      // Linked online order: push the edited invoice snapshot to the
-      // customer's phone now (best-effort, never fails the edit).
-      await syncCustomerOrderForInvoice(id);
-    }
     if (result) return res.status(result.status).json(result.body);
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);
@@ -3032,12 +2884,10 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
         discountPercentage: locked.discount_percentage ?? 0,
         detail: { reason, original_user_id: locked.user_id, original_terminal_id: locked.terminal_id ?? null },
       });
-      const customerOrder = await unlinkCustomerOrderFromInvoice(conn, id);
       const fresh = await loadInvoice(conn, id);
       return { status: 200, body: {
         message: 'Sale invoice reversed successfully.', invoice: serializeSaleInvoice(fresh),
         loyalty: loyaltyReversal, insurance: insuranceCancellation,
-        ...(customerOrder ? { customer_order: customerOrder } : {}),
       } };
     });
     if (result) {
@@ -3045,10 +2895,6 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
       // answered by the authoritative DB lookup WITH the reversed
       // status — the key itself is never released.
       if (result.status === 200) wakeLiveBillingPublisher();
-      if (result.status === 200 && result.body.customer_order?.unlinked) {
-        const { syncOrderStatus } = require('../services/customerAppStatus');
-        await syncOrderStatus(result.body.customer_order.id).catch(() => {});
-      }
       if (result.status === 200 && invoice.idempotency_key) evictIdemKey(invoice.idempotency_key);
       return res.status(result.status).json(result.body);
     }
@@ -3273,22 +3119,14 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
         await conn.query('DELETE FROM sale_invoice_prescriptions WHERE sale_invoice_id = ?', [id]);
         deletedPrescriptionRows = rxRows;
       }
-      const customerOrder = await unlinkCustomerOrderFromInvoice(conn, id);
       await conn.query('DELETE FROM sale_invoices WHERE id = ?', [id]);
-      return { status: 200, body: {
-        message: 'Sale Invoice deleted',
-        ...(customerOrder ? { customer_order: customerOrder } : {}),
-      } };
+      return { status: 200, body: { message: 'Sale Invoice deleted' } };
     });
     if (result) {
       // Correction 2: the tombstone written in the delete tx keeps the
       // key permanently claimed; forget the in-memory dedup entries so
       // a retry is answered from the tombstone, never from memory.
       if (result.status === 200 && invoice.idempotency_key) evictIdemKey(invoice.idempotency_key);
-      if (result.status === 200 && result.body.customer_order?.unlinked) {
-        const { syncOrderStatus } = require('../services/customerAppStatus');
-        await syncOrderStatus(result.body.customer_order.id).catch(() => {});
-      }
       if (result.status === 200) {
         const { removeStoredFile } = require('../services/prescriptions');
         for (const row of deletedPrescriptionRows) removeStoredFile(row.stored_path);
