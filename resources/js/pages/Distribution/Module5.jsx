@@ -222,14 +222,9 @@ export function DistributionAddonBanner() {
   const warning = expiryWarningText({
     status: s, daysLeft: status.days_left, warningLevel: status.warning_level,
   });
-  if (s === "trial") {
-    return (
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#0e7490] px-4 py-2 text-sm font-semibold text-white">
-        <span>TRIAL — YOUR OWN DATA ONLY · No sample data pre-loaded · {trialDayText(status.trial)} · Buying keeps this same data</span>
-        <Link className="underline" to="/distribution/start-empty">Start Empty checklist</Link>
-      </div>
-    );
-  }
+  // During the trial the licence banner stays hidden — trial is a
+  // valid state, not a warning. (Start Empty still explains trial.)
+  if (s === "trial") return null;
   if (!warning || s === "not_included") return null;
   return (
     <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950 px-4 py-2 text-sm font-medium text-amber-900 dark:text-amber-200">

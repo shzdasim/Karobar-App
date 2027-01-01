@@ -21,13 +21,14 @@ import {
 } from "@tabler/icons-react";
 import { usePermissions } from "@/api/usePermissions.js";
 import { openPrintPopup } from "@/utils/printHelper.js";
+import { asListFromApi, dedupeColumns, dedupeStrings } from "@/utils/invoiceGuards.js";
 import {
   MODULES814_TABS, PAPERS, moveColumn,
   chequeStatusLabel, shiftStatusLabel,
 } from "@/utils/modules814.js";
 
-const asList = (data) =>
-  Array.isArray(data) ? data : Array.isArray(data?.data) ? data.data : [];
+// Dropdown APIs answer as array / {data:[…]} / {accounts:[…]} etc.
+const asList = (data, keys) => asListFromApi(data, keys);
 const todayStr = () => new Date().toISOString().slice(0, 10);
 const monthStart = () => `${todayStr().slice(0, 8)}01`;
 const errMsg = (err, fallback) =>
@@ -55,12 +56,16 @@ function useLookups() {
   });
   useEffect(() => {
     let alive = true;
-    const get = (url) => axios.get(url).then((r) => asList(r.data)).catch(() => []);
+    const get = (url, keys) => axios.get(url).then((r) => asList(r.data, keys)).catch(() => []);
     Promise.all([
-      get("/api/distribution/companies"), get("/api/customers?per_page=1000"),
-      get("/api/suppliers?per_page=1000"), get("/api/products?per_page=1000"),
-      get("/api/accounts"), get("/api/users?per_page=200"),
-      get("/api/distribution/doctors"), get("/api/distribution/med-reps"),
+      get("/api/distribution/companies", ["companies"]),
+      get("/api/customers?per_page=1000", ["customers"]),
+      get("/api/suppliers?per_page=1000", ["suppliers"]),
+      get("/api/products?per_page=1000", ["products"]),
+      get("/api/accounts", ["accounts"]),
+      get("/api/users?per_page=200", ["users"]),
+      get("/api/distribution/doctors", ["doctors"]),
+      get("/api/distribution/med-reps", ["med_reps", "reps"]),
     ]).then(([companies, customers, suppliers, products, accounts, users, doctors, reps]) => {
       if (alive) {
         setLookups({ companies, customers, suppliers, products, accounts, users, doctors, reps });
@@ -222,12 +227,12 @@ export function UrduReportsPage() {
           <p className={`${muted} text-center`} dir="ltr">
             {data.shop?.name} · {data.from} to {data.to}
           </p>
-          <Table head={data.columns.map((c) => `${c.urdu} (${c.label})`)}>
+          <Table head={dedupeColumns(data.columns).map((c) => (c.urdu === c.label ? c.urdu : `${c.urdu} (${c.label})`))}>
             {data.rows.length === 0
               ? <Empty cols={data.columns.length} text="No rows in this period." />
               : data.rows.map((row, i) => (
                 <tr key={i}>
-                  {data.columns.map((c) => (
+                  {dedupeColumns(data.columns).map((c) => (
                     <td key={c.key} className={tdCls} dir={c.format === "text" ? "auto" : "ltr"}>
                       {c.format === "money" ? fmt(row[c.key])
                         : c.format === "qty" ? fmtQty(row[c.key]) : String(row[c.key] ?? "")}
@@ -236,7 +241,7 @@ export function UrduReportsPage() {
                 </tr>
               ))}
             <tr className="font-bold bg-cyan-50 dark:bg-slate-700">
-              {data.columns.map((c) => (
+              {dedupeColumns(data.columns).map((c) => (
                 <td key={c.key} className={tdCls} dir={c.format === "text" ? "auto" : "ltr"}>
                   {c.format === "money" ? fmt(data.totals[c.key])
                     : c.format === "qty" ? fmtQty(data.totals[c.key])
@@ -276,7 +281,7 @@ export function ExcelFormatsPage() {
         axios.get("/api/distribution/excel-formats"),
         axios.get("/api/distribution/excel-formats/reminders"),
       ]);
-      setAllColumns(cols.data.columns || []);
+      setAllColumns(dedupeColumns(cols.data.columns || []));
       setFormats(fmts.data.formats || []);
       setReminders(rem.data.reminders || []);
     } catch (e) { toast.error(errMsg(e, "Excel formats could not load.")); }
@@ -297,7 +302,7 @@ export function ExcelFormatsPage() {
             { params: { company_id: companyId, month } })
           : Promise.resolve(null),
       ]);
-      setErrors(v.data.errors || []);
+      setErrors(dedupeStrings(v.data.errors || []));
       setPreview(p?.data || null);
       if (v.data.ok) toast.success("Format is correct. Totals match the group report definition.");
     } catch (e) { toast.error(errMsg(e, "Validation failed.")); }
@@ -382,7 +387,7 @@ export function ExcelFormatsPage() {
         </div>
         {errors.length > 0 && (
           <div className="text-sm text-red-600 dark:text-red-400">
-            {errors.map((e) => <p key={e}>{e}</p>)}
+            {dedupeStrings(errors).map((e) => <p key={e}>{e}</p>)}
           </div>
         )}
         <div className="flex gap-2">

@@ -214,7 +214,13 @@ export function ThemeProvider({ children }) {
       setError(err);
     } finally {
       setLoading(false);
-      applyGraphite(resolveDark(readStoredMode()));
+      // Respect the manual choice: re-sync state + DOM from the
+      // stored mode, never from the server/system.
+      const storedMode = readStoredMode();
+      const dark = resolveDark(storedMode);
+      setModeState(storedMode);
+      setIsDark(dark);
+      applyGraphite(dark);
     }
   }, []);
 
@@ -239,7 +245,11 @@ export function ThemeProvider({ children }) {
   useEffect(() => {
     if (mode !== 'system' || typeof window === 'undefined') return undefined;
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const onChange = () => { const dark = mq.matches; setIsDark(dark); applyGraphite(dark); };
+    const onChange = () => {
+      // Manual light/dark wins over the computer setting.
+      if (readStoredMode() !== 'system') return;
+      const dark = mq.matches; setIsDark(dark); applyGraphite(dark);
+    };
     mq.addEventListener?.('change', onChange);
     return () => mq.removeEventListener?.('change', onChange);
   }, [mode]);

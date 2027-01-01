@@ -58,7 +58,7 @@ export function recalcItem(item, changedField = null) {
   if (packSize > 0) {
     // Quantity
     if (changedField === "pack_quantity") unitQty = Math.round(packQty * packSize);
-    else if (changedField === "unit_quantity") packQty = unitQty / packSize;
+    else if (changedField === "unit_quantity") packQty = Math.round((unitQty / packSize) * 1000) / 1000;
     else if (changedField === "pack_size") {
       if (packQty > 0 && unitQty === 0) unitQty = Math.round(packQty * packSize);
       else if (unitQty > 0 && packQty === 0) packQty = unitQty / packSize;
@@ -90,7 +90,7 @@ export function recalcItem(item, changedField = null) {
 
     // Bonus
     if (changedField === "pack_bonus") unitBonus = Math.round(packBonus * packSize);
-    else if (changedField === "unit_bonus") packBonus = unitBonus / packSize;
+    else if (changedField === "unit_bonus") packBonus = Math.round((unitBonus / packSize) * 1000) / 1000;
     else if (changedField === "pack_size") {
       if (packBonus > 0 && unitBonus === 0) unitBonus = Math.round(packBonus * packSize);
       else if (unitBonus > 0 && packBonus === 0) packBonus = unitBonus / packSize;
@@ -263,6 +263,12 @@ export function recalcFooter(form, changedField = null) {
   const sourceItems = form.items || [];
   const goodsNets = sourceItems.map(rowGoodsNet);
   const goodsTotal = r2(goodsNets.reduce((sum, net) => sum + net, 0));
+  // Discount summary: row Disc% money, so Goods reconciles with the
+  // gross row values (gross - item disc = goods).
+  const itemDiscountTotal = r2(sourceItems.reduce((sum, it) => {
+    const gross = n(it?.unit_quantity) * n(it?.unit_purchase_price);
+    return sum + (gross * n(it?.item_discount_percentage)) / 100;
+  }, 0));
 
   let discountPct = n(form.discount_percentage);
   let discountAmt = n(form.discount_amount);
@@ -379,6 +385,8 @@ export function recalcFooter(form, changedField = null) {
     items,
     rows_total: goodsTotal,
     goods_total: goodsTotal,
+    item_discount_total: itemDiscountTotal,
+    gross_before_item_discount: r2(goodsTotal + itemDiscountTotal),
     gst_total: taxTotals.gst,
     further_total: taxTotals.further,
     adv_tax_total: taxTotals.adv,

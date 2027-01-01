@@ -228,7 +228,7 @@ export default function ModernDatePicker({
 
   return (
     <div
-      className={["relative w-full", className].join(" ")}
+      className={["relative w-full min-w-[132px]", className].join(" ")}
       onPointerEnter={disabled ? undefined : ensureCalendar}
     >
       {Calendar ? (

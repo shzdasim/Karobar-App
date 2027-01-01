@@ -14,6 +14,7 @@ import {
   ConfirmModal, fileToBase64, waAction, waErrorMessage, waInputCls, waLabelCls,
 } from "./WhatsAppActionMenus.jsx";
 import { WaGroupedRow, WaIcon } from "./WhatsAppIos.jsx";
+import { isWhatsAppLive } from "@/utils/whatsappLive.js";
 
 const DAYS = [
   ["monday", "Monday"], ["tuesday", "Tuesday"], ["wednesday", "Wednesday"],
@@ -159,7 +160,9 @@ export default function WhatsAppBusinessSettings({ canUpdate, section: onlySecti
   // account_type may sit on the status root or on agent{}.
   const agent = status?.agent || {};
   const accountType = status?.account_type || agent.account_type || "unknown";
-  const linked = agent.connected ?? agent.linked ?? status?.connected;
+  // Single truth: linked/live = agent running AND connected
+  // (persisted creds alone, agent.linked, is not live).
+  const linked = status ? isWhatsAppLive(agent) : undefined;
   const accountName = profile?.name || agent.name || agent.push_name || status?.name || "";
   const accountNumber = agent.phone || agent.number || agent.me?.id?.split("@")[0]
     || status?.phone || status?.number || "";

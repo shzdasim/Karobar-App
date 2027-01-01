@@ -10,9 +10,8 @@
 // badges (real queues only) and quick-create are preserved.
 import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { IconHome as HomeIcon, IconChevronLeft as ChevronLeftIcon, IconChevronRight as ChevronRightIcon, IconChevronDown as ChevronDownIcon, IconBuildingStore as BuildingStorefrontIcon, IconUsers as UsersIcon, IconLayoutGrid as Squares2X2Icon, IconTag as TagIcon, IconShieldCheck as ShieldCheckIcon, IconRefresh as ArrowPathIcon, IconBox as CubeIcon, IconClipboardList as ClipboardDocumentListIcon, IconArrowBackUp as ArrowUturnLeftIcon, IconFileInvoice as DocumentCurrencyDollarIcon, IconArrowBackUp as ArrowUturnDownIcon, IconClipboardCheck as ClipboardDocumentCheckIcon, IconArrowsExchange as ArrowsRightLeftIcon, IconCash as BanknotesIcon, IconChartBar as ChartBarIcon, IconSettings as Cog6ToothIcon, IconUsersGroup as UserGroupIcon, IconShoppingCart as ShoppingCartIcon, IconUserPlus as UserPlusIcon, IconTruck as TruckIcon, IconCoin as CurrencyDollarIcon, IconCalculator as CalculatorIcon, IconLock as LockClosedIcon, IconLockOpen as LockOpenIcon, IconBook as BookOpenIcon, IconSearch as MagnifyingGlassIcon, IconX as XMarkIcon, IconPlus as PlusIcon, IconStar as StarOutlineIcon, IconBolt as BoltIcon, IconMapPin as MapPinIcon, IconStar as StarSolidIcon, IconSparkles as SparklesIcon, IconRoute as RouteIcon, IconBuilding as BuildingIcon, IconDeviceMobile as DeviceMobileIcon, IconInbox as InboxIcon, IconTools as ToolsIcon, IconPackageOff as PackageOffIcon, IconFileInvoice as FileInvoiceIcon, IconFileSpreadsheet as FileSpreadsheetIcon, IconLanguage as LanguageIcon, IconQrcode as QrCodeIcon, IconMessages as ChatBubbleLeftRightIcon, IconBuildingBank as BuildingLibraryIcon, IconServer as ServerIcon, IconShoppingBag as ShoppingBagIcon } from "@tabler/icons-react";
+import { IconHome as HomeIcon, IconChevronLeft as ChevronLeftIcon, IconChevronRight as ChevronRightIcon, IconChevronDown as ChevronDownIcon, IconBuildingStore as BuildingStorefrontIcon, IconUsers as UsersIcon, IconLayoutGrid as Squares2X2Icon, IconTag as TagIcon, IconShieldCheck as ShieldCheckIcon, IconRefresh as ArrowPathIcon, IconBox as CubeIcon, IconClipboardList as ClipboardDocumentListIcon, IconArrowBackUp as ArrowUturnLeftIcon, IconFileInvoice as DocumentCurrencyDollarIcon, IconArrowBackUp as ArrowUturnDownIcon, IconClipboardCheck as ClipboardDocumentCheckIcon, IconArrowsExchange as ArrowsRightLeftIcon, IconCash as BanknotesIcon, IconChartBar as ChartBarIcon, IconSettings as Cog6ToothIcon, IconUsersGroup as UserGroupIcon, IconShoppingCart as ShoppingCartIcon, IconUserPlus as UserPlusIcon, IconTruck as TruckIcon, IconCoin as CurrencyDollarIcon, IconCalculator as CalculatorIcon, IconLock as LockClosedIcon, IconLockOpen as LockOpenIcon, IconBook as BookOpenIcon, IconSearch as MagnifyingGlassIcon, IconX as XMarkIcon, IconPlus as PlusIcon, IconStar as StarOutlineIcon, IconBolt as BoltIcon, IconMapPin as MapPinIcon, IconStar as StarSolidIcon, IconSparkles as SparklesIcon, IconRoute as RouteIcon, IconBuilding as BuildingIcon, IconDeviceMobile as DeviceMobileIcon, IconInbox as InboxIcon, IconTools as ToolsIcon, IconPackageOff as PackageOffIcon, IconFileInvoice as FileInvoiceIcon, IconFileSpreadsheet as FileSpreadsheetIcon, IconLanguage as LanguageIcon, IconQrcode as QrCodeIcon, IconMessages as ChatBubbleLeftRightIcon, IconBuildingBank as BuildingLibraryIcon, IconServer as ServerIcon } from "@tabler/icons-react";
 import { usePermissions } from "@/api/usePermissions";
-import { useCustomerAppOrders } from "@/hooks/useCustomerAppOrders.js";
 import { useAuth } from "@/context/AuthContext.jsx";
 import { preloadRoute } from "@/utils/routePreload.js";
 import {
@@ -48,7 +47,6 @@ const NAV_ICONS = {
   cart: ShoppingCartIcon,
   qr: QrCodeIcon,
   docCurrency: DocumentCurrencyDollarIcon,
-  bag: ShoppingBagIcon,
   bolt: BoltIcon,
   returnLeft: ArrowUturnLeftIcon,
   returnDown: ArrowUturnDownIcon,
@@ -137,11 +135,6 @@ export default function ClassicSidebar({
   const { user } = useAuth() || {};
   const userId = user?.id ?? user?.email ?? "anon";
   const { loading: permsLoading, has } = usePermissions();
-  // Customer App desk: open-order badge + new-order alert. The nav
-  // entry itself is always visible with permission (Sell & Counter);
-  // ordering OFF only zeroes the badge/alerts. The hook owns the one
-  // 30s poll, like Topbar owns the WhatsApp poll.
-  const { openCount: onlineOrdersOpen } = useCustomerAppOrders();
   const saleSystemCtx = useSaleSystem();
   const {
     hasWholesale,
@@ -224,10 +217,9 @@ export default function ClassicSidebar({
       if (item.badge === "gatepass") return gatepassWaiting;
       if (item.badge === "claims") return claimsWaiting;
       if (item.badge === "phoneUpload") return phoneUploadWaiting;
-      if (item.badge === "onlineOrders") return onlineOrdersOpen;
       return 0;
     },
-    [expiryAlertCount, gatepassWaiting, claimsWaiting, phoneUploadWaiting, onlineOrdersOpen]
+    [expiryAlertCount, gatepassWaiting, claimsWaiting, phoneUploadWaiting]
   );
 
   const brandName = appName && appName !== "ERP" ? appName : "Karobar App";
@@ -465,7 +457,11 @@ export default function ClassicSidebar({
         const input = searchInputRef.current;
         if (!input || document.activeElement === input) return;
         const active = document.activeElement;
-        if (active && active !== document.body && !el.contains(active)) return;
+        // Alt+K was pressed from the return-focus field (e.g. an
+        // invoice qty): focus MUST move to search. Only give up if
+        // the user deliberately moved to a different control since.
+        if (active && active !== document.body && !el.contains(active)
+          && active !== returnFocusRef.current) return;
         input.focus();
         input.select?.();
       };
@@ -644,20 +640,7 @@ export default function ClassicSidebar({
             ? { "data-phone-upload-badge": true }
             : {};
     return (
-      <span
-        {...attr}
-        className="focus-badge"
-        style={
-          item.badge === "onlineOrders"
-            ? { backgroundColor: "#064E3B", color: "#fff" }
-            : undefined
-        }
-        title={
-          item.badge === "onlineOrders"
-            ? `${count} customer order(s) awaiting action`
-            : `${count} waiting`
-        }
-      >
+      <span {...attr} className="focus-badge" title={`${count} waiting`}>
         {count > 99 ? "99+" : count}
       </span>
     );
