@@ -366,6 +366,15 @@ async function buildLedgerView(conn, customerId, from, to, recent = null) {
       invoice_settled: r2(invoiceSettled), invoice_due: r2(invoiceDue),
       _cash_balance_remaining: r2(Math.max(total - cashReceivedOnInv, 0)),
       _cash_received: r2(cashReceivedOnInv),
+      // Day-mimic fix: balance_remaining is the invoice DUE after
+      // allocated payments, so a client that adds it and then also
+      // subtracts the payment row double-counts the receipt
+      // (180 bill, 100 receipt -> running -20 instead of due 80).
+      // running_delta is the cash-basis step for THIS row: bill less
+      // cash received directly on the invoice; the allocated receipt
+      // steps on its own payment row.
+      cash_received_on_invoice: r2(cashReceivedOnInv),
+      running_delta: r2(Math.max(total - cashReceivedOnInv, 0)),
       payment_method: null, account_id: null, treasury_posted_amount: 0, cash_effect: false, money_direction: 'received',
       description: 'Sale Invoice ' + (inv.posted_number ?? ''),
     };
@@ -388,6 +397,10 @@ async function buildLedgerView(conn, customerId, from, to, recent = null) {
       treasury_posted_amount: r2(Number(r.treasury_posted_amount || 0)),
       cash_effect: Boolean(Number(r.cash_effect || 0)),
       money_direction: directionOf(r),
+      cash_received_on_invoice: r2(invRecv),
+      running_delta: isInvoiceLike
+        ? r2(invTotal - invRecv)
+        : r2((directionOf(r) === 'paid' ? 1 : -1) * Number(r.credited_amount || 0)),
     };
   });
   const all = [...invoiceRows, ...mp].sort((a, b) => {
@@ -428,9 +441,7 @@ async function buildLedgerView(conn, customerId, from, to, recent = null) {
     const [[mpAgg]] = await conn.query(
       `SELECT COALESCE(SUM(CASE WHEN (entry_date < ? OR (entry_date = ? AND id < ?))
               THEN CASE WHEN entry_type = 'manual'
-                        THEN CASE WHEN invoice_total < 0 THEN invoice_total - total_received
-                                  WHEN invoice_total - total_received > 0 THEN invoice_total - total_received
-                                  ELSE 0 END
+                        THEN invoice_total - total_received
                         WHEN money_direction = 'paid' THEN credited_amount
                         ELSE -credited_amount END
               ELSE 0 END), 0) AS pre_delta,
@@ -452,9 +463,7 @@ async function buildLedgerView(conn, customerId, from, to, recent = null) {
   }
   let running = openingBalance;
   for (const row of all) {
-    if (row.entry_type === 'invoice') running += Number(row._cash_balance_remaining ?? row.balance_remaining ?? 0);
-    else if (row.entry_type === 'manual') running += Number(row.balance_remaining || 0);
-    else if (row.entry_type === 'payment') running += (directionOf(row) === 'paid' ? 1 : -1) * Number(row.credited_amount || 0);
+    running += Number(row.running_delta || 0);
     row.running_balance = r2(running);
   }
   let totalInvoiced = 0;
@@ -474,7 +483,10 @@ async function buildLedgerView(conn, customerId, from, to, recent = null) {
   const summary = {
     opening_balance: r2(openingBalance),
     total_invoiced: r2(totalInvoiced),
-    received_on_invoice: r2(receivedOnInv),
+    // Cash received directly on invoices only; allocated receipts are
+    // counted once, in payments_credited, so the header ties:
+    // invoiced - received_on_invoice - payments_credited = net.
+    received_on_invoice: r2(cashReceivedOnInv),
     payments_credited: r2(paymentsCred),
     net_balance: netOverride !== null ? netOverride
       : r2(openingBalance + (totalInvoiced - cashReceivedOnInv) - paymentsCred),

@@ -63,6 +63,10 @@ const PurchaseTaxFieldsSetting = lazy(() => import("@/components/settings/Purcha
 const PurchaseOcrSetting = lazy(() => import("@/components/settings/PurchaseOcrSetting.jsx"));
 const PhoneUploadSetting = lazy(() => import("@/components/settings/PhoneUploadSetting.jsx"));
 const DistributionModule2Setting = lazy(() => import("@/components/settings/DistributionModule2Setting.jsx"));
+const DistributionCompanyLedgerSetting = lazy(() => import("@/components/settings/DistributionCompanyLedgerSetting.jsx"));
+const DistributionRoutesSetting = lazy(() => import("@/components/settings/DistributionRoutesSetting.jsx"));
+const DistributionMedRepSetting = lazy(() => import("@/components/settings/DistributionMedRepSetting.jsx"));
+const DistributionModules814Setting = lazy(() => import("@/components/settings/DistributionModules814Setting.jsx"));
 const DistributionModule3Setting = lazy(() => import("@/components/settings/DistributionModule3Setting.jsx"));
 const DistributionModule4Setting = lazy(() => import("@/components/settings/DistributionModule4Setting.jsx"));
 const DistributionModule5Setting = lazy(() => import("@/components/settings/DistributionModule5Setting.jsx"));
@@ -87,6 +91,7 @@ const ThemeSetting = lazy(() => import("@/components/settings/ThemeSetting.jsx")
 const LicenseSetting = lazy(() => import("@/components/settings/LicenseSetting.jsx"));
 const UserManual = lazy(() => import("@/pages/UserManual.jsx"));
 const CustomerAppSetting = lazy(() => import("@/components/settings/CustomerAppSetting.jsx"));
+const AboutSetting = lazy(() => import("@/components/settings/AboutSetting.jsx"));
 
 const TAB_ICONS = {
   general: StoreIcon, "business-mode": ExchangeIcon, sales: ShoppingCartIcon, purchases: TruckIcon,
@@ -674,6 +679,10 @@ export default function Setting() {
           )}
           {activeTabMeta.id === "distribution" && (
             <div className="space-y-4">
+              <DistributionRoutesSetting form={form} setForm={setForm} disableInputs={disableInputs} />
+              <DistributionMedRepSetting form={form} setForm={setForm} disableInputs={disableInputs} />
+              <DistributionModules814Setting form={form} setForm={setForm} disableInputs={disableInputs} />
+              <DistributionCompanyLedgerSetting form={form} setForm={setForm} disableInputs={disableInputs} />
               <DistributionModule5Setting form={form} setForm={setForm} disableInputs={disableInputs} />
               <DistributionModule4Setting form={form} setForm={setForm} disableInputs={disableInputs} />
               <DistributionModule3Setting form={form} setForm={setForm} disableInputs={disableInputs} />
@@ -754,7 +763,12 @@ export default function Setting() {
               themeColors={themeColors} primaryTextColor={primaryTextColor}
             />
           )}
-          {activeTabMeta.id === "user-manual" && <UserManual />}
+          {activeTabMeta.id === "user-manual" && (
+            <div className="space-y-4">
+              <AboutSetting />
+              <UserManual />
+            </div>
+          )}
         </Suspense>
 
         {pageSaveFields && (

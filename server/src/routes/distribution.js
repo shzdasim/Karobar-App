@@ -11,6 +11,7 @@ const { pool } = require('../db');
 const { serialize, validationError } = require('../helpers');
 const { authMiddleware, requirePerm, can } = require('../auth');
 const dist = require('../services/distribution');
+const routeSvc = require('../services/distributionRoutes');
 const { signedStorageUrl } = require('../services/signedUrls');
 const { recordHistory } = require('../services/documentHistory');
 const { storageRoot, resolveStorageFile } = require('./storageFiles');
@@ -80,6 +81,7 @@ router.get('/distribution/context', async (req, res, next) => {
 async function townRow(id) {
   const [rows] = await pool.query(
     `SELECT t.*, s.name AS default_salesman_name,
+       z.name AS zone_name, b.name AS block_name,
        (SELECT COUNT(*) FROM distribution_areas a WHERE a.town_id = t.id) AS areas_count,
        (SELECT COUNT(*) FROM customers c WHERE c.town_id = t.id) AS customers_count,
        (SELECT COALESCE(SUM(si.total - si.total_receive), 0) FROM sale_invoices si
@@ -87,12 +89,18 @@ async function townRow(id) {
         WHERE c2.town_id = t.id AND (si.status IS NULL OR si.status != 'reversed')) AS udhar
      FROM distribution_towns t
      LEFT JOIN distribution_salesmen s ON s.id = t.default_salesman_id
+     LEFT JOIN distribution_zones z ON z.id = t.zone_id
+     LEFT JOIN distribution_blocks b ON b.id = t.block_id
      WHERE t.id = ? LIMIT 1`, [id]);
   if (!rows.length) return null;
   const [areas] = await pool.query(
     'SELECT id, town_id, name FROM distribution_areas WHERE town_id = ? ORDER BY name', [id]);
   return {
     ...rows[0],
+    zone_id: rows[0].zone_id ? Number(rows[0].zone_id) : null,
+    block_id: rows[0].block_id ? Number(rows[0].block_id) : null,
+    route_sequence: rows[0].route_sequence === null || rows[0].route_sequence === undefined
+      ? null : Number(rows[0].route_sequence),
     areas_count: Number(rows[0].areas_count),
     customers_count: Number(rows[0].customers_count),
     udhar: Math.round(Number(rows[0].udhar || 0) * 100) / 100,
@@ -127,7 +135,7 @@ async function syncTownAreas(townId, names) {
     }
   }
 }
-async function validateTown(body, excludeId = null) {
+async function validateTown(body, excludeId = null, existing = null) {
   const errors = {};
   const data = {};
   if (body.name !== undefined) {
@@ -150,13 +158,40 @@ async function validateTown(body, excludeId = null) {
       errors.default_salesman_id = ['The selected salesman does not exist.'];
     }
   }
+  if (body.zone_id !== undefined || body.block_id !== undefined) {
+    try {
+      const eff = await routeSvc.validateTownRoute(pool, {
+        zoneId: body.zone_id !== undefined ? body.zone_id : existing?.zone_id,
+        blockId: body.block_id !== undefined ? body.block_id : existing?.block_id,
+      });
+      data.zone_id = eff.zone_id;
+      data.block_id = eff.block_id;
+    } catch (e) {
+      const field = Object.keys(e.body?.errors || {})[0] || 'block_id';
+      errors[field] = [e.message];
+    }
+  }
+  if (body.route_sequence !== undefined) {
+    data.route_sequence = routeSvc.normalizeSequence(body.route_sequence);
+    if (Number.isNaN(data.route_sequence)) {
+      errors.route_sequence = ['Route sequence must be a whole number (1, 2, 3…) or empty.'];
+    }
+  }
   return { data, errors };
 }
 router.get('/distribution/towns', viewPerm, async (req, res, next) => {
   try {
     const w = searchWhere(req, ['t.name', 't.code']);
+    const conds = [];
+    const extraParams = [];
+    if (req.query.zone_id) { conds.push('t.zone_id = ?'); extraParams.push(Number(req.query.zone_id)); }
+    if (req.query.block_id) { conds.push('t.block_id = ?'); extraParams.push(Number(req.query.block_id)); }
+    const whereSql = conds.length
+      ? `${w.sql ? `${w.sql} AND ` : ' WHERE '}${conds.join(' AND ')}` : w.sql;
     const [rows] = await pool.query(
-      `SELECT t.id FROM distribution_towns t${w.sql} ORDER BY t.name LIMIT 1000`, w.params);
+      `SELECT t.id FROM distribution_towns t${whereSql}
+        ORDER BY COALESCE(t.route_sequence, 999999), t.name LIMIT 1000`,
+      [...w.params, ...extraParams]);
     const out = [];
     for (const r of rows) out.push(await townRow(r.id)); // eslint-disable-line no-await-in-loop
     res.json(serialize(out));
@@ -173,7 +208,12 @@ router.post('/distribution/towns', managePerm, async (req, res, next) => {
       `INSERT INTO distribution_towns (${fields.join(', ')}) VALUES (${fields.map(() => '?').join(', ')})`,
       fields.map((f) => data[f]));
     await syncTownAreas(ins.insertId, body.areas);
-    res.status(201).json(serialize(await townRow(ins.insertId)));
+    const createdTown = await townRow(ins.insertId);
+    await routeSvc.audit(pool, {
+      entityType: 'town', entityId: Number(ins.insertId), action: 'created',
+      after: createdTown, userId: req.user?.id,
+    });
+    res.status(201).json(serialize(createdTown));
   } catch (e) { next(e); }
 });
 router.get('/distribution/towns/:id', viewPerm, async (req, res, next) => {
@@ -188,7 +228,7 @@ router.put('/distribution/towns/:id', managePerm, async (req, res, next) => {
     const existing = await townRow(req.params.id);
     if (!existing) return res.status(404).json({ message: 'Town not found' });
     const body = req.body || {};
-    const { data, errors } = await validateTown(body, Number(req.params.id));
+    const { data, errors } = await validateTown(body, Number(req.params.id), existing);
     if (Object.keys(errors).length) return validationError(res, errors);
     const fields = Object.keys(data);
     if (fields.length) {
@@ -197,7 +237,12 @@ router.put('/distribution/towns/:id', managePerm, async (req, res, next) => {
         [...fields.map((f) => data[f]), req.params.id]);
     }
     await syncTownAreas(Number(req.params.id), body.areas);
-    res.json(serialize(await townRow(req.params.id)));
+    const updatedTown = await townRow(req.params.id);
+    await routeSvc.audit(pool, {
+      entityType: 'town', entityId: Number(req.params.id), action: 'updated',
+      before: existing, after: updatedTown, userId: req.user?.id,
+    });
+    res.json(serialize(updatedTown));
   } catch (e) { next(e); }
 });
 router.delete('/distribution/towns/:id', managePerm, async (req, res, next) => {
@@ -316,6 +361,14 @@ async function salesmanRow(id) {
     `SELECT t.id, t.name FROM distribution_salesman_towns st
      JOIN distribution_towns t ON t.id = st.town_id
      WHERE st.salesman_id = ? ORDER BY t.name`, [id]);
+  const [zones] = await pool.query(
+    `SELECT z.id, z.name FROM distribution_salesman_zones sz
+     JOIN distribution_zones z ON z.id = sz.zone_id
+     WHERE sz.salesman_id = ? ORDER BY z.name`, [id]).catch(() => [[]]);
+  const [blocks] = await pool.query(
+    `SELECT b.id, b.name FROM distribution_salesman_blocks sb
+     JOIN distribution_blocks b ON b.id = sb.block_id
+     WHERE sb.salesman_id = ? ORDER BY b.name`, [id]).catch(() => [[]]);
   return {
     ...rows[0],
     is_active: Number(rows[0].is_active ?? 1),
@@ -323,6 +376,10 @@ async function salesmanRow(id) {
     customers_count: Number(rows[0].customers_count),
     towns: towns.map((t) => ({ id: Number(t.id), name: t.name })),
     town_ids: towns.map((t) => Number(t.id)),
+    zones: zones.map((z) => ({ id: Number(z.id), name: z.name })),
+    zone_ids: zones.map((z) => Number(z.id)),
+    blocks: blocks.map((b) => ({ id: Number(b.id), name: b.name })),
+    block_ids: blocks.map((b) => Number(b.id)),
   };
 }
 async function syncSalesmanTowns(salesmanId, townIds) {
@@ -400,6 +457,13 @@ router.post('/distribution/salesmen', managePerm, async (req, res, next) => {
       fields.map((f) => data[f]));
     const townErr = await syncSalesmanTowns(ins.insertId, body.town_ids);
     if (townErr) return validationError(res, { town_ids: [townErr] });
+    try {
+      await routeSvc.syncSalesmanRoutes(pool, ins.insertId,
+        { zoneIds: body.zone_ids, blockIds: body.block_ids }, req.user);
+    } catch (e) {
+      if (e.status === 422 && e.body) return res.status(422).json(e.body);
+      throw e;
+    }
     res.status(201).json(serialize(await salesmanRow(ins.insertId)));
   } catch (e) { next(e); }
 });
@@ -425,6 +489,13 @@ router.put('/distribution/salesmen/:id', managePerm, async (req, res, next) => {
     }
     const townErr = await syncSalesmanTowns(Number(req.params.id), body.town_ids);
     if (townErr) return validationError(res, { town_ids: [townErr] });
+    try {
+      await routeSvc.syncSalesmanRoutes(pool, Number(req.params.id),
+        { zoneIds: body.zone_ids, blockIds: body.block_ids }, req.user);
+    } catch (e) {
+      if (e.status === 422 && e.body) return res.status(422).json(e.body);
+      throw e;
+    }
     res.json(serialize(await salesmanRow(req.params.id)));
   } catch (e) { next(e); }
 });
@@ -487,6 +558,10 @@ async function syncCompanyBrands(companyId, brandIds) {
     // eslint-disable-next-line no-await-in-loop
     if (!(await exists('brands', id))) return `Brand ${id} does not exist.`;
   }
+  const [existingLinks] = await pool.query(
+    'SELECT brand_id FROM distribution_company_brands WHERE company_id = ?', [companyId]);
+  const removed = existingLinks.map((r) => Number(r.brand_id))
+    .filter((id) => !ids.includes(id));
   await pool.query('DELETE FROM distribution_company_brands WHERE company_id = ?', [companyId]);
   for (const id of ids) {
     // eslint-disable-next-line no-await-in-loop
@@ -494,6 +569,19 @@ async function syncCompanyBrands(companyId, brandIds) {
       'INSERT IGNORE INTO distribution_company_brands (company_id, brand_id) VALUES (?, ?)',
       [companyId, id]);
   }
+  // Principal sync respects a person: brands linked by hand clear any
+  // sync exclusion; brands unlinked by hand (and not linked to another
+  // principal) stay unlinked instead of being re-synced.
+  try {
+    await dist.clearCompanySyncExclusions(ids);
+    if (removed.length) {
+      const [stillLinked] = await pool.query(
+        `SELECT brand_id FROM distribution_company_brands
+          WHERE brand_id IN (${removed.map(() => '?').join(', ')})`, removed);
+      const still = new Set(stillLinked.map((r) => Number(r.brand_id)));
+      await dist.recordCompanySyncExclusions(removed.filter((id) => !still.has(id)));
+    }
+  } catch (_) { /* exclusions table not migrated yet */ }
   return null;
 }
 async function validateCompany(body, excludeId = null) {
@@ -529,6 +617,11 @@ async function validateCompany(body, excludeId = null) {
 }
 router.get('/distribution/companies', viewPerm, async (req, res, next) => {
   try {
+    // Principal master sync: products carry their company as brand, so
+    // Claims / Principal Excel / scheme dropdowns (all read this list)
+    // must not sit empty while products have companies. Best-effort:
+    // a sync hiccup never breaks the list itself.
+    try { await dist.syncPrincipalsFromProductBrands(); } catch (_) { /* list still answers */ }
     const w = searchWhere(req, ['co.name', 'co.code']);
     const [rows] = await pool.query(
       `SELECT co.id FROM distribution_companies co${w.sql} ORDER BY co.name LIMIT 1000`, w.params);
@@ -549,6 +642,9 @@ router.post('/distribution/companies', managePerm, async (req, res, next) => {
       fields.map((f) => data[f]));
     const brandErr = await syncCompanyBrands(ins.insertId, body.brand_ids);
     if (brandErr) return validationError(res, { brand_ids: [brandErr] });
+    // Re-adding a principal by its brand name clears the sync exclusion
+    // so the brand links back on the next sync.
+    try { await dist.clearCompanySyncExclusionForName(data.name); } catch (_) { /* backstop */ }
     res.status(201).json(serialize(await companyRow(ins.insertId)));
   } catch (e) { next(e); }
 });
@@ -574,6 +670,9 @@ router.put('/distribution/companies/:id', managePerm, async (req, res, next) => 
     }
     const brandErr = await syncCompanyBrands(Number(req.params.id), body.brand_ids);
     if (brandErr) return validationError(res, { brand_ids: [brandErr] });
+    if (data.name) {
+      try { await dist.clearCompanySyncExclusionForName(data.name); } catch (_) { /* backstop */ }
+    }
     res.json(serialize(await companyRow(req.params.id)));
   } catch (e) { next(e); }
 });
@@ -591,6 +690,14 @@ router.delete('/distribution/companies/:id', managePerm, async (req, res, next) 
           `This company has ${claimCount.c} claim(s). Claims history must stay, so the company cannot be deleted.`] });
       }
     } catch (_) { /* claims table not migrated yet: nothing to guard */ }
+    // Principal sync must not resurrect a deliberately deleted company:
+    // remember its brands as excluded (manual re-add clears this).
+    try {
+      const [links] = await pool.query(
+        'SELECT brand_id FROM distribution_company_brands WHERE company_id = ?',
+        [req.params.id]);
+      await dist.recordCompanySyncExclusions(links.map((r) => Number(r.brand_id)));
+    } catch (_) { /* exclusions table not migrated yet */ }
     await pool.query('DELETE FROM distribution_companies WHERE id = ?', [req.params.id]);
     res.status(204).send();
   } catch (e) { next(e); }

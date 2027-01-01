@@ -561,7 +561,7 @@ export const NAV_SECTIONS = [
         path: "/distribution/help",
         icon: "help",
         permAny: ["sale-invoice.view", "distribution.view", "setting.view"],
-        aliases: ["help", "training", "manual", "urdu help", "guide"],
+        aliases: ["help", "training", "manual", "urdu help", "guide", "about", "version", "update", "check for updates"],
       },
       {
         name: "AI Assistant",

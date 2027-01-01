@@ -30,6 +30,23 @@ export const DEFAULT_LICENCE_WARN_DAYS = 30;
 
 // Settings keys owned by this module (settingsForm.js group
 // "distribution"; catalogued exactly once in settingsCatalog.js).
+// Company Ledger (proposal row 1): require-company-on-purchase rule.
+export const DISTRIBUTION_COMPANY_LEDGER_SETTINGS_FIELDS = [
+  "distribution_require_company_on_purchase",
+];
+
+// Block & Zone Routes (proposal row 2): require block/zone rule.
+export const DISTRIBUTION_ROUTES_SETTINGS_FIELDS = [
+  "distribution_require_route_mode",
+];
+
+// Med Rep / Doctor / SPO (proposal row 3): commission default +
+// require rep/doctor rule (Off default, wholesale only).
+export const DISTRIBUTION_MEDREP_SETTINGS_FIELDS = [
+  "distribution_medrep_commission_percent",
+  "distribution_require_medrep_mode",
+];
+
 export const DISTRIBUTION_MODULE2_SETTINGS_FIELDS = [
   "distribution_claims_enabled",
   "distribution_claim_approval_required",
@@ -250,12 +267,12 @@ const DISTRIBUTION_SECTION = {
       aliases: ["customer", "pharmacy", "doctor", "institute", "distributor"],
     },
     {
-      name: "Towns & Areas",
+      name: "Towns, Blocks & Zones",
       path: "/distribution/towns",
       icon: "mapPin",
       perm: "distribution.view",
       match: ["/distribution/towns"],
-      aliases: ["town", "area", "route", "city"],
+      aliases: ["town", "area", "route", "city", "block", "zone", "blocks", "zones", "route tree"],
       quickCreatePath: "/distribution/towns?new=1",
       quickCreatePerm: "distribution.manage",
       quickCreateLabel: "Add Town",
@@ -319,13 +336,150 @@ const DISTRIBUTION_SECTION = {
       quickCreateLabel: "New Claim",
     },
     {
+      // Company Ledger (proposal row 1): principal payable, claims
+      // receivable, purchase split, parked COMPANYS opening.
+      name: "Company Ledger",
+      path: "/distribution/company-ledger",
+      icon: "building",
+      perm: "distribution.company_ledger",
+      match: ["/distribution/company-ledger"],
+      aliases: ["company ledger", "principal", "companys", "company balance", "principal ledger"],
+      quickCreatePath: "/distribution/company-ledger?tab=entries",
+      quickCreatePerm: "distribution.company_ledger",
+      quickCreateLabel: "Record Company Payment / Receipt",
+    },
+    {
+      // Med Rep / Doctor / SPO (proposal row 3): reps, doctors,
+      // visits, SPO orders, commission report.
+      name: "Med Reps & Doctors",
+      path: "/distribution/med-reps",
+      icon: "users",
+      perm: "distribution.medrep.view",
+      match: ["/distribution/med-reps"],
+      aliases: ["med rep", "medical rep", "doctor", "clinic", "visit", "spo", "commission", "pmdc"],
+      quickCreatePath: "/distribution/med-reps?tab=reps&new=1",
+      quickCreatePerm: "distribution.medrep.manage",
+      quickCreateLabel: "Add Med Rep",
+    },
+    {
+      name: "SPO Orders",
+      path: "/distribution/med-reps?tab=spo",
+      icon: "clipboardList",
+      perm: "distribution.medrep.view",
+      match: ["/distribution/med-reps"],
+      aliases: ["spo", "spo order", "special order", "promotion order"],
+      quickCreatePath: "/distribution/med-reps?tab=spo&new=1",
+      quickCreatePerm: "distribution.medrep.manage",
+      quickCreateLabel: "New SPO Order",
+    },
+    {
       // Module 2: group-by report builder incl. Profit.
       name: "Group Reports",
       path: "/distribution/reports",
       icon: "chart",
       perm: "distribution.reports.view",
       match: ["/distribution/reports"],
-      aliases: ["group report", "sales by town", "sales by salesman", "profit by company", "report builder"],
+      aliases: ["group report", "sales by town", "sales by zone", "sales by block", "sales by salesman", "profit by company", "report builder"],
+    },
+    {
+      // Missing-features Module 4: who buys what / stopped buying.
+      name: "Sales Matrix",
+      path: "/distribution/reports/matrix",
+      icon: "chart",
+      perm: "reports.matrix",
+      match: ["/distribution/reports/matrix"],
+      aliases: ["sales matrix", "matrix", "who buys what", "stopped buying", "zero buyer", "product customer"],
+    },
+    {
+      // Missing-features Module 5: scheme true cost + hidden discount.
+      name: "Bonus & Hidden Discount",
+      path: "/distribution/reports/scheme-cost",
+      icon: "tag",
+      perm: "reports.scheme_cost",
+      match: ["/distribution/reports/scheme-cost"],
+      aliases: ["bonus cost", "hidden discount", "scheme cost", "true cost", "net rate", "margin truth", "rest bonus due"],
+    },
+    {
+      // Missing-features Module 6: week/month/quarter comparison.
+      name: "Period Comparison",
+      path: "/distribution/reports/compare",
+      icon: "chart",
+      perm: "reports.compare",
+      match: ["/distribution/reports/compare"],
+      aliases: ["period comparison", "compare", "growth", "last month", "this month vs last", "variance"],
+    },
+    {
+      // Missing-features Module 7: retail vs wholesale split.
+      name: "Retail vs Wholesale",
+      path: "/distribution/reports/mode-picture",
+      icon: "chart",
+      perm: "reports.mode_picture",
+      match: ["/distribution/reports/mode-picture"],
+      aliases: ["retail vs wholesale", "mode picture", "retail wholesale split", "two businesses"],
+    },
+
+    {
+      // Missing-features Module 8: full Urdu report centre.
+      name: "Urdu Reports",
+      path: "/distribution/urdu-reports",
+      icon: "chart",
+      perm: "printing.urdu_reports",
+      match: ["/distribution/urdu-reports"],
+      aliases: ["urdu report", "urdu reports", "اردو رپورٹ", "rtl", "urdu print"],
+    },
+    {
+      // Missing-features Module 9: per-company Excel format builder.
+      name: "Company Excel Formats",
+      path: "/distribution/excel-formats",
+      icon: "chart",
+      perm: "distribution.excel_formats",
+      match: ["/distribution/excel-formats"],
+      aliases: ["excel format", "company excel", "principal format", "format builder"],
+    },
+    {
+      // Missing-features Module 10: warranty split print.
+      name: "Warranty Splitting",
+      path: "/distribution/warranty",
+      icon: "tag",
+      perm: "sales.warranty",
+      match: ["/distribution/warranty"],
+      aliases: ["warranty", "warranty split", "warranty card", "guarantee"],
+    },
+    {
+      // Missing-features Module 11: cheque register.
+      name: "Cheque Register",
+      path: "/distribution/cheques",
+      icon: "chart",
+      perm: "money.cheques",
+      match: ["/distribution/cheques"],
+      aliases: ["cheque", "cheques", "bounce", "deposit slip", "cheque due"],
+    },
+    {
+      // Missing-features Module 12: samples register.
+      name: "Samples Register",
+      path: "/distribution/samples",
+      icon: "tag",
+      perm: "distribution.samples",
+      match: ["/distribution/samples"],
+      aliases: ["samples", "sample stock", "doctor samples", "free samples"],
+    },
+    {
+      // Missing-features Module 13: shift sales + Z-report.
+      name: "Shift Sales",
+      path: "/distribution/shifts",
+      icon: "chart",
+      perm: "money.shifts",
+      match: ["/distribution/shifts"],
+      aliases: ["shift", "shift sales", "z report", "counter shift", "float"],
+    },
+    {
+      // Missing-features Module 14: invoice book serial audit.
+      name: "Invoice Book Serials",
+      path: "/distribution/invoice-books",
+      icon: "chart",
+      perm: "sales.invoice_books",
+      match: ["/distribution/invoice-books"],
+      aliases: ["invoice book", "book serial", "serial audit", "missing serial"],
     },
     {
       // Module 5: start-empty trial home + setup wizard.

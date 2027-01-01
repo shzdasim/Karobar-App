@@ -194,10 +194,28 @@ const DistributionCompanies = registerLazy(() => import("../pages/Distribution/C
 // Distribution Module 2: claims / recovery / group reports (guarded),
 // day-cash book + dead stock (both modes, API permission-gated).
 const DistributionClaims = registerLazy(() => import("../pages/Distribution/Module2.jsx").then((m) => ({ default: m.ClaimsPage })), ["/distribution/claims"]);
+// Company Ledger (proposal row 1): principal payable/claims/split/opening.
+const DistributionCompanyLedger = registerLazy(() => import("../pages/Distribution/CompanyLedger.jsx"), ["/distribution/company-ledger"]);
+// Med Rep / Doctor / SPO (proposal row 3): reps/doctors/visits/SPO/reports.
+const DistributionMedRep = registerLazy(() => import("../pages/Distribution/MedRep.jsx"), ["/distribution/med-reps"]);
 const DistributionSupply = registerLazy(() => import("../pages/Distribution/Module3.jsx").then((m) => ({ default: m.SupplyPage })), ["/distribution/supply"]);
 const DistributionSchemes = registerLazy(() => import("../pages/Distribution/Module3.jsx").then((m) => ({ default: m.SchemesPage })), ["/distribution/schemes"]);
 const DistributionRecovery = registerLazy(() => import("../pages/Distribution/Module2.jsx").then((m) => ({ default: m.RecoveryPage })), ["/distribution/recovery"]);
 const DistributionGroupReports = registerLazy(() => import("../pages/Distribution/Module2.jsx").then((m) => ({ default: m.GroupReportsPage })), ["/distribution/reports"]);
+// Missing-features Modules 4-7: matrix / scheme cost / compare / mode picture.
+const DistributionSalesMatrix = registerLazy(() => import("../pages/Distribution/Reports47.jsx").then((m) => ({ default: m.SalesMatrixPage })), ["/distribution/reports/matrix"]);
+const DistributionSchemeCost = registerLazy(() => import("../pages/Distribution/Reports47.jsx").then((m) => ({ default: m.SchemeCostPage })), ["/distribution/reports/scheme-cost"]);
+const DistributionPeriodCompare = registerLazy(() => import("../pages/Distribution/Reports47.jsx").then((m) => ({ default: m.PeriodComparePage })), ["/distribution/reports/compare"]);
+const DistributionModePicture = registerLazy(() => import("../pages/Distribution/Reports47.jsx").then((m) => ({ default: m.ModePicturePage })), ["/distribution/reports/mode-picture"]);
+// Missing-features Modules 8-14: Urdu Reports, Company Excel
+// Formats, Warranty, Cheques, Samples, Shifts, Invoice Books.
+const DistributionUrduReports = registerLazy(() => import("../pages/Distribution/Modules814.jsx").then((m) => ({ default: m.UrduReportsPage })), ["/distribution/urdu-reports"]);
+const DistributionExcelFormats = registerLazy(() => import("../pages/Distribution/Modules814.jsx").then((m) => ({ default: m.ExcelFormatsPage })), ["/distribution/excel-formats"]);
+const DistributionWarranty = registerLazy(() => import("../pages/Distribution/Modules814.jsx").then((m) => ({ default: m.WarrantyPage })), ["/distribution/warranty"]);
+const DistributionCheques = registerLazy(() => import("../pages/Distribution/Modules814.jsx").then((m) => ({ default: m.ChequesPage })), ["/distribution/cheques"]);
+const DistributionSamples = registerLazy(() => import("../pages/Distribution/Modules814.jsx").then((m) => ({ default: m.SamplesPage })), ["/distribution/samples"]);
+const DistributionShifts = registerLazy(() => import("../pages/Distribution/Modules814.jsx").then((m) => ({ default: m.ShiftsPage })), ["/distribution/shifts"]);
+const DistributionInvoiceBooks = registerLazy(() => import("../pages/Distribution/Modules814.jsx").then((m) => ({ default: m.InvoiceBooksPage })), ["/distribution/invoice-books"]);
 const DistributionBooks = registerLazy(() => import("../pages/Distribution/Module2.jsx").then((m) => ({ default: m.DayCashBookPage })), ["/distribution/books"]);
 const DistributionDeadStock = registerLazy(() => import("../pages/Distribution/Module2.jsx").then((m) => ({ default: m.DeadStockPage })), ["/distribution/dead-stock"]);
 // Distribution Module 4: period close + Urdu printing (both modes,
@@ -514,8 +532,21 @@ export default function AppRoutes() {
           <Route path="/distribution/supply" element={<DistributionGuard perm="gatepass.view"><DistributionSupply /></DistributionGuard>} />
           <Route path="/distribution/schemes" element={<DistributionGuard perm="schemes.view"><DistributionSchemes /></DistributionGuard>} />
           <Route path="/distribution/claims" element={<DistributionGuard perm="claims.view"><DistributionClaims /></DistributionGuard>} />
+          <Route path="/distribution/company-ledger" element={<DistributionGuard perm="distribution.company_ledger"><DistributionCompanyLedger /></DistributionGuard>} />
+          <Route path="/distribution/med-reps" element={<DistributionGuard perm="distribution.medrep.view"><DistributionMedRep /></DistributionGuard>} />
           <Route path="/distribution/recovery" element={<DistributionGuard perm="recovery.view"><DistributionRecovery /></DistributionGuard>} />
           <Route path="/distribution/reports" element={<DistributionGuard perm="distribution.reports.view"><DistributionGroupReports /></DistributionGuard>} />
+          <Route path="/distribution/reports/matrix" element={<DistributionGuard perm="reports.matrix"><DistributionSalesMatrix /></DistributionGuard>} />
+          <Route path="/distribution/reports/scheme-cost" element={<DistributionGuard perm="reports.scheme_cost"><DistributionSchemeCost /></DistributionGuard>} />
+          <Route path="/distribution/reports/compare" element={<DistributionGuard perm="reports.compare"><DistributionPeriodCompare /></DistributionGuard>} />
+          <Route path="/distribution/reports/mode-picture" element={<DistributionGuard perm="reports.mode_picture"><DistributionModePicture /></DistributionGuard>} />
+          <Route path="/distribution/urdu-reports" element={<DistributionGuard perm="printing.urdu_reports"><DistributionUrduReports /></DistributionGuard>} />
+          <Route path="/distribution/excel-formats" element={<DistributionGuard perm="distribution.excel_formats"><DistributionExcelFormats /></DistributionGuard>} />
+          <Route path="/distribution/warranty" element={<DistributionGuard perm="sales.warranty"><DistributionWarranty /></DistributionGuard>} />
+          <Route path="/distribution/cheques" element={<DistributionGuard perm="money.cheques"><DistributionCheques /></DistributionGuard>} />
+          <Route path="/distribution/samples" element={<DistributionGuard perm="distribution.samples"><DistributionSamples /></DistributionGuard>} />
+          <Route path="/distribution/shifts" element={<DistributionGuard perm="money.shifts"><DistributionShifts /></DistributionGuard>} />
+          <Route path="/distribution/invoice-books" element={<DistributionGuard perm="sales.invoice_books"><DistributionInvoiceBooks /></DistributionGuard>} />
           <Route path="/distribution/books" element={<PermGuard permAny={["books.view", "books.close", "account.view"]}><DistributionBooks /></PermGuard>} />
           <Route path="/distribution/dead-stock" element={<PermGuard permAny={["dead-stock.view", "dead-stock.action", "product.view"]}><DistributionDeadStock /></PermGuard>} />
           <Route path="/distribution/period-close" element={<PermGuard permAny={["period.view", "period.close", "period.unlock", "books.view", "distribution.view"]}><DistributionPeriodClose /></PermGuard>} />

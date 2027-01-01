@@ -75,6 +75,9 @@ function validateClinicalCustomerFields(data) {
 const DISTRIBUTION_CUSTOMER_FIELDS = ['distribution_customer_type', 'proprietor_name',
   'landmark', 'mobile', 'contact_person', 'contact_mobile', 'town_id', 'area_id',
   'area_name', 'distribution_salesman_id', 'supply_day', 'price_list',
+  // Block & Zone Routes: customer route order + day override
+  // (zone/block themselves are derived from the town, never stored twice).
+  'route_sequence', 'route_day',
   'drug_licence_no', 'drug_licence_category', 'drug_licence_expiry',
   'registration_no', 'registration_expiry', 'strn', 'cnic', 'specialisation',
   // Module 4 Urdu print identity (optional; empty = English in Urdu bill).
@@ -123,8 +126,40 @@ async function validateDistributionCustomerFields(data, existing = {}) {
       errors.print_language = ['Print language must be english, urdu or both.'];
     } else data.print_language = lang;
   } else if (data.print_language === '') data.print_language = null;
+  if (data.route_sequence !== undefined) {
+    const routeSvc = require('../services/distributionRoutes');
+    data.route_sequence = routeSvc.normalizeSequence(data.route_sequence);
+    if (Number.isNaN(data.route_sequence)) {
+      errors.route_sequence = ['Route sequence must be a whole number (1, 2, 3…) or empty.'];
+    }
+  }
+  if (data.route_day !== undefined) {
+    const routeSvc = require('../services/distributionRoutes');
+    const days = routeSvc.normalizeRouteDays(data.route_day);
+    if (data.route_day && !days) {
+      errors.route_day = ['Route day must be a weekday name (Monday to Sunday) or empty.'];
+    } else data.route_day = days;
+  }
   const townId = data.town_id !== undefined ? data.town_id : existing.town_id;
   const areaId = data.area_id !== undefined ? data.area_id : existing.area_id;
+  // Zone/block are derived from the town, never stored on the
+  // customer. A block_id/zone_id sent without (or against) the town
+  // used to be silently dropped, then Recovery could not place the
+  // customer (full-test B2) — say so in plain words instead.
+  for (const [f, col, word] of [['block_id', 'block_id', 'Block'], ['zone_id', 'zone_id', 'Zone']]) {
+    if (data[f] === undefined || data[f] === null || data[f] === '') continue;
+    const wanted = Number(data[f]);
+    if (!townId) {
+      errors[f] = [`${word} comes from the town. Choose the customer's town first — the ${word.toLowerCase()} follows it.`];
+    } else if (!errors.town_id) {
+      const [trows] = await pool.query(
+        `SELECT ${col} AS v FROM distribution_towns WHERE id = ? LIMIT 1`, [townId]);
+      if (trows.length && Number(trows[0].v || 0) !== wanted) {
+        errors[f] = [`That ${word.toLowerCase()} does not match the selected town. Change the town, or move the town to that ${word.toLowerCase()} in Towns, Blocks & Zones.`];
+      }
+    }
+    delete data[f];
+  }
   if (!errors.area_id && townId && areaId) {
     const [rows] = await pool.query(
       'SELECT town_id FROM distribution_areas WHERE id = ? LIMIT 1', [areaId]);
@@ -144,10 +179,20 @@ async function enrichCustomer(row) {
     out.licence_status = distribution.licenceStatus(out);
   }
   out.town_name = null; out.salesman_name = null;
+  out.zone_id = null; out.zone_name = null; out.block_id = null; out.block_name = null;
   try {
     if (out.town_id) {
-      const [t] = await pool.query('SELECT name FROM distribution_towns WHERE id = ? LIMIT 1', [out.town_id]);
+      const [t] = await pool.query(
+        `SELECT t.name, t.zone_id, t.block_id, z.name AS zone_name, b.name AS block_name
+           FROM distribution_towns t
+           LEFT JOIN distribution_zones z ON z.id = t.zone_id
+           LEFT JOIN distribution_blocks b ON b.id = t.block_id
+          WHERE t.id = ? LIMIT 1`, [out.town_id]);
       out.town_name = t[0]?.name || null;
+      out.zone_id = t[0]?.zone_id ? Number(t[0].zone_id) : null;
+      out.zone_name = t[0]?.zone_name || null;
+      out.block_id = t[0]?.block_id ? Number(t[0].block_id) : null;
+      out.block_name = t[0]?.block_name || null;
     }
     if (out.distribution_salesman_id) {
       const [sm] = await pool.query(
@@ -180,19 +225,23 @@ const crud = makeCrud({
     customers.tax_status, customers.is_regular, customers.customer_type, customers.retail_credit_limit,
     customers.retail_credit_days, customers.wholesale_credit_limit, customers.wholesale_credit_days,
     customers.atl_status, ${DISTRIBUTION_CUSTOMER_FIELDS.filter((f) => f !== 'area_name').map((f) => `customers.${f}`).join(', ')},
-    COALESCE(da.name, customers.area_name) AS area_name, dt.name AS town_name, ds.name AS salesman_name, (${licenceStatusSql()}) AS licence_status`,
+    COALESCE(da.name, customers.area_name) AS area_name, dt.name AS town_name, ds.name AS salesman_name, dt.zone_id AS zone_id, dz.name AS zone_name, dt.block_id AS block_id, db.name AS block_name, (${licenceStatusSql()}) AS licence_status`,
   searchFrom: `customers
     LEFT JOIN distribution_towns dt ON dt.id = customers.town_id
     LEFT JOIN distribution_salesmen ds ON ds.id = customers.distribution_salesman_id
-    LEFT JOIN distribution_areas da ON da.id = customers.area_id`,
+    LEFT JOIN distribution_areas da ON da.id = customers.area_id
+    LEFT JOIN distribution_zones dz ON dz.id = dt.zone_id
+    LEFT JOIN distribution_blocks db ON db.id = dt.block_id`,
   // Perf Batch 3 (audit Q10): slim list columns — the customers page
   // still loads the full list for counts/regular/bulk-reminder, but
   // not clinical/private columns it never shows (show/edit fetch the
   // full row by id).
-  indexSelect: 'customers.id, customers.name, customers.email, customers.phone, customers.address, customers.credit_limit, customers.credit_days, customers.credit_status, customers.tax_number, customers.tax_status, customers.is_regular, customers.refill_cycle, customers.refill_custom_days, customers.reminder_lead_days, customers.next_refill_date, customers.last_refill_reminded_at, customers.last_refill_collected_at, customers.reminder_language, customers.regular_notes, customers.customer_type, customers.retail_credit_limit, customers.retail_credit_days, customers.wholesale_credit_limit, customers.wholesale_credit_days, customers.atl_status, ' + DISTRIBUTION_CUSTOMER_FIELDS.filter((f) => f !== 'area_name').map((f) => `customers.${f}`).join(', ') + ', COALESCE(da.name, customers.area_name) AS area_name, dt.name AS town_name, ds.name AS salesman_name, (' + licenceStatusSql() + ') AS licence_status, customers.created_at, customers.updated_at',
+  indexSelect: 'customers.id, customers.name, customers.email, customers.phone, customers.address, customers.credit_limit, customers.credit_days, customers.credit_status, customers.tax_number, customers.tax_status, customers.is_regular, customers.refill_cycle, customers.refill_custom_days, customers.reminder_lead_days, customers.next_refill_date, customers.last_refill_reminded_at, customers.last_refill_collected_at, customers.reminder_language, customers.regular_notes, customers.customer_type, customers.retail_credit_limit, customers.retail_credit_days, customers.wholesale_credit_limit, customers.wholesale_credit_days, customers.atl_status, ' + DISTRIBUTION_CUSTOMER_FIELDS.filter((f) => f !== 'area_name').map((f) => `customers.${f}`).join(', ') + ', COALESCE(da.name, customers.area_name) AS area_name, dt.name AS town_name, ds.name AS salesman_name, dt.zone_id AS zone_id, dz.name AS zone_name, dt.block_id AS block_id, db.name AS block_name, (' + licenceStatusSql() + ') AS licence_status, customers.created_at, customers.updated_at',
   indexJoins: ` LEFT JOIN distribution_towns dt ON dt.id = customers.town_id
     LEFT JOIN distribution_salesmen ds ON ds.id = customers.distribution_salesman_id
-    LEFT JOIN distribution_areas da ON da.id = customers.area_id`,
+    LEFT JOIN distribution_areas da ON da.id = customers.area_id
+    LEFT JOIN distribution_zones dz ON dz.id = dt.zone_id
+    LEFT JOIN distribution_blocks db ON db.id = dt.block_id`,
   indexOrder: 'customers.name',
   searchOrder: "CASE WHEN LOWER(TRIM(customers.name)) LIKE '%walk%in%' THEN 0 ELSE 1 END, customers.name",
   storeFields: CUSTOMER_FIELDS,
@@ -206,6 +255,14 @@ const crud = makeCrud({
     for (const f of ['town_id', 'distribution_salesman_id']) {
       const v = Number(req.query[f]);
       if (Number.isInteger(v) && v > 0) { where.push(`customers.${f} = ?`); params.push(v); }
+    }
+    for (const q of ['zone_id', 'block_id']) {
+      const v = Number(req.query[q]);
+      if (Number.isInteger(v) && v > 0) {
+        // Subquery, not a join alias: the count query has no joins.
+        where.push(`customers.town_id IN (SELECT id FROM distribution_towns WHERE ${q} = ?)`);
+        params.push(v);
+      }
     }
     const type = String(req.query.distribution_customer_type || '').trim();
     if (type) { where.push('customers.distribution_customer_type = ?'); params.push(type); }
@@ -231,8 +288,9 @@ const crud = makeCrud({
     }
     // SWEEP2-A1-BUG-10: malformed email / negative credit_limit were stored
     // verbatim. Field-specific 422 via the crud hook contract.
-    const errors = { ...validatePartyContact(data), ...validateClinicalCustomerFields(data), ...validateChannelCustomerFields(data), ...(await validateDistributionCustomerFields(data)) };
+    const errors = { ...validatePartyContact(data), ...validateClinicalCustomerFields(data), ...validateChannelCustomerFields(data), ...(await validateDistributionCustomerFields(Object.assign(data, { block_id: b?.block_id, zone_id: b?.zone_id }))) };
     if (Object.keys(errors).length) return { __validationErrors: errors };
+    delete data.block_id; delete data.zone_id;
     if (data.is_regular !== undefined) data.is_regular = data.is_regular ? 1 : 0;
     return data;
   },
@@ -248,8 +306,9 @@ const crud = makeCrud({
       const [dupEmail] = await pool.query('SELECT id FROM customers WHERE LOWER(TRIM(email)) = LOWER(?) AND id != ? LIMIT 1', [data.email, existing.id]);
       if (dupEmail.length) return { __validationErrors: { email: ['The email has already been taken.'] } };
     }
-    const errors = { ...validatePartyContact(data), ...validateClinicalCustomerFields(data), ...validateChannelCustomerFields(data), ...(await validateDistributionCustomerFields(data, existing)) };
+    const errors = { ...validatePartyContact(data), ...validateClinicalCustomerFields(data), ...validateChannelCustomerFields(data), ...(await validateDistributionCustomerFields(Object.assign(data, { block_id: b?.block_id, zone_id: b?.zone_id }), existing)) };
     if (Object.keys(errors).length) return { __validationErrors: errors };
+    delete data.block_id; delete data.zone_id;
     if (data.is_regular !== undefined) data.is_regular = data.is_regular ? 1 : 0;
     return data;
   },

@@ -187,11 +187,24 @@ app.use('/api', require('./routes/distribution'));
 // Distribution Module 2: claims / recovery / group reports / books /
 // dead stock / widgets (own auth + permissions inside).
 app.use('/api', require('./routes/distributionModule2'));
+// Missing-features Module 1: Company Ledger + Purchase-to-Principal.
+app.use('/api', require('./routes/distributionCompanyLedger'));
+// Missing-features Module 2: Block & Zone Routes.
+app.use('/api', require('./routes/distributionRoutes'));
+// Missing-features Module 3: Med Rep / Doctor / SPO orders.
+app.use('/api', require('./routes/distributionMedRep'));
 // Distribution Module 3: gatepass/supply + schemes & rates.
 app.use('/api', require('./routes/distributionModule3'));
 // Distribution Module 4: period close/lock + principal Excel pack +
 // Urdu print data (own auth + permissions inside).
 app.use('/api', require('./routes/distributionModule4'));
+// Missing-features Modules 4-7: Sales Matrix, Bonus & Hidden Discount
+// true cost, Period Comparison, Retail vs Wholesale (read-only).
+app.use('/api', require('./routes/distributionReports47'));
+// Missing-features Modules 8-14: Urdu Reports, Company Excel
+// Formats, Warranty Splitting, Cheque Register, Samples Register,
+// Shift Sales, Invoice Book Serials.
+app.use('/api', require('./routes/distributionModules814'));
 app.use('/api/customers', require('./routes/customers'));
 app.use('/api/suppliers', require('./routes/suppliers'));
 app.use('/api/trade-schemes', require('./routes/tradeSchemes'));
@@ -404,6 +417,12 @@ require('./services/liveBilling').startLiveBillingPublisher();
 // sidecars; see server/src/services/whatsappAgent.js for the full rule.
 const whatsappAgent = require('./services/whatsappAgent');
 whatsappAgent.startSupervisor();
+// Product-inquiry automation worker: always running, fail-safe OFF —
+// the engine re-checks whatsapp_automation_enabled fresh per job and
+// again before sending, so with the default OFF it only drains jobs
+// to skipped/automation_disabled and never sends.
+require('./services/whatsappAutomationQueue')
+  .startAutomationWorker(require('./db').pool);
 
 // Backup scheduler (fix #1): fires the configured automated schedule,
 // catches up a missed slot on boot, prunes retention. See backupService.
@@ -417,6 +436,7 @@ function gracefulShutdown(signal) {
   shuttingDownServer = true;
   console.log(`[server] ${signal} received — shutting down`);
   require('./services/liveBilling').stopLiveBillingPublisher();
+  require('./services/whatsappAutomationQueue').stopAutomationWorker();
   require('./services/backupService').stopBackupScheduler();
   // Perf Batch 5: stop the report worker + maintenance timers, and
   // run PRAGMA optimize once on the way out (SQLite recommendation;
