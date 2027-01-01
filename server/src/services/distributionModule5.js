@@ -1,6 +1,7 @@
 // Distribution Module 5 (2026-12-27, Malik-approved design): licence
 // packaging for the paid Distribution add-on, 30-day start-empty
-// trial (customer's OWN data only — never ship sample data), setup
+// trial (customer's OWN data only, plus the necessary Walk-In
+// counter default — never ship sample data), setup
 // wizard state, Help & Training content (EN/Urdu), go-live checklist.
 //
 // Rules honoured:
@@ -16,7 +17,7 @@
 //    printing / reports / export of own data stay allowed, data is
 //    never deleted. Renewing (enter new key, same install) restores
 //    exactly where they left off.
-//  * Trial: 30 days, one per licence/install, empty shop, customer
+//  * Trial: 30 days, one per licence/install, no sample data, customer
 //    enters or imports their own data; expiry = read-only + export;
 //    buying keeps the identical data (no copy, no reset).
 //  * Grandfathered legacy wholesale shops keep working, no key
@@ -284,7 +285,18 @@ const GATED_PREFIXES = [
   '/distribution/backorders', '/distribution/schemes',
   '/distribution/price-list', '/distribution/rest-bonus',
   '/distribution/late-discounts', '/distribution/excel-pack',
-  '/distribution/claims-documents',
+  '/distribution/claims-documents', '/distribution/company-ledger',
+  '/distribution/med-reps', '/distribution/doctors',
+  '/distribution/visits', '/distribution/spo-orders',
+  '/distribution/medrep-reports', '/distribution/medrep-migration',
+  '/distribution/urdu-reports', '/distribution/excel-formats',
+  '/distribution/warranty', '/distribution/cheques',
+  '/distribution/samples', '/distribution/shifts',
+  '/distribution/invoice-books', '/distribution/opening',
+  // Block & Zone Routes (Module 2): same add-on gate as towns —
+  // a Retail/non-buyer licence must not create zones/blocks/routes
+  // or run the PD2010 route import (full-test A-01, 2027-01-01).
+  '/distribution/zones', '/distribution/blocks', '/distribution/routes',
 ];
 // Writes that stay allowed in read-only: collecting money owed and
 // exporting own data. Everything else that mutates pauses.
@@ -294,6 +306,7 @@ const READ_ONLY_WRITE_ALLOW = [
   /^POST \/distribution\/claims\/settlements\/\d+\/apply$/,
   /^POST \/distribution\/excel-pack\/(preview|download|share\/email|share\/whatsapp)$/,
   /^POST \/distribution\/reports\/saved$/,
+  /^POST \/distribution\/medrep-migration\/preview$/,
   /^DELETE \/distribution\/reports\/saved\/\d+$/,
 ];
 
@@ -406,7 +419,7 @@ const HELP_TOPICS = [
     title: 'Start Distribution in 20 Minutes', title_ur: '20 منٹ میں ڈسٹری بیوشن شروع کریں',
     summary: 'Business Mode, towns, salesmen, companies, customer types, opening balances.',
     summary_ur: 'کاروبار کا طریقہ، شہر، سیلزمین، کمپنیاں، کسٹمر اقسام، ابتدائی بقایا جات۔',
-    steps: ['Open the Setup Wizard and pick your Business Mode.', 'Add your own towns, salesmen and companies — the shop starts empty, nothing is pre-loaded.', 'Add or import your own customers and products.', 'Enter opening balances from your old prints and match them before go-live.'],
+    steps: ['Open the Setup Wizard and pick your Business Mode.', 'Add your own towns, salesmen and companies — no sample data is pre-loaded (only the Walk-In counter default exists).', 'Add or import your own customers and products.', 'Enter opening balances from your old prints and match them before go-live.'],
     steps_ur: ['سیٹ اپ وزرڈ کھولیں اور کاروبار کا طریقہ منتخب کریں۔', 'اپنے شہر، سیلزمین اور کمپنیاں خود شامل کریں — دکان خالی شروع ہوتی ہے، کچھ پہلے سے بھرا نہیں۔', 'اپنے کسٹمر اور مصنوعات شامل یا امپورٹ کریں۔', 'پرانی پرنٹ سے ابتدائی بقایا درج کریں اور آغاز سے پہلے ملائیں۔'],
     mistake: 'Skipping opening balances — then every ledger looks wrong from day one.',
     mistake_ur: 'ابتدائی بقایا چھوڑ دینا — پھر ہر لیجر پہلے دن سے غلط لگتا ہے۔',
@@ -478,7 +491,7 @@ const HELP_TOPICS = [
     title: 'Licence, Trial & Renewal', title_ur: 'لائسنس، ٹرائل اور تجدید',
     summary: 'Add-on status, enter a new key, expiry warnings, what pauses and what never stops.',
     summary_ur: 'ایڈ آن کی حالت، نئی کلید درج کرنا، ختم ہونے کی تنبیہ، کیا رکتا ہے اور کیا کبھی نہیں رکتا۔',
-    steps: ['Settings → License shows the add-on in one line.', 'Trial is 30 days with your own data in an empty shop; buying keeps the same data.', 'After expiry plus 7 grace days, distribution is read-only — retail and collecting old dues never stop, data is never deleted.'],
+    steps: ['Settings → License shows the add-on in one line.', 'Trial is 30 days with your own data and no sample data (only the Walk-In counter default); buying keeps the same data.', 'After expiry plus 7 grace days, distribution is read-only — retail and collecting old dues never stop, data is never deleted.'],
     steps_ur: ['Settings → License ایڈ آن ایک سطر میں دکھاتا ہے۔', 'ٹرائل 30 دن آپ کے اپنے ڈیٹا کے ساتھ خالی دکان میں ہے؛ خریدنے پر وہی ڈیٹا رہتا ہے۔', 'ختم ہونے اور 7 دن مہلت کے بعد ڈسٹری بیوشن صرف دیکھنے کے لیے ہے — ریٹیل اور پرانے بقایا کی وصولی کبھی نہیں رکتی، ڈیٹا کبھی حذف نہیں ہوتا۔'],
     mistake: 'Waiting until read-only to renew during a busy supply week.',
     mistake_ur: 'مصروف سپلائی ہفتے میں صرف دیکھنے کی حالت تک تجدید کا انتظار کرنا۔',

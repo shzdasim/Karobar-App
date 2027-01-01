@@ -518,6 +518,10 @@ function serializeGatepass(row) {
     id: Number(row.id),
     customer_id: Number(row.customer_id),
     town_id: row.town_id ? Number(row.town_id) : null,
+    zone_id: row.zone_id ? Number(row.zone_id) : null,
+    block_id: row.block_id ? Number(row.block_id) : null,
+    zone_name: row.zone_name || row.route_zone_name || null,
+    block_name: row.block_name || row.route_block_name || null,
     area_id: row.area_id ? Number(row.area_id) : null,
     salesman_id: row.salesman_id ? Number(row.salesman_id) : null,
     supply_date: dateOnly(row.supply_date),
@@ -541,10 +545,13 @@ async function gatepassRow(conn, id, { lock = false } = {}) {
     `SELECT g.*, c.name AS customer_name, c.phone AS customer_phone,
             c.drug_licence_no AS customer_licence_no, c.tax_number AS customer_ntn,
             c.distribution_customer_type AS customer_type,
-            t.name AS town_name, a.name AS area_name, s.name AS salesman_name
+            t.name AS town_name, a.name AS area_name, s.name AS salesman_name,
+            z.name AS route_zone_name, b.name AS route_block_name
        FROM distribution_gatepasses g
        JOIN customers c ON c.id = g.customer_id
        LEFT JOIN distribution_towns t ON t.id = g.town_id
+       LEFT JOIN distribution_zones z ON z.id = COALESCE(g.zone_id, t.zone_id)
+       LEFT JOIN distribution_blocks b ON b.id = COALESCE(g.block_id, t.block_id)
        LEFT JOIN distribution_areas a ON a.id = g.area_id
        LEFT JOIN distribution_salesmen s ON s.id = g.salesman_id
       WHERE g.id = ? LIMIT 1${lock && !isSqlite ? ' FOR UPDATE' : ''}`, [id]);
@@ -766,16 +773,40 @@ async function createGatepass(conn, body, user) {
     if (Number.isNaN(val)) vfail(field, `The ${field} is invalid.`);
     if (val && !(await existsRow(conn, table, val))) vfail(field, `The selected ${field} does not exist.`);
   }
+  // Block & Zone snapshot from the town (explicit override allowed,
+  // hierarchy validated; unassigned stays null, never blocks).
+  const routeSvc = require('./distributionRoutes');
+  let townRoute = null;
+  if (townId) {
+    const [trows] = await conn.query(
+      'SELECT zone_id, block_id FROM distribution_towns WHERE id = ? LIMIT 1', [townId]);
+    townRoute = trows[0] || null;
+  }
+  const effRoute = await routeSvc.validateTownRoute(conn, {
+    zoneId: body.zone_id !== undefined ? body.zone_id : townRoute?.zone_id,
+    blockId: body.block_id !== undefined ? body.block_id : townRoute?.block_id,
+  }).catch((e) => { throw e; });
+  let zoneName = null; let blockName = null;
+  if (effRoute.zone_id) {
+    const [zr] = await conn.query('SELECT name FROM distribution_zones WHERE id = ? LIMIT 1', [effRoute.zone_id]);
+    zoneName = zr[0]?.name || null;
+  }
+  if (effRoute.block_id) {
+    const [br] = await conn.query('SELECT name FROM distribution_blocks WHERE id = ? LIMIT 1', [effRoute.block_id]);
+    blockName = br[0]?.name || null;
+  }
   const freight = normalizeFreight(body, {});
   const number = await nextGatepassNumber(conn, settings);
   const [ins] = await conn.query(
     `INSERT INTO distribution_gatepasses
-       (gatepass_number, customer_id, town_id, area_id, salesman_id, vehicle_no,
+       (gatepass_number, customer_id, town_id, area_id, salesman_id,
+        zone_id, block_id, zone_name, block_name, vehicle_no,
         driver_name, status, supply_date, cartons, goods_value, to_collect,
         transporter, builty_no, freight_amount, freight_bearer, freight_paid,
         builty_document_id, builty_document_name, notes, created_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'booked', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'booked', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [number, customerId, townId, areaId, salesmanId,
+      effRoute.zone_id, effRoute.block_id, zoneName, blockName,
       cleanStr(body.vehicle_no, 50), cleanStr(body.driver_name),
       supplyDate, Math.max(0, Math.trunc(n(body.cartons)) || 0),
       goodsValue, toCollect,
@@ -1352,12 +1383,14 @@ async function closeGatepass(conn, id, body, user) {
   return detail;
 }
 
-async function listGatepasses(conn, { status = null, date = null, customerId = null, search = '' } = {}) {
+async function listGatepasses(conn, { status = null, date = null, customerId = null, zoneId = null, blockId = null, search = '' } = {}) {
   const where = [];
   const params = [];
   if (status) { where.push('g.status = ?'); params.push(status); }
   if (date) { where.push('g.supply_date = ?'); params.push(date); }
   if (customerId) { where.push('g.customer_id = ?'); params.push(customerId); }
+  if (zoneId) { where.push('COALESCE(g.zone_id, t.zone_id) = ?'); params.push(zoneId); }
+  if (blockId) { where.push('COALESCE(g.block_id, t.block_id) = ?'); params.push(blockId); }
   if (search) {
     where.push('(g.gatepass_number LIKE ? OR c.name LIKE ? OR g.vehicle_no LIKE ? OR g.builty_no LIKE ?)');
     params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
@@ -1365,26 +1398,36 @@ async function listGatepasses(conn, { status = null, date = null, customerId = n
   const [rows] = await conn.query(
     `SELECT g.*, c.name AS customer_name, t.name AS town_name,
             s.name AS salesman_name,
+            z.name AS route_zone_name, b.name AS route_block_name,
             (SELECT COUNT(*) FROM distribution_gatepass_items gi WHERE gi.gatepass_id = g.id) AS item_count
        FROM distribution_gatepasses g
        JOIN customers c ON c.id = g.customer_id
        LEFT JOIN distribution_towns t ON t.id = g.town_id
+       LEFT JOIN distribution_zones z ON z.id = COALESCE(g.zone_id, t.zone_id)
+       LEFT JOIN distribution_blocks b ON b.id = COALESCE(g.block_id, t.block_id)
        LEFT JOIN distribution_salesmen s ON s.id = g.salesman_id
       ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
       ORDER BY g.supply_date DESC, g.id DESC LIMIT 500`, params);
   return rows.map((r) => ({ ...serializeGatepass(r), item_count: Number(r.item_count || 0) }));
 }
 
-async function supplyBoard(conn, { date = todayStr() } = {}) {
+async function supplyBoard(conn, { date = todayStr(), zoneId = null, blockId = null } = {}) {
   const [rows] = await conn.query(
     `SELECT g.*, c.name AS customer_name, t.name AS town_name,
-            s.name AS salesman_name
+            s.name AS salesman_name,
+            z.name AS route_zone_name, b.name AS route_block_name
        FROM distribution_gatepasses g
        JOIN customers c ON c.id = g.customer_id
        LEFT JOIN distribution_towns t ON t.id = g.town_id
+       LEFT JOIN distribution_zones z ON z.id = COALESCE(g.zone_id, t.zone_id)
+       LEFT JOIN distribution_blocks b ON b.id = COALESCE(g.block_id, t.block_id)
        LEFT JOIN distribution_salesmen s ON s.id = g.salesman_id
-      WHERE g.supply_date = ? OR g.status IN ('booked', 'packed', 'issued', 'out')
-      ORDER BY COALESCE(t.name, ''), COALESCE(g.vehicle_no, ''), g.id`, [date]);
+      WHERE (g.supply_date = ? OR g.status IN ('booked', 'packed', 'issued', 'out'))
+        ${zoneId ? 'AND COALESCE(g.zone_id, t.zone_id) = ?' : ''}
+        ${blockId ? 'AND COALESCE(g.block_id, t.block_id) = ?' : ''}
+      ORDER BY COALESCE(z.name, ''), COALESCE(b.name, ''), COALESCE(t.name, ''),
+               COALESCE(g.vehicle_no, ''), g.id`,
+    [date, ...(zoneId ? [zoneId] : []), ...(blockId ? [blockId] : [])]);
   const gatepasses = rows.map((r) => serializeGatepass(r));
   const group = (keyFn) => {
     const map = new Map();
@@ -1406,6 +1449,8 @@ async function supplyBoard(conn, { date = todayStr() } = {}) {
     date,
     gatepasses,
     by_town: group((g) => g.town_name),
+    by_zone: group((g) => g.zone_name),
+    by_block: group((g) => g.block_name),
     by_vehicle: group((g) => g.vehicle_no),
     by_supply_man: group((g) => g.salesman_name),
     totals: {
@@ -1831,6 +1876,9 @@ async function prepareSchemeItems(conn, data, user, { excludeInvoiceId = null } 
       return data._scheme_plan;
     }
   }
+  // Explicit opt-out (SPO conversion: the order snapshot is the
+  // promise, scheme bonus/rate must not change its total).
+  if (data.apply_schemes === false) return data._scheme_plan;
   const settings = await loadModule3Settings(conn);
   if (!settings.schemes_enabled) return data._scheme_plan;
   if (!settings.scheme_auto_apply && data.apply_schemes !== true) return data._scheme_plan;

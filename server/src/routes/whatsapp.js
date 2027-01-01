@@ -40,6 +40,29 @@ async function refreshLastMessageByProviderBestEffort(providerMessageId) {
   catch (e) { console.error(`[whatsapp] last-message refresh failed for ${providerMessageId}: ${e?.message || e}`); }
 }
 const { historySyncOrchestrator, pickAnchorFromDb, recordHistoryBatch } = require('../services/whatsappHistorySync');
+// Product-inquiry automation (fail-safe OFF by default): queue +
+// pending-selection wiring. The engine re-checks the settings flag
+// fresh per job and again before sending, so wiring these routes
+// can never send while whatsapp_automation_enabled is 0.
+const automationQueue = require('../services/whatsappAutomationQueue');
+const pendingSelection = require('../services/whatsappPendingSelection');
+
+// Staff takeover / explicit pause: mark the contact paused and
+// cancel its queued jobs. Selection clearing is done at each call
+// site (manual send, pause endpoint, LID merge) so no stale
+// numbered choice can act after a human takes over. Best-effort on
+// a pre-automation DB: a missing column/table must never fail a
+// staff send that already happened.
+async function pauseAutomationForPhone(phone) {
+  if (!phone) return;
+  try {
+    await pool.query(
+      'UPDATE whatsapp_contacts SET automation_paused = 1, automation_paused_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
+      [phone]);
+  } catch { /* pre-automation DB */ }
+  try { await automationQueue.cancelPendingForPhone(pool, phone); }
+  catch { /* pre-automation DB */ }
+}
 
 const router = express.Router();
 
@@ -166,6 +189,10 @@ async function mergeLidContact(conn, phone, remoteJid) {
   } catch { /* watermark columns may not exist on an unmigrated DB */ }
   await conn.query('UPDATE whatsapp_messages SET phone = ? WHERE phone = ?', [phone, lidDigits]).catch(() => {});
   await conn.query('DELETE FROM whatsapp_contacts WHERE phone = ?', [lidDigits]).catch(() => {});
+  // A pending numbered selection keyed to either identity must not
+  // survive the merge and act on the unified thread.
+  try { await pendingSelection.clearSelection(conn, lidDigits); } catch { /* ignore */ }
+  try { await pendingSelection.clearSelection(conn, phone); } catch { /* ignore */ }
   // The unified thread's denormalized last-message/counts now include
   // the re-keyed rows (Perf Batch 4). Same never-fail discipline as the
   // merge itself; drift heals at next boot.
@@ -680,6 +707,27 @@ router.post('/agent/events', async (req, res, next) => {
         )).catch(() => {});
       }
       await refreshLastMessageBestEffort(data.phone);
+      // Product-inquiry automation: enqueue live 1:1 inbound text
+      // only (never group/status/broadcast/newsletter/history/media).
+      // Duplicate deliveries never reach here (1062 below) and the
+      // queue's UNIQUE provider key dedupes anyway. Best-effort: a
+      // pre-automation DB without the queue table must not fail
+      // ingest. The worker/engine stay fail-safe OFF until the
+      // owner turns whatsapp_automation_enabled on.
+      if (data.direction === 'inbound' && data.source !== 'history'
+        && !isGroupChat && !isStatusChat && data.phone
+        && data.messageType === 'text'
+        && String(data.body || '').trim()) {
+        try {
+          await automationQueue.enqueue(pool, {
+            providerMessageId: data.providerMessageId,
+            phone: data.phone,
+            messageId: result?.insertId || null,
+          });
+        } catch (e) {
+          console.error(`[whatsapp-automation] enqueue failed: ${e?.message || e}`);
+        }
+      }
       // AI reply assistant: live 1:1 inbound text only (never groups,
       // status, history or media). Fire-and-forget so ingest latency
       // and the counter never wait on classification/model work; the
@@ -1271,16 +1319,30 @@ router.get('/conversations', requirePerm('whatsapp.view'), async (req, res, next
     // affected contact after every message mutation). Output shape and
     // order are identical to the old 8-correlated-subquery version;
     // has_messages carries the old EXISTS listing rule.
-    const [rows] = await pool.query(
-      'SELECT c.phone, c.display_name, c.profile_photo_path, c.unread_count, c.archived, c.pinned_at, c.mute_end_time, c.blocked, c.is_group, c.is_status, c.remote_jid, c.disappearing_seconds, ' +
-      'c.last_body, c.last_message_type, c.last_direction, c.last_status, c.last_message_timestamp, c.last_message_id, c.message_count, c.inbound_count ' +
-      'FROM whatsapp_contacts c ' +
+    const convCols = 'c.phone, c.display_name, c.profile_photo_path, c.unread_count, c.archived, c.pinned_at, c.mute_end_time, c.blocked, c.is_group, c.is_status, c.remote_jid, c.disappearing_seconds, '
+      + 'c.last_body, c.last_message_type, c.last_direction, c.last_status, c.last_message_timestamp, c.last_message_id, c.message_count, c.inbound_count ';
+    const convTail = 'FROM whatsapp_contacts c '
       // Group/status contacts are listed even before their first stored
       // message (e.g. a just-created group); 1:1 contacts still need a
       // message, as before.
-      'WHERE (c.has_messages = 1 OR c.is_group = 1 OR c.is_status = 1) ' +
+      + 'WHERE (c.has_messages = 1 OR c.is_group = 1 OR c.is_status = 1) '
       // WhatsApp Web order: pinned first, archived last, then recency.
-      'ORDER BY (c.pinned_at IS NOT NULL) DESC, c.pinned_at DESC, c.archived ASC, c.last_message_timestamp DESC, c.phone ASC LIMIT 500');
+      + 'ORDER BY (c.pinned_at IS NOT NULL) DESC, c.pinned_at DESC, c.archived ASC, c.last_message_timestamp DESC, c.phone ASC LIMIT 500';
+    let rows;
+    try {
+      // Automation flags: paused state + whether the latest message
+      // is an automation send whose delivery is uncertain.
+      [rows] = await pool.query(
+        `SELECT ${convCols}, c.automation_paused, `
+        + 'EXISTS (SELECT 1 FROM whatsapp_messages m '
+        + 'JOIN whatsapp_automation_log l ON l.outgoing_message_id = m.id AND l.decision = \'uncertain\' '
+        + 'WHERE m.id = c.last_message_id) AS last_automation_uncertain '
+        + convTail);
+    } catch {
+      // Pre-automation DB (no column/log table): flags read as 0.
+      [rows] = await pool.query(`SELECT ${convCols} ${convTail}`);
+      rows = rows.map((c) => ({ ...c, automation_paused: 0, last_automation_uncertain: 0 }));
+    }
     // photo_url is the app's OWN authenticated route — never a WhatsApp
     // CDN URL (those expire/rotate). Null when no photo is stored yet.
     const data = serialize(rows).map((c) => ({
@@ -1294,6 +1356,43 @@ router.get('/conversations', requirePerm('whatsapp.view'), async (req, res, next
     next(e);
   }
 });
+
+// Product-inquiry automation state: read fresh from settings every
+// time (no cache), fail-safe OFF when the column/table is absent.
+router.get('/automation/state', requirePerm('whatsapp.view'), async (req, res) => {
+  let enabled = false;
+  try {
+    const [rows] = await pool.query(
+      'SELECT whatsapp_automation_enabled FROM settings WHERE id = 1 LIMIT 1');
+    enabled = Number(rows?.[0]?.whatsapp_automation_enabled) === 1;
+  } catch { enabled = false; }
+  res.json({ ok: true, enabled });
+});
+
+// Per-conversation automation pause/resume. Pause cancels queued
+// jobs and clears any pending numbered selection; resume is always
+// explicit (staff send / pause never auto-resume).
+router.post('/conversations/:phone/automation-pause',
+  requirePerm('whatsapp.manage'), async (req, res, next) => {
+    try {
+      const phone = String(req.params.phone || '').replace(/\D/g, '').slice(0, 32);
+      if (!phone) return validationError(res, { phone: ['phone is required.'] });
+      const paused = req.body?.paused === true || req.body?.paused === 1
+        || req.body?.paused === '1' || req.body?.paused === 'true';
+      await pool.query(CONTACT_UPSERT_SQL, [phone, null]).catch(() => {});
+      if (paused) {
+        await pauseAutomationForPhone(phone);
+        try { await pendingSelection.clearSelection(pool, phone); } catch { /* ignore */ }
+      } else {
+        try {
+          await pool.query(
+            'UPDATE whatsapp_contacts SET automation_paused = 0, automation_paused_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
+            [phone]);
+        } catch { /* pre-automation DB */ }
+      }
+      return res.json({ ok: true, phone, automation_paused: paused });
+    } catch (e) { return next(e); }
+  });
 
 // Calls tab history (2026-12-18). Honest scope: signalling history +
 // reject only; `can_call:false` tells the UI never to draw call buttons
@@ -1379,6 +1478,14 @@ router.post('/send', requirePerm('whatsapp.manage'), async (req, res, next) => {
       filename: b.filename || null,
       documentBase64: b.document_base64 || b.documentBase64 || null,
     });
+    if (result.ok) {
+      // Staff takeover safeguard: a human reply pauses automation
+      // for this chat, cancels queued jobs and clears any pending
+      // selection — automation must never talk over staff.
+      const phone = String(b.phone || '').replace(/\D/g, '').slice(0, 32);
+      await pauseAutomationForPhone(phone);
+      try { await pendingSelection.clearSelection(pool, phone); } catch { /* ignore */ }
+    }
     res.json({ ok: result.ok, ...result });
   } catch (e) {
     if (e.status === 422) return res.status(422).json({ ok: false, message: e.message });
@@ -1953,6 +2060,11 @@ router.post('/action', requirePerm('whatsapp.manage'), async (req, res, next) =>
       localError = String(e?.message || e);
       console.error(`[whatsapp] action ${action} succeeded on WhatsApp but local effect failed: ${localError}`);
     }
+    if (action === 'send-text' && phone) {
+      // Same staff-takeover safeguard as /send.
+      await pauseAutomationForPhone(phone);
+      try { await pendingSelection.clearSelection(pool, phone); } catch { /* ignore */ }
+    }
     return res.json({
       ...(result.raw && typeof result.raw === 'object' ? result.raw : {}),
       ok: true,
@@ -2052,11 +2164,28 @@ router.get('/messages', requirePerm('whatsapp.view'), async (req, res, next) => 
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
     const [countRows] = await pool.query(`SELECT COUNT(*) AS n FROM whatsapp_messages ${whereSql.replace(/m\./g, '')}`, params);
     const total = Number(countRows?.[0]?.n || 0);
-    const [rows] = await pool.query(
-      'SELECT id, shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, media_path, media_mime, media_size, media_name, message_timestamp, status, error, source, reaction, edited_at, deleted_at, starred, quoted_provider_id, quoted_body, forwarded, view_once, participant_phone, participant_jid, sender_name, created_at, updated_at FROM whatsapp_messages ' +
-      `${whereSql.replace(/m\./g, '')} ORDER BY message_timestamp DESC, id DESC LIMIT ? OFFSET ?`,
-      [...params, perPage, offset],
-    );
+    const msgCols = 'id, shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, media_path, media_mime, media_size, media_name, message_timestamp, status, error, source, reaction, edited_at, deleted_at, starred, quoted_provider_id, quoted_body, forwarded, view_once, participant_phone, participant_jid, sender_name, created_at, updated_at';
+    let rows;
+    try {
+      // automated/automation_uncertain from the automation audit log:
+      // a claimed send is automated; decision 'uncertain' also flags
+      // delivery-uncertain. Staff rows claim nothing -> both 0.
+      [rows] = await pool.query(
+        `SELECT ${msgCols.split(', ').map((c) => `m.${c}`).join(', ')}, `
+        + 'EXISTS (SELECT 1 FROM whatsapp_automation_log l WHERE l.outgoing_message_id = m.id) AS automated, '
+        + "EXISTS (SELECT 1 FROM whatsapp_automation_log l WHERE l.outgoing_message_id = m.id AND l.decision = 'uncertain') AS automation_uncertain "
+        + `FROM whatsapp_messages m ${whereSql} ORDER BY m.message_timestamp DESC, m.id DESC LIMIT ? OFFSET ?`,
+        [...params, perPage, offset],
+      );
+    } catch {
+      // Pre-automation DB: no log table, flags read as 0.
+      [rows] = await pool.query(
+        `SELECT ${msgCols} FROM whatsapp_messages `
+        + `${whereSql.replace(/m\./g, '')} ORDER BY message_timestamp DESC, id DESC LIMIT ? OFFSET ?`,
+        [...params, perPage, offset],
+      );
+      rows = rows.map((m) => ({ ...m, automated: 0, automation_uncertain: 0 }));
+    }
     res.json(paginate(req, total, serialize(rows), perPage, page));
   } catch (e) {
     next(e);

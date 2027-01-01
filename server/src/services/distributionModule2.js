@@ -1308,21 +1308,26 @@ async function claimsSummary(conn, { today = todayStr() } = {}) {
 
 const agingService = createOutstandingAging((sql, params) => pool.query(sql, params));
 
-async function recoverySheet(conn, { asOf = todayStr(), townId = null, salesmanId = null, search = '' } = {}) {
+async function recoverySheet(conn, { asOf = todayStr(), townId = null, salesmanId = null, zoneId = null, blockId = null, search = '' } = {}) {
   const settings = await loadModule2Settings(conn);
   const aging = await agingService.buildOutstandingAging({ asOf, agingBy: 'due_date' });
   const partyById = new Map(aging.customers.map((p) => [Number(p.party_id), p]));
   const [customers] = await conn.query(
     `SELECT c.id, c.name, c.phone, c.mobile, c.town_id, c.area_id, c.area_name,
             c.distribution_salesman_id, c.distribution_customer_type,
-            c.credit_limit, c.credit_days,
-            t.name AS town_name, a.name AS area_master_name,
+            c.credit_limit, c.credit_days, c.route_sequence, c.route_day,
+            t.name AS town_name, t.zone_id, t.block_id,
+            z.name AS zone_name, b.name AS block_name,
+            a.name AS area_master_name,
             s.name AS salesman_name
        FROM customers c
        LEFT JOIN distribution_towns t ON t.id = c.town_id
+       LEFT JOIN distribution_zones z ON z.id = t.zone_id
+       LEFT JOIN distribution_blocks b ON b.id = t.block_id
        LEFT JOIN distribution_areas a ON a.id = c.area_id
        LEFT JOIN distribution_salesmen s ON s.id = c.distribution_salesman_id
-      ORDER BY t.name ASC, c.name ASC`);
+      ORDER BY z.name ASC, b.name ASC, t.name ASC,
+               COALESCE(c.route_sequence, 999999) ASC, c.name ASC`);
   const [lastPayments] = await conn.query(
     `SELECT party_id, MAX(payment_date) AS last_date,
             COALESCE(SUM(CASE WHEN payment_date = ? THEN amount ELSE 0 END), 0) AS today_amount,
@@ -1336,23 +1341,27 @@ async function recoverySheet(conn, { asOf = todayStr(), townId = null, salesmanI
       GROUP BY party_id`, [asOf]);
   const lastById = new Map(lastPayments.map((r) => [Number(r.party_id), r]));
   const q = String(search || '').trim().toLowerCase();
-  const rows = [];
+  const allRows = [];
   for (const c of customers) {
     const party = partyById.get(Number(c.id));
     const due = party ? r2(party.total) : 0;
     if (due <= 0 && !settings.recovery_show_zero_balance) continue;
-    if (townId && Number(c.town_id || 0) !== Number(townId)) continue;
-    if (salesmanId && Number(c.distribution_salesman_id || 0) !== Number(salesmanId)) continue;
-    if (q && !`${c.name} ${c.town_name || ''} ${c.salesman_name || ''}`.toLowerCase().includes(q)) continue;
     const last = lastById.get(Number(c.id));
     const oldest = party && party.entries.length
       ? party.entries.reduce((m, e) => (e.date < m ? e.date : m), party.entries[0].date)
       : null;
-    rows.push({
+    allRows.push({
       customer_id: Number(c.id), customer_name: c.name,
       phone: c.mobile || c.phone || null,
       town_id: c.town_id ? Number(c.town_id) : null,
       town_name: c.town_name || 'Not Set',
+      zone_id: c.zone_id ? Number(c.zone_id) : null,
+      zone_name: c.zone_name || null,
+      block_id: c.block_id ? Number(c.block_id) : null,
+      block_name: c.block_name || null,
+      route_sequence: c.route_sequence === null || c.route_sequence === undefined
+        ? null : Number(c.route_sequence),
+      route_day: c.route_day || null,
       area_name: c.area_master_name || c.area_name || null,
       salesman_id: c.distribution_salesman_id ? Number(c.distribution_salesman_id) : null,
       salesman_name: c.salesman_name || 'Not Set',
@@ -1377,12 +1386,39 @@ async function recoverySheet(conn, { asOf = todayStr(), townId = null, salesmanI
       balance: due,
     });
   }
+  // Zone/block come from the town. A due customer with no town must
+  // never silently vanish from a zone/block-filtered sheet (full-test
+  // B2: due 461, zone view showed 0): keep them in a visible
+  // "Not Set — assign town" bucket beside the filtered rows.
+  const routeFilter = Boolean(zoneId || blockId);
+  const rows = [];
+  let filteredDue = 0;
+  let unassignedDue = 0;
+  for (const r of allRows) {
+    if (townId && Number(r.town_id || 0) !== Number(townId)) continue;
+    if (salesmanId && Number(r.salesman_id || 0) !== Number(salesmanId)) continue;
+    if (q && !`${r.customer_name} ${r.town_name} ${r.zone_name || ''} ${r.block_name || ''} ${r.salesman_name}`
+      .toLowerCase().includes(q)) continue;
+    const zoneOk = !zoneId || Number(r.zone_id || 0) === Number(zoneId);
+    const blockOk = !blockId || Number(r.block_id || 0) === Number(blockId);
+    if (zoneOk && blockOk) {
+      rows.push(r);
+      filteredDue = r2(filteredDue + r.total_due);
+    } else if (routeFilter && r.total_due > 0
+      && ((zoneId && !r.zone_id) || (blockId && !r.block_id))) {
+      rows.push({ ...r, unassigned: true, town_name: 'Not Set — assign town' });
+      unassignedDue = r2(unassignedDue + r.total_due);
+    }
+  }
   const towns = new Map();
   for (const r of rows) {
     const key = r.town_id || 'not-set';
     if (!towns.has(key)) {
       towns.set(key, {
-        town_id: r.town_id, town_name: r.town_name, customers: [],
+        town_id: r.town_id, town_name: r.town_name,
+        zone_id: r.zone_id, zone_name: r.zone_name,
+        block_id: r.block_id, block_name: r.block_name,
+        customers: [],
         total_due: 0, overdue: 0, total_overdue: 0, collected_today: 0, customer_count: 0,
       });
     }
@@ -1400,11 +1436,25 @@ async function recoverySheet(conn, { asOf = todayStr(), townId = null, salesmanI
     total_overdue: r2(rows.reduce((s, r) => s + r.overdue, 0)),
     collected_today: r2(lastPayments.reduce((s, r) => s + n(r.today_amount), 0)),
     customer_count: rows.length,
+    // Filtered rows vs the unassigned (no town) bucket beside them;
+    // total_due above is rows shown = filtered + unassigned.
+    filtered_due: filteredDue,
+    unassigned_due: unassignedDue,
     // The reconciliation anchor: Aging report customer total, same as-of.
     aging_total_due: r2(aging.summary.customers.total),
     aging_total_overdue: r2(aging.summary.customers.total_overdue),
   };
-  return { as_of: asOf, towns: [...towns.values()], rows, totals, settings };
+  const routeReconcile = require('./distributionRoutes').routeReconcile(
+    allRows.map((r) => ({
+      zone_id: r.zone_id, zone_name: r.zone_name,
+      block_id: r.block_id, block_name: r.block_name,
+      town_id: r.town_id, town_name: r.town_name === 'Not Set' ? null : r.town_name,
+      total_due: r.total_due,
+    })));
+  return {
+    as_of: asOf, towns: [...towns.values()], rows, totals, settings,
+    route_reconcile: routeReconcile,
+  };
 }
 
 // Open bills for one customer with unapplied credit FIFO-previewed, so
@@ -1660,40 +1710,77 @@ ${body || '<p>No recovery due.</p>'}
 async function dayBook(conn, { date = todayStr(), type = null, userId = null } = {}) {
   const d = cleanDate(date) || todayStr();
   const entries = [];
+  let seq = 0;
   const push = (e) => entries.push({
-    memo: false, cash_in: 0, cash_out: 0, ...e,
+    memo: false, cash_in: 0, cash_out: 0, ...e, _seq: seq++,
     is_memo: Boolean(e.memo), party_name: e.party || null,
     note: e.number ? String(e.number) : null,
   });
+  // Cash-basis Day Book: an invoice row carries only the cash taken
+  // at the counter when it was made (settled minus allocated
+  // receipts/payments). Allocated money appears once, on its own
+  // payment row below on the day it was actually received/paid —
+  // total_receive/total_paid include allocations, so counting them
+  // here too double-counted (credit 180 + receipt 100 read as 200).
+  const allocatedFor = async (invoiceType, ids) => {
+    if (!ids.length) return {};
+    const [rows] = await conn.query(
+      `SELECT pa.invoice_id, COALESCE(SUM(pa.amount), 0) AS total
+         FROM payment_allocations pa
+         JOIN payments p ON p.id = pa.payment_id AND p.status = 'posted'
+        WHERE pa.invoice_type = ? AND pa.invoice_id IN (${ids.map(() => '?').join(',')})
+        GROUP BY pa.invoice_id`, [invoiceType, ...ids]).catch(() => [[]]);
+    const map = {};
+    for (const r of rows) map[Number(r.invoice_id)] = n(r.total);
+    return map;
+  };
+  // Settled on the bill, capped at the bill; a legacy Debit invoice
+  // with nothing recorded was settled in full at the counter.
+  const settledOf = (invoiceType, settledRaw, billTotal) => {
+    const total = Math.max(0, n(billTotal));
+    if ((invoiceType || 'debit') === 'debit' && n(settledRaw) <= 0) return total;
+    return Math.min(Math.max(0, n(settledRaw)), total);
+  };
+  const counterCash = (invoiceType, settledRaw, billTotal, allocated) => r2(Math.min(
+    Math.max(0, n(billTotal)),
+    Math.max(0, settledOf(invoiceType, settledRaw, billTotal) - n(allocated))));
   const [sales] = await conn.query(
     `SELECT si.id, si.posted_number, si.date, si.created_at, si.total, si.total_receive,
-            si.sale_type, si.payment_method, c.name AS party_name, u.name AS user_name
+            si.invoice_type, si.sale_type, si.payment_method,
+            c.name AS party_name, u.name AS user_name
        FROM sale_invoices si LEFT JOIN customers c ON c.id = si.customer_id
        LEFT JOIN users u ON u.id = si.user_id
-      WHERE si.date >= ? AND si.date < ? AND (si.status IS NULL OR si.status != 'reversed')`,
+      WHERE si.date >= ? AND si.date < ? AND (si.status IS NULL OR si.status != 'reversed')
+      ORDER BY si.created_at ASC, si.id ASC`,
     [d, addDays(d, 1)]);
+  const saleAlloc = await allocatedFor('sale_invoice', sales.map((r) => r.id));
   for (const r of sales) {
     push({
       type: 'sale', label: r.sale_type === 'wholesale' ? 'Distribution Invoice' : 'Sale Invoice',
       number: r.posted_number, party: r.party_name, user: r.user_name,
       time: r.created_at || r.date, amount: r2(r.total),
-      cash_in: r.payment_method === 'cash' ? r2(Math.min(n(r.total_receive), n(r.total))) : 0,
+      cash_in: r.payment_method === 'cash'
+        ? counterCash(r.invoice_type, r.total_receive, r.total, saleAlloc[Number(r.id)]) : 0,
       link: `/sale-invoices/${r.id}`,
     });
   }
   const [purchases] = await conn.query(
     `SELECT pi.id, pi.posted_number, pi.posted_date, pi.created_at, pi.total_amount,
-            pi.total_paid, pi.payment_method, s.name AS party_name, u.name AS user_name
+            pi.total_paid, pi.invoice_type, pi.payment_method,
+            s.name AS party_name, u.name AS user_name
        FROM purchase_invoices pi LEFT JOIN suppliers s ON s.id = pi.supplier_id
        LEFT JOIN users u ON u.id = pi.user_id
       WHERE pi.posted_date >= ? AND pi.posted_date < ?
-        AND (pi.status IS NULL OR pi.status != 'reversed')`, [d, addDays(d, 1)]);
+        AND (pi.status IS NULL OR pi.status != 'reversed')
+      ORDER BY pi.created_at ASC, pi.id ASC`, [d, addDays(d, 1)]);
+  const purchaseAlloc = await allocatedFor('purchase_invoice', purchases.map((r) => r.id));
   for (const r of purchases) {
     push({
       type: 'purchase', label: 'Purchase Invoice', number: r.posted_number,
       party: r.party_name, user: r.user_name, time: r.created_at || r.posted_date,
       amount: r2(r.total_amount),
-      cash_out: r.payment_method === 'cash' ? r2(Math.min(n(r.total_paid), n(r.total_amount))) : 0,
+      cash_out: r.payment_method === 'cash'
+        ? counterCash(r.invoice_type, r.total_paid, r.total_amount, purchaseAlloc[Number(r.id)]) : 0,
       link: `/purchase-invoices/${r.id}`,
     });
   }
@@ -1702,7 +1789,8 @@ async function dayBook(conn, { date = todayStr(), type = null, userId = null } =
             c.name AS party_name, u.name AS user_name
        FROM sale_returns sr LEFT JOIN customers c ON c.id = sr.customer_id
        LEFT JOIN users u ON u.id = sr.user_id
-      WHERE sr.date >= ? AND sr.date < ?`, [d, addDays(d, 1)]);
+      WHERE sr.date >= ? AND sr.date < ?
+      ORDER BY sr.created_at ASC, sr.id ASC`, [d, addDays(d, 1)]);
   for (const r of saleReturns) {
     push({
       type: 'sale_return', label: 'Sale Return', number: r.posted_number,
@@ -1718,7 +1806,8 @@ async function dayBook(conn, { date = todayStr(), type = null, userId = null } =
             s.name AS party_name, u.name AS user_name
        FROM purchase_returns pr LEFT JOIN suppliers s ON s.id = pr.supplier_id
        LEFT JOIN users u ON u.id = pr.user_id
-      WHERE pr.date >= ? AND pr.date < ?`, [d, addDays(d, 1)]);
+      WHERE pr.date >= ? AND pr.date < ?
+      ORDER BY pr.created_at ASC, pr.id ASC`, [d, addDays(d, 1)]);
   for (const r of purchaseReturns) {
     push({
       type: 'purchase_return', label: 'Purchase Return', number: r.posted_number,
@@ -1738,7 +1827,8 @@ async function dayBook(conn, { date = todayStr(), type = null, userId = null } =
        LEFT JOIN customers c ON p.party_type = 'customer' AND c.id = p.party_id
        LEFT JOIN suppliers s ON p.party_type = 'supplier' AND s.id = p.party_id
        LEFT JOIN users u ON u.id = p.created_by_id
-      WHERE p.payment_date = ?`, [d]);
+      WHERE p.payment_date = ?
+      ORDER BY p.created_at ASC, p.id ASC`, [d]);
   for (const r of payments) {
     const isCash = r.payment_method === 'cash';
     const reversed = r.status === 'reversed';
@@ -1759,7 +1849,8 @@ async function dayBook(conn, { date = todayStr(), type = null, userId = null } =
             e.payee, ec.name AS category_name, u.name AS user_name
        FROM expenses e LEFT JOIN expense_categories ec ON ec.id = e.expense_category_id
        LEFT JOIN users u ON u.id = e.user_id
-      WHERE e.date >= ? AND e.date < ? AND e.deleted_at IS NULL`, [d, addDays(d, 1)])
+      WHERE e.date >= ? AND e.date < ? AND e.deleted_at IS NULL
+      ORDER BY e.created_at ASC, e.id ASC`, [d, addDays(d, 1)])
     .catch(() => [[]]);
   for (const r of expenses) {
     push({
@@ -1781,7 +1872,8 @@ async function dayBook(conn, { date = todayStr(), type = null, userId = null } =
        JOIN distribution_claims c ON c.id = e.claim_id
        JOIN distribution_companies co ON co.id = c.company_id
        LEFT JOIN users u ON u.id = e.user_id
-      WHERE e.created_at >= ? AND e.created_at < ?`, [d, addDays(d, 1)])
+      WHERE e.created_at >= ? AND e.created_at < ?
+      ORDER BY e.created_at ASC, e.id ASC`, [d, addDays(d, 1)])
     .catch(() => [[]]);
   for (const r of claimEvents) {
     push({
@@ -1791,7 +1883,11 @@ async function dayBook(conn, { date = todayStr(), type = null, userId = null } =
       link: `/distribution/claims?claim=${r.claim_id}`,
     });
   }
-  let rows = entries.sort((a, b) => String(a.time).localeCompare(String(b.time)));
+  // Same-second rows keep a stable, repeatable order (source query
+  // order above, then insertion sequence) — totals unchanged (B4).
+  let rows = entries
+    .sort((a, b) => String(a.time).localeCompare(String(b.time)) || a._seq - b._seq)
+    .map(({ _seq, ...r }) => r);
   if (type) rows = rows.filter((r) => r.type === type);
   if (userId) rows = rows.filter((r) => String(r.user || '') === String(userId));
   const totals = {
@@ -2212,10 +2308,13 @@ async function dashboardWidgets(conn, { today = todayStr() } = {}) {
 
 // ============================ GROUP-BY REPORTS ============================
 const REPORT_TYPES = ['sales', 'purchase', 'stock', 'profit', 'aging'];
-const GROUP_BYS = ['customer', 'company', 'salesman', 'town', 'customer_type', 'product', 'group'];
+const GROUP_BYS = ['customer', 'company', 'salesman', 'town', 'zone', 'block', 'customer_type', 'product', 'group'];
 const COMPARE_MODES = ['none', 'previous_period', 'previous_month', 'same_month_last_year'];
 const DEFAULT_SAVED_REPORTS = [
   { name: 'Sales by Town', report_type: 'sales', group_by: 'town' },
+  { name: 'Sales by Zone', report_type: 'sales', group_by: 'zone' },
+  { name: 'Sales by Block', report_type: 'sales', group_by: 'block' },
+  { name: 'Aging by Block', report_type: 'aging', group_by: 'block' },
   { name: 'Sales by Salesman', report_type: 'sales', group_by: 'salesman' },
   { name: 'Purchase by Company', report_type: 'purchase', group_by: 'company' },
   { name: 'Stock by Company', report_type: 'stock', group_by: 'company' },
@@ -2234,8 +2333,9 @@ const REPORT_DEFINITIONS = {
   aging: 'Aging = customer udhar still due (same maths as Outstanding Aging / Recovery). '
     + 'Buckets by due date.',
 };
-const DIMENSION_NOTE = 'Town, salesman and customer type read the invoice snapshot, so history never '
-  + 'rewrites when masters change. Untagged history groups under "Not Set" — visible, never dropped.';
+const DIMENSION_NOTE = 'Town, block, zone, salesman and customer type read the invoice snapshot, so history never '
+  + 'rewrites when masters change. Untagged history groups under "Not Set" (unassigned) — visible, never dropped, '
+  + 'so zone = sum of blocks + unassigned = total.';
 
 function compareRange(from, to, mode) {
   if (!mode || mode === 'none') return null;
@@ -2267,6 +2367,8 @@ function saleHeaderDim(groupBy) {
   switch (groupBy) {
     case 'customer': return { key: 'si.customer_id', label: "COALESCE(c.name, 'Not Set')", join: 'LEFT JOIN customers c ON c.id = si.customer_id' };
     case 'town': return { key: "COALESCE(si.distribution_town_name, 'Not Set')", label: "COALESCE(si.distribution_town_name, 'Not Set')", join: '' };
+    case 'zone': return { key: "COALESCE(si.distribution_zone_name, 'Not Set')", label: "COALESCE(si.distribution_zone_name, 'Not Set')", join: '' };
+    case 'block': return { key: "COALESCE(si.distribution_block_name, 'Not Set')", label: "COALESCE(si.distribution_block_name, 'Not Set')", join: '' };
     case 'salesman': return { key: "COALESCE(si.distribution_salesman_name, 'Not Set')", label: "COALESCE(si.distribution_salesman_name, 'Not Set')", join: '' };
     case 'customer_type': return { key: "COALESCE(si.distribution_customer_type, 'Not Set')", label: "COALESCE(si.distribution_customer_type, 'Not Set')", join: '' };
     default: return null;
@@ -2276,6 +2378,8 @@ function saleReturnHeaderDim(groupBy) {
   switch (groupBy) {
     case 'customer': return { key: 'sr.customer_id', label: "COALESCE(c.name, 'Not Set')", join: 'LEFT JOIN customers c ON c.id = sr.customer_id LEFT JOIN sale_invoices si ON si.id = sr.sale_invoice_id' };
     case 'town': return { key: "COALESCE(si.distribution_town_name, 'Not Set')", label: "COALESCE(si.distribution_town_name, 'Not Set')", join: 'LEFT JOIN sale_invoices si ON si.id = sr.sale_invoice_id' };
+    case 'zone': return { key: "COALESCE(si.distribution_zone_name, 'Not Set')", label: "COALESCE(si.distribution_zone_name, 'Not Set')", join: 'LEFT JOIN sale_invoices si ON si.id = sr.sale_invoice_id' };
+    case 'block': return { key: "COALESCE(si.distribution_block_name, 'Not Set')", label: "COALESCE(si.distribution_block_name, 'Not Set')", join: 'LEFT JOIN sale_invoices si ON si.id = sr.sale_invoice_id' };
     case 'salesman': return { key: "COALESCE(si.distribution_salesman_name, 'Not Set')", label: "COALESCE(si.distribution_salesman_name, 'Not Set')", join: 'LEFT JOIN sale_invoices si ON si.id = sr.sale_invoice_id' };
     case 'customer_type': return { key: "COALESCE(si.distribution_customer_type, 'Not Set')", label: "COALESCE(si.distribution_customer_type, 'Not Set')", join: 'LEFT JOIN sale_invoices si ON si.id = sr.sale_invoice_id' };
     default: return null;
@@ -2561,9 +2665,12 @@ async function agingGroupRows(conn, { to, groupBy }) {
   const aging = await agingService.buildOutstandingAging({ asOf: to, agingBy: 'due_date' });
   const [customers] = await conn.query(
     `SELECT c.id, c.name, c.distribution_customer_type,
-            t.name AS town_name, s.name AS salesman_name
+            t.name AS town_name, z.name AS zone_name, b.name AS block_name,
+            s.name AS salesman_name
        FROM customers c
        LEFT JOIN distribution_towns t ON t.id = c.town_id
+       LEFT JOIN distribution_zones z ON z.id = t.zone_id
+       LEFT JOIN distribution_blocks b ON b.id = t.block_id
        LEFT JOIN distribution_salesmen s ON s.id = c.distribution_salesman_id`);
   const custById = new Map(customers.map((c) => [Number(c.id), c]));
   const parts = aging.customers.map((p) => {
@@ -2571,6 +2678,8 @@ async function agingGroupRows(conn, { to, groupBy }) {
     let key = NOT_SET; let label = NOT_SET;
     if (groupBy === 'customer') { key = String(p.party_id); label = p.party_name; }
     else if (groupBy === 'town') { key = c.town_name || NOT_SET; label = key; }
+    else if (groupBy === 'zone') { key = c.zone_name || NOT_SET; label = key; }
+    else if (groupBy === 'block') { key = c.block_name || NOT_SET; label = key; }
     else if (groupBy === 'salesman') { key = c.salesman_name || NOT_SET; label = key; }
     else if (groupBy === 'customer_type') { key = c.distribution_customer_type || NOT_SET; label = key; }
     return {
@@ -2593,7 +2702,7 @@ async function groupReport(conn, {
   compare = null, search = '',
 } = {}) {
   if (!REPORT_TYPES.includes(reportType)) vfail('report_type', 'Report must be Sales, Purchase, Stock, Profit or Aging.');
-  if (!GROUP_BYS.includes(groupBy)) vfail('group_by', 'Group by must be Customer, Company, Salesman, Town, Customer Type, Product or Group.');
+  if (!GROUP_BYS.includes(groupBy)) vfail('group_by', 'Group by must be Customer, Company, Salesman, Town, Zone, Block, Customer Type, Product or Group.');
   const settings = await loadModule2Settings(conn);
   const toDate = cleanDate(to) || todayStr();
   const fromDate = cleanDate(from, null) || `${toDate.slice(0, 8)}01`;
@@ -2745,6 +2854,8 @@ async function groupReportDrilldown(conn, {
     let rows = sheet.rows;
     if (groupBy === 'customer') rows = rows.filter((r) => String(r.customer_id) === key);
     else if (groupBy === 'town') rows = rows.filter((r) => r.town_name === key);
+    else if (groupBy === 'zone') rows = rows.filter((r) => (r.zone_name || NOT_SET) === key);
+    else if (groupBy === 'block') rows = rows.filter((r) => (r.block_name || NOT_SET) === key);
     else if (groupBy === 'salesman') rows = rows.filter((r) => r.salesman_name === key);
     else if (groupBy === 'customer_type') rows = rows.filter((r) => r.customer_type === key);
     return { kind: 'customers', rows: rows.map((r) => ({ ...r, id: r.customer_id, name: r.customer_name })) };
@@ -2782,7 +2893,8 @@ async function groupReportDrilldown(conn, {
     const [rows] = await conn.query(
       `SELECT si.id, si.posted_number, si.date, si.total, si.total_receive,
               si.sale_type, c.name AS party_name,
-              si.distribution_town_name, si.distribution_salesman_name
+              si.distribution_town_name, si.distribution_salesman_name,
+              si.distribution_zone_name, si.distribution_block_name
          FROM sale_invoices si
          LEFT JOIN customers c ON c.id = si.customer_id ${headerDim.join.includes('customers c') ? '' : headerDim.join}
         WHERE si.date >= ? AND si.date < ?
