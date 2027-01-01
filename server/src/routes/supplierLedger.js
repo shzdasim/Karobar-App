@@ -315,7 +315,21 @@ async function buildSupplierView(conn, supplierId, from, to, recent = null) {
         r.invoice_settled = r2(invSettled);
         r.invoice_due = invDue;
         r._cash_paid = r2(cashPaidOnInv);
+        // Day-mimic fix: credit_remaining is the DUE after allocated
+        // payments; adding it and then subtracting the payment row
+        // double-counts (648.48 bill, 500 payment -> running -351.52
+        // instead of due 148.48). running_delta is the cash-basis
+        // step: bill less cash paid directly on the invoice.
+        r.cash_paid_on_invoice = r2(cashPaidOnInv);
+        r.running_delta = r2(invTotal - cashPaidOnInv);
       }
+    }
+    if (r.running_delta === undefined) {
+      r.cash_paid_on_invoice = ['invoice', 'manual'].includes(row.entry_type)
+        ? r2(Number(row.total_paid || 0)) : 0;
+      r.running_delta = row.entry_type === 'payment'
+        ? r2(-Number(row.debited_amount || 0))
+        : r2(Number(row.invoice_total || 0) - Number(row.total_paid || 0));
     }
     return r;
   });
@@ -330,10 +344,12 @@ async function buildSupplierView(conn, supplierId, from, to, recent = null) {
          COALESCE(SUM(CASE WHEN (sl.entry_date < ? OR (sl.entry_date = ? AND sl.id < ?))
               THEN CASE WHEN sl.entry_type = 'payment' THEN -sl.debited_amount
                         WHEN sl.entry_type = 'invoice' AND pi.id IS NOT NULL
-                        THEN CASE WHEN pi.total_amount - LEAST(pi.total_paid, pi.total_amount) > 0
-                                  THEN pi.total_amount - LEAST(pi.total_paid, pi.total_amount)
-                                  ELSE 0 END
-                        ELSE sl.credit_remaining END
+                        THEN pi.total_amount - CASE WHEN pi.total_amount <= 0 THEN 0
+                                  WHEN (pi.total_paid - COALESCE(a.alloc, 0)) <= 0 THEN 0
+                                  WHEN (pi.total_paid - COALESCE(a.alloc, 0)) >= pi.total_amount
+                                  THEN pi.total_amount
+                                  ELSE (pi.total_paid - COALESCE(a.alloc, 0)) END
+                        ELSE sl.invoice_total - sl.total_paid END
               ELSE 0 END), 0) AS pre_delta,
          COALESCE(SUM(CASE WHEN sl.entry_type IN ('invoice','manual')
               THEN CASE WHEN sl.entry_type = 'invoice' AND pi.id IS NOT NULL
@@ -372,7 +388,10 @@ async function buildSupplierView(conn, supplierId, from, to, recent = null) {
   const summary = {
     opening_balance: openingBalance,
     total_invoiced: r2(sum(invoiceRows, 'invoice_total')),
-    paid_on_invoice: r2(sum(invoiceRows, 'total_paid')),
+    // Cash paid directly on invoices only; allocated payments are
+    // counted once, in payments_debited, so the header ties:
+    // invoiced - paid_on_invoice - payments_debited = net.
+    paid_on_invoice: r2(cashPaidTotal),
     payments_debited: r2(sum(paymentRows, 'debited_amount')),
     net_balance: netOverride !== null ? netOverride
       : r2(openingBalance + sum(invoiceRows, 'invoice_total') - (cashPaidTotal + sum(paymentRows, 'debited_amount'))),
@@ -423,9 +442,10 @@ router.get('/print', requireSignedOrBearer((req) => suppLedgerScope(req.query)),
       let creditRemaining = 0;
       if (['invoice', 'manual'].includes(r.entry_type)) {
         creditRemaining = Math.max(0, r2(invoiceTotal - paidOnInv));
-        balance += invoiceTotal - paidOnInv;
       }
-      if (r.entry_type === 'payment') balance -= payment;
+      // Cash-basis step (see running_delta): allocated payments step
+      // on their own row, never twice.
+      balance += Number(r.running_delta || 0);
       return `<tr>
         <td>${esc(dateOnly(r.entry_date))}</td><td>${esc(r.posted_number || '')}</td>
         <td>${esc(r.entry_type)}</td><td>${esc(r.description || '')}</td>

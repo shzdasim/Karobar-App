@@ -1104,6 +1104,14 @@ router.post('/settings/sqlite-import/commit', requirePerm(PERM), async (req, res
         } catch (_) {}
       }
 
+      // Unique-key matching is case/space-insensitive for text: the
+      // seed "Walk-In Customer" and an imported "Walk-in Customer"
+      // are the SAME counter customer — re-import must merge, never
+      // duplicate (full-test D3). Numbers keep exact string form.
+      const uniqueKeyOf = (cols, payload) => JSON.stringify(cols.map((c) => {
+        const v = payload[c];
+        return typeof v === 'string' ? v.trim().toLowerCase() : String(v);
+      }));
       // Preload unique-key -> id maps so insert-vs-update and FK idMap
       // translation work accurately even when a row matches a natural key.
       const uniqueIndexes = [];
@@ -1122,7 +1130,7 @@ router.post('/settings/sqlite-import/commit', requirePerm(PERM), async (req, res
             `SELECT ${selectCols} FROM ${job.target} WHERE ${cols.map((c) => `${c} IS NOT NULL`).join(' AND ')}`);
           const map = new Map();
           for (const v of vals) {
-            map.set(JSON.stringify(cols.map((c) => String(v[c]))), hasIdCol ? v.id : true);
+            map.set(uniqueKeyOf(cols, v), hasIdCol ? v.id : true);
           }
           uniqueIndexes.push({ cols, map });
         }
@@ -1131,7 +1139,7 @@ router.post('/settings/sqlite-import/commit', requirePerm(PERM), async (req, res
       const findExistingIdByUnique = (payload) => {
         for (const { cols, map } of uniqueIndexes) {
           if (cols.some((c) => payload[c] === undefined || payload[c] === null)) continue;
-          const k = JSON.stringify(cols.map((c) => String(payload[c])));
+          const k = uniqueKeyOf(cols, payload);
           if (map.has(k)) return map.get(k);
         }
         return null;
@@ -1139,7 +1147,7 @@ router.post('/settings/sqlite-import/commit', requirePerm(PERM), async (req, res
       const rememberRow = (payload, assignedId) => {
         for (const { cols, map } of uniqueIndexes) {
           if (cols.some((c) => payload[c] === undefined || payload[c] === null)) continue;
-          map.set(JSON.stringify(cols.map((c) => String(payload[c]))), hasIdCol ? assignedId : true);
+          map.set(uniqueKeyOf(cols, payload), hasIdCol ? assignedId : true);
         }
       };
       const nameCache = new Map(); // `${refTable}:${lowerName}` -> id

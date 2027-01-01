@@ -77,6 +77,19 @@ const distributionModule3 = require('../services/distributionModule3');
 const periodLock = require('../services/periodLock');
 
 const router = express.Router();
+
+// Day-mimic fix: Walk-In is a necessary system customer. If the row is
+// absent (fresh/PD2010 DB, or deleted), create it — never fall back to
+// the lowest-id NAMED customer, which billed counter sales to a real
+// person's account.
+async function ensureWalkInCustomerId() {
+  const [walkIn] = await pool.query(
+    "SELECT id FROM customers WHERE LOWER(TRIM(name)) LIKE '%walk%in%' ORDER BY id ASC LIMIT 1");
+  if (walkIn.length) return walkIn[0].id;
+  const [ins] = await pool.query("INSERT INTO customers (name) VALUES ('Walk-In Customer')");
+  return ins.insertId;
+}
+
 router.param('id', (req, res, next, val) => {
   if (!/^\d+$/.test(String(val))) return res.status(404).json({ message: 'Sale invoice not found' });
   next();
@@ -1471,6 +1484,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     await channelSep.ensureChannelSchema().catch(() => {});
     await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
     await distribution.ensureDistributionSchema().catch(() => {});
+    await require('../services/distributionMedRep').ensureMedRepSchema().catch(() => {});
     const body = req.body || {};
     const data = { ...body };
     data._channel = await channelSep.enforceChannel(pool, { saleType: data.sale_type || 'retail', user: req.user });
@@ -1483,17 +1497,13 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     data.idempotency_key = (rawIdem === undefined || rawIdem === null || String(rawIdem).trim() === '')
       ? null : String(rawIdem).trim().slice(0, 1000);
     // Wholesale: a named customer is mandatory — no walk-in/default
-    // auto-fallback, ever (422 with a clear message). Retail unchanged:
-    // auto-fallback to the walk-in customer (or lowest-id) for debit sales.
+    // auto-fallback, ever (422 with a clear message). Retail debit with
+    // no customer named is a Walk-In counter sale (ensured, never the
+    // lowest-id named customer).
     if (data._channel === 'wholesale') {
       await channelSep.assertWholesaleNamedCustomer(pool, { channel: data._channel, customerId: data.customer_id });
     } else if (!data.customer_id && (data.invoice_type || 'debit') !== 'credit') {
-      const [walkIn] = await pool.query("SELECT id FROM customers WHERE LOWER(name) LIKE '%walk%' ORDER BY id ASC LIMIT 1");
-      if (walkIn.length) data.customer_id = walkIn[0].id;
-      else {
-        const [first] = await pool.query('SELECT id FROM customers ORDER BY id ASC LIMIT 1');
-        if (first.length) data.customer_id = first[0].id;
-      }
+      data.customer_id = await ensureWalkInCustomerId();
     }
     if (data.date !== undefined && data.date !== null && data.date !== '') {
       const ds = String(data.date).slice(0, 10);
@@ -1715,6 +1725,11 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       // licence/NTN onto the invoice; licence Enforce gate (wholesale
       // only, manager PIN override). Retail returns an empty snapshot.
       data._distribution = await distribution.prepareDistributionSale(conn, { data });
+      // Modules 12-14: sample-only products cannot be sold; shift tag
+      // (Off/Warn never block retail, Enforce only when owner set it);
+      // invoice book serial validated (duplicate blocked).
+      data._modules814 = await require('../services/distributionModules814')
+        .prepareSaleTags(conn, { data, user: req.user });
       await validateSaleAvailability(conn, calc.items, null, {
         user: req.user, expiredOverride: req.body?.expired_override === true, canOverrideExpired,
       });
@@ -1764,10 +1779,17 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
              'insurance_member_no', 'insurance_pre_auth_no', 'insurance_claim_no',
              'advance_tax_rate', 'advance_tax_amount', 'advance_tax_section',
              'advance_tax_mode', 'advance_tax_cpr_no',
+             'distribution_zone_id', 'distribution_block_id', 'distribution_zone_name',
+             'distribution_block_name',
              'distribution_town_id', 'distribution_area_id', 'distribution_salesman_id',
              'distribution_town_name', 'distribution_area_name', 'distribution_salesman_name',
              'customer_licence_no', 'customer_licence_expiry', 'customer_ntn',
-             'distribution_customer_type')`
+             'distribution_customer_type',
+             'distribution_med_rep_id', 'distribution_med_rep_name',
+             'distribution_doctor_id', 'distribution_doctor_name',
+             'distribution_spo_id', 'distribution_spo_number',
+             'distribution_company_id', 'distribution_company_name',
+             'distribution_commission_percent')`
       );
       const hasDoc = new Set(docCols.map((r) => r.c));
       const insCols = ['user_id', 'customer_id', 'invoice_type', 'sale_type', 'wholesale_type', 'posted_number',
@@ -1815,17 +1837,39 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         insCols.push('distribution_town_id', 'distribution_area_id', 'distribution_salesman_id',
           'distribution_town_name', 'distribution_area_name', 'distribution_salesman_name',
           'customer_licence_no', 'customer_licence_expiry', 'customer_ntn',
-          ...(hasDoc.has('distribution_customer_type') ? ['distribution_customer_type'] : []));
+          ...(hasDoc.has('distribution_zone_id')
+            ? ['distribution_zone_id', 'distribution_block_id',
+              'distribution_zone_name', 'distribution_block_name'] : []),
+          ...(hasDoc.has('distribution_customer_type') ? ['distribution_customer_type'] : []),
+          ...(hasDoc.has('distribution_med_rep_id')
+            ? ['distribution_med_rep_id', 'distribution_med_rep_name',
+              'distribution_doctor_id', 'distribution_doctor_name',
+              'distribution_spo_id', 'distribution_spo_number',
+              'distribution_company_id', 'distribution_company_name',
+              'distribution_commission_percent'] : []));
         insVals.push(snap.distribution_town_id, snap.distribution_area_id,
           snap.distribution_salesman_id, snap.distribution_town_name,
           snap.distribution_area_name, snap.distribution_salesman_name,
           snap.customer_licence_no, snap.customer_licence_expiry, snap.customer_ntn,
-          ...(hasDoc.has('distribution_customer_type') ? [snap.distribution_customer_type ?? null] : []));
+          ...(hasDoc.has('distribution_zone_id')
+            ? [snap.distribution_zone_id ?? null, snap.distribution_block_id ?? null,
+              snap.distribution_zone_name ?? null, snap.distribution_block_name ?? null] : []),
+          ...(hasDoc.has('distribution_customer_type') ? [snap.distribution_customer_type ?? null] : []),
+          ...(hasDoc.has('distribution_med_rep_id')
+            ? [snap.distribution_med_rep_id ?? null, snap.distribution_med_rep_name ?? null,
+              snap.distribution_doctor_id ?? null, snap.distribution_doctor_name ?? null,
+              snap.distribution_spo_id ?? null, snap.distribution_spo_number ?? null,
+              snap.distribution_company_id ?? null, snap.distribution_company_name ?? null,
+              snap.distribution_commission_percent ?? null] : []));
       }
       const [ins] = await conn.query(
         `INSERT INTO sale_invoices (${insCols.join(', ')}) VALUES (${insCols.map(() => '?').join(', ')})`,
         insVals);
       const invoiceId = ins.insertId;
+      // Modules 13-14: tag shift + consume the book serial once,
+      // inside the same transaction as the bill.
+      await require('../services/distributionModules814')
+        .consumeSaleTags(conn, data._modules814, invoiceId, posted, req.user);
       if (req.body?.discount_override === true) {
         await emitActorEvent(conn, {
           action: 'discount_override', entityType: 'sale_invoice', entityId: invoiceId,
@@ -1977,6 +2021,13 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         ...clinicalWarningFields(data._clinical),
         distribution_licence_status: data._distribution?.licence_status ?? null,
         distribution_snapshot: data._distribution?.snapshot ?? null,
+        distribution_warnings: [
+          ...(data._distribution?.route_warnings || []),
+          ...(data._distribution?.medrep_warnings || []),
+          ...(data._modules814?.warnings || []),
+        ],
+        shift_id: data._modules814?.shift_id ?? null,
+        invoice_book_serial: data._modules814?.invoice_book_serial ?? null,
         scheme_tags: data._scheme_tags || [],
       } };
       };
@@ -2087,6 +2138,7 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
     await channelSep.ensureChannelSchema().catch(() => {});
     await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
     await distribution.ensureDistributionSchema().catch(() => {});
+    await require('../services/distributionMedRep').ensureMedRepSchema().catch(() => {});
     const id = Number(req.params.id);
     const [existingRows] = await pool.query('SELECT * FROM sale_invoices WHERE id = ? LIMIT 1', [id]);
     if (!existingRows.length) return res.status(404).json({ message: 'Not found' });
@@ -2112,12 +2164,7 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
       if (data.customer_id === undefined) data.customer_id = invoice.customer_id;
       await channelSep.assertWholesaleNamedCustomer(pool, { channel: data._channel, customerId: data.customer_id });
     } else if (!data.customer_id && (data.invoice_type || invoice.invoice_type || 'debit') !== 'credit') {
-      const [walkIn] = await pool.query("SELECT id FROM customers WHERE LOWER(name) LIKE '%walk%' ORDER BY id ASC LIMIT 1");
-      if (walkIn.length) data.customer_id = walkIn[0].id;
-      else {
-        const [first] = await pool.query('SELECT id FROM customers ORDER BY id ASC LIMIT 1');
-        if (first.length) data.customer_id = first[0].id;
-      }
+      data.customer_id = await ensureWalkInCustomerId();
     }
     // SQ12 sweep: the create path strict-checks date (inline, above) but
     // the update path had no check at all — PUT with 2026-02-30 stored it
@@ -2331,10 +2378,17 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
              'insurance_member_no', 'insurance_pre_auth_no', 'insurance_claim_no',
              'advance_tax_rate', 'advance_tax_amount', 'advance_tax_section',
              'advance_tax_mode', 'advance_tax_cpr_no',
+             'distribution_zone_id', 'distribution_block_id', 'distribution_zone_name',
+             'distribution_block_name',
              'distribution_town_id', 'distribution_area_id', 'distribution_salesman_id',
              'distribution_town_name', 'distribution_area_name', 'distribution_salesman_name',
              'customer_licence_no', 'customer_licence_expiry', 'customer_ntn',
-             'distribution_customer_type')`
+             'distribution_customer_type',
+             'distribution_med_rep_id', 'distribution_med_rep_name',
+             'distribution_doctor_id', 'distribution_doctor_name',
+             'distribution_spo_id', 'distribution_spo_number',
+             'distribution_company_id', 'distribution_company_name',
+             'distribution_commission_percent')`
       );
       const hasDoc = new Set(docCols.map((r) => r.c));
       // Sale money moves with the edit (dedicated non-cash-sales fix run,
@@ -2503,12 +2557,30 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
           'distribution_salesman_id = ?', 'distribution_town_name = ?',
           'distribution_area_name = ?', 'distribution_salesman_name = ?',
           'customer_licence_no = ?', 'customer_licence_expiry = ?', 'customer_ntn = ?',
-          ...(hasDoc.has('distribution_customer_type') ? ['distribution_customer_type = ?'] : []));
+          ...(hasDoc.has('distribution_zone_id')
+            ? ['distribution_zone_id = ?', 'distribution_block_id = ?',
+              'distribution_zone_name = ?', 'distribution_block_name = ?'] : []),
+          ...(hasDoc.has('distribution_customer_type') ? ['distribution_customer_type = ?'] : []),
+          ...(hasDoc.has('distribution_med_rep_id')
+            ? ['distribution_med_rep_id = ?', 'distribution_med_rep_name = ?',
+              'distribution_doctor_id = ?', 'distribution_doctor_name = ?',
+              'distribution_spo_id = ?', 'distribution_spo_number = ?',
+              'distribution_company_id = ?', 'distribution_company_name = ?',
+              'distribution_commission_percent = ?'] : []));
         updVals.push(snap.distribution_town_id, snap.distribution_area_id,
           snap.distribution_salesman_id, snap.distribution_town_name,
           snap.distribution_area_name, snap.distribution_salesman_name,
           snap.customer_licence_no, snap.customer_licence_expiry, snap.customer_ntn,
-          ...(hasDoc.has('distribution_customer_type') ? [snap.distribution_customer_type ?? null] : []));
+          ...(hasDoc.has('distribution_zone_id')
+            ? [snap.distribution_zone_id ?? null, snap.distribution_block_id ?? null,
+              snap.distribution_zone_name ?? null, snap.distribution_block_name ?? null] : []),
+          ...(hasDoc.has('distribution_customer_type') ? [snap.distribution_customer_type ?? null] : []),
+          ...(hasDoc.has('distribution_med_rep_id')
+            ? [snap.distribution_med_rep_id ?? null, snap.distribution_med_rep_name ?? null,
+              snap.distribution_doctor_id ?? null, snap.distribution_doctor_name ?? null,
+              snap.distribution_spo_id ?? null, snap.distribution_spo_number ?? null,
+              snap.distribution_company_id ?? null, snap.distribution_company_name ?? null,
+              snap.distribution_commission_percent ?? null] : []));
       }
       updVals.push(id);
       await conn.query(`UPDATE sale_invoices SET ${updSets.join(', ')} WHERE id = ?`, updVals);
@@ -2646,6 +2718,10 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
         ...clinicalWarningFields(data._clinical),
         distribution_licence_status: data._distribution?.licence_status ?? null,
         distribution_snapshot: data._distribution?.snapshot ?? null,
+        distribution_warnings: [
+          ...(data._distribution?.route_warnings || []),
+          ...(data._distribution?.medrep_warnings || []),
+        ],
         scheme_tags: data._scheme_tags || [],
       } };
     });

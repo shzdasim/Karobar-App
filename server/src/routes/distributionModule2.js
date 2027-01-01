@@ -293,6 +293,8 @@ router.get('/distribution/recovery', recoveryView, wrap(async (req, res) => {
   const sheet = await m2.recoverySheet(pool, {
     asOf: req.query.as_of || todayStr(),
     townId: req.query.town_id ? Number(req.query.town_id) : null,
+    zoneId: req.query.zone_id ? Number(req.query.zone_id) : null,
+    blockId: req.query.block_id ? Number(req.query.block_id) : null,
     salesmanId: req.query.salesman_id ? Number(req.query.salesman_id) : null,
     search: req.query.q || req.query.search || '',
   });
@@ -347,6 +349,8 @@ router.get('/distribution/recovery/print', recoveryView, wrap(async (req, res) =
   const sheet = await m2.recoverySheet(pool, {
     asOf: req.query.as_of || todayStr(),
     townId: req.query.town_id ? Number(req.query.town_id) : null,
+    zoneId: req.query.zone_id ? Number(req.query.zone_id) : null,
+    blockId: req.query.block_id ? Number(req.query.block_id) : null,
     salesmanId: req.query.salesman_id ? Number(req.query.salesman_id) : null,
   });
   const [settingsRows] = await pool.query('SELECT store_name FROM settings WHERE id = 1 LIMIT 1')

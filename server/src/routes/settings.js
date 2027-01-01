@@ -14,6 +14,10 @@ const { signedStorageUrl } = require('../services/signedUrls');
 const { invalidateSettingsCache } = require('../services/settingsCache');
 const distribution = require('../services/distribution');
 const distributionModule2 = require('../services/distributionModule2');
+const distributionCompanyLedger = require('../services/distributionCompanyLedger');
+const distributionRoutes = require('../services/distributionRoutes');
+const distributionMedRep = require('../services/distributionMedRep');
+const distributionModules814 = require('../services/distributionModules814');
 const distributionModule3 = require('../services/distributionModule3');
 const periodLock = require('../services/periodLock');
 const distributionModule5 = require('../services/distributionModule5');
@@ -90,6 +94,34 @@ function maskSecrets(row) {
   out.distribution_collection_allocation_default = m2s.collection_allocation_default;
   out.distribution_dead_stock_days = m2s.dead_stock_days;
   out.distribution_report_compare_default = m2s.report_compare_default;
+  // Company Ledger: require-company-on-purchase Off/Warn/Enforce.
+  out.distribution_purchase_company_mode = distributionCompanyLedger
+    .normalizeRequireCompanyMode(out.distribution_purchase_company_mode);
+  out.distribution_require_company_on_purchase = out.distribution_purchase_company_mode;
+  // Block & Zone Routes: require block/zone on distribution invoice.
+  out.distribution_require_route_mode = distributionRoutes
+    .normalizeRequireRouteMode(out.distribution_require_route_mode);
+  // Med Rep / Doctor / SPO: commission default + require mode.
+  out.distribution_medrep_commission_percent = distributionMedRep
+    .normalizeCommission(out.distribution_medrep_commission_percent, 0) || 0;
+  out.distribution_require_medrep_mode = distributionMedRep
+    .normalizeRequireMode(out.distribution_require_medrep_mode);
+  // Modules 8-14 settings: one normalised shape out.
+  const m814 = distributionModules814.modules814Settings(out);
+  out.store_urdu_name = m814.store_urdu_name;
+  out.store_urdu_address = m814.store_urdu_address;
+  out.urdu_reports_paper_default = m814.urdu_reports_paper_default;
+  out.excel_formats_reminder_enabled = m814.excel_formats_reminder_enabled ? 1 : 0;
+  out.excel_formats_reminder_day = m814.excel_formats_reminder_day;
+  out.excel_formats_auto_send = 0; // Module 9: reminder only, never auto-send.
+  out.warranty_split_enabled = m814.warranty_split_enabled ? 1 : 0;
+  out.warranty_terms_text = m814.warranty_terms_text;
+  out.cheque_bounce_charge = m814.cheque_bounce_charge;
+  out.cheque_due_alert_days = m814.cheque_due_alert_days;
+  out.samples_expiry_alert_days = m814.samples_expiry_alert_days;
+  out.shift_require_mode = m814.shift_require_mode;
+  out.shift_variance_approval_required = m814.shift_variance_approval_required ? 1 : 0;
+  out.invoice_book_mode = m814.invoice_book_mode;
   // Distribution Module 3 (gatepass + schemes): one shape out.
   const m3s = distributionModule3.module3Settings(out);
   out.distribution_gatepass_enabled = m3s.gatepass_enabled ? 1 : 0;
@@ -156,6 +188,7 @@ const SETTING_DEFAULTS = {
   distribution_collection_allocation_default: 'oldest_first',
   distribution_dead_stock_days: 90,
   distribution_report_compare_default: 'previous_month',
+  distribution_purchase_company_mode: 'warn',
   // Distribution Module 3 defaults (Malik decisions 2026-12-27).
   distribution_gatepass_enabled: 1,
   distribution_gatepass_cartons_mode: 'warn',
@@ -191,6 +224,7 @@ const SETTING_DEFAULTS = {
   currency_symbol: 'Rs.', currency_position: 'before', currency_decimal_places: 2,
   expiry_warning_days: 90, cube_ai_enabled: 1, cube_groq_enabled: 1,
   whatsapp_media_retention_days: 90,
+  whatsapp_automation_enabled: 0, // fail-safe OFF
   cube_groq_model: 'llama-3.3-70b-versatile', cube_groq_daily_limit: 250,
   cube_gemini_enabled: 1, cube_gemini_model: 'gemini-3.8-flash', cube_gemini_daily_limit: 250,
   enable_dosage_stickers: 1, enable_prescription_attachments: 1,
@@ -278,6 +312,10 @@ const EXTRA_SETTINGS_COLUMNS = [
   ['enable_drug_interaction_warnings', 'TINYINT(1) NOT NULL DEFAULT 1'],
   ['enable_cold_chain_log', 'TINYINT(1) NOT NULL DEFAULT 1'],
   ['rx_enforcement_mode', "VARCHAR(16) NOT NULL DEFAULT 'off'"],
+  ['distribution_medrep_commission_percent', 'DECIMAL(5,2) NOT NULL DEFAULT 0'],
+  ['distribution_require_medrep_mode', "VARCHAR(16) NOT NULL DEFAULT 'off'"],
+  // Modules 8-14 settings columns (runtime backstop).
+  ...require('../services/distributionModules814').SETTINGS_COLUMNS,
   ['retail_license_number', 'VARCHAR(255) NULL'],
   ['wholesale_license_number', 'VARCHAR(255) NULL'],
   ['clinical_check_mode', "VARCHAR(16) NOT NULL DEFAULT 'off'"],
@@ -311,6 +349,7 @@ const EXTRA_SETTINGS_COLUMNS = [
   // shop PC. 0 = keep forever. Also added by the Phase 1 migration; this is
   // the runtime backstop for DBs the migrator has not touched yet.
   ['whatsapp_media_retention_days', 'INT NOT NULL DEFAULT 90'],
+  ['whatsapp_automation_enabled', 'INT NOT NULL DEFAULT 0'],
   ['print_paper_width_mm', 'INT NOT NULL DEFAULT 0'],
   ['print_margin_left_mm', 'INT NOT NULL DEFAULT 0'],
   ['print_margin_right_mm', 'INT NOT NULL DEFAULT 0'],
@@ -389,6 +428,8 @@ const EXTRA_SETTINGS_COLUMNS = [
   ['phone_upload_document_approval', "VARCHAR(16) NOT NULL DEFAULT 'approval'"],
   // Distribution Module 2 (migration 2026-12-27-distribution-module2).
   ...distributionModule2.MODULE2_SETTINGS_COLUMNS,
+  ...distributionCompanyLedger.COMPANY_LEDGER_SETTINGS_COLUMNS,
+  ...distributionRoutes.ROUTE_SETTINGS_COLUMNS,
   // Distribution Module 3 (migration 2026-12-27-distribution-module3).
   ...distributionModule3.MODULE3_SETTINGS_COLUMNS,
   // Distribution Module 4 (migration 2026-12-27-distribution-module4).
@@ -448,7 +489,14 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'distribution_claim_settlement_default', 'distribution_recovery_print_default',
       'distribution_recovery_urdu_headings', 'distribution_recovery_show_zero_balance',
       'distribution_collection_allocation_default', 'distribution_dead_stock_days',
-      'distribution_report_compare_default',
+      'distribution_report_compare_default', 'distribution_purchase_company_mode',
+      'distribution_require_company_on_purchase', 'distribution_require_route_mode',
+      'distribution_medrep_commission_percent', 'distribution_require_medrep_mode',
+      'store_urdu_name', 'store_urdu_address', 'urdu_reports_paper_default',
+      'excel_formats_reminder_enabled', 'excel_formats_reminder_day',
+      'warranty_split_enabled', 'warranty_terms_text', 'cheque_bounce_charge',
+      'cheque_due_alert_days', 'samples_expiry_alert_days', 'shift_require_mode',
+      'shift_variance_approval_required', 'invoice_book_mode',
       'distribution_gatepass_enabled', 'distribution_gatepass_cartons_mode',
       'distribution_gatepass_freight_mode', 'distribution_gatepass_number_prefix',
       'distribution_gatepass_number_next', 'distribution_gatepass_print_a4_copies',
@@ -471,7 +519,7 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'cube_gemini_api_key', 'cube_gemini_model', 'cube_gemini_daily_limit', 'whatsapp_enabled',
       'whatsapp_provider', 'whatsapp_access_token', 'whatsapp_phone_number_id', 'whatsapp_business_account_id',
       'whatsapp_api_version', 'whatsapp_api_url', 'whatsapp_default_country_code', 'whatsapp_template_name',
-      'whatsapp_template_language', 'whatsapp_auto_fallback', 'whatsapp_media_retention_days', 'note_en', 'note_ur', 'whatsapp_message_en',
+      'whatsapp_template_language', 'whatsapp_auto_fallback', 'whatsapp_media_retention_days', 'whatsapp_automation_enabled', 'note_en', 'note_ur', 'whatsapp_message_en',
       'whatsapp_message_ur', 'share_paper_size', 'share_show_logo', 'is_setup_completed',
       'setup_completed_at', 'terms_accepted_at', 'privacy_accepted_at', 'legal_accepted_version',
       'enable_dosage_stickers', 'enable_prescription_attachments',
@@ -511,6 +559,14 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
     const updates = {};
     for (const k of allowed) {
       if (b[k] !== undefined) updates[k] = b[k];
+    }
+    // Company Ledger setting alias (frontend field name).
+    if (updates.distribution_require_company_on_purchase !== undefined) {
+      if (updates.distribution_purchase_company_mode === undefined) {
+        updates.distribution_purchase_company_mode =
+          updates.distribution_require_company_on_purchase;
+      }
+      delete updates.distribution_require_company_on_purchase;
     }
     const shortStringFields = [
       'store_name', 'logo_path', 'phone_number', 'address', 'license_number',
@@ -665,6 +721,12 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       ['distribution_recovery_print_default', ['a4', 'thermal'], 'Recovery sheet print'],
       ['distribution_collection_allocation_default', ['oldest_first', 'manual'], 'Collection adjustment'],
       ['distribution_report_compare_default', distributionModule2.COMPARE_MODES, 'Report compare default'],
+      ['distribution_purchase_company_mode', distributionCompanyLedger.REQUIRE_COMPANY_MODES, 'Require company on purchase'],
+      ['distribution_require_route_mode', distributionRoutes.REQUIRE_ROUTE_MODES, 'Block/Zone on distribution invoice'],
+      ['distribution_require_medrep_mode', distributionMedRep.REQUIRE_MODES, 'Med Rep / Doctor on distribution invoice'],
+      ['shift_require_mode', distributionModules814.SHIFT_MODES, 'Require shift on bill'],
+      ['invoice_book_mode', distributionModules814.BOOK_MODES, 'Invoice book serials'],
+      ['urdu_reports_paper_default', ['a4', 'thermal80', 'thermal58'], 'Urdu reports paper'],
     ]) {
       if (updates[field] !== undefined) {
         const v = String(updates[field] || '').toLowerCase();
@@ -676,6 +738,17 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
         }
         updates[field] = v;
       }
+    }
+    if (updates.distribution_medrep_commission_percent !== undefined) {
+      const v = distributionMedRep.normalizeCommission(
+        updates.distribution_medrep_commission_percent, null);
+      if (v === null || Number.isNaN(v)) {
+        return res.status(422).json({
+          message: 'Default med rep commission % must be between 0 and 100.',
+          errors: { distribution_medrep_commission_percent: ['Out of range.'] },
+        });
+      }
+      updates.distribution_medrep_commission_percent = v;
     }
     // Distribution Module 3 settings validation (loud 422, plain words).
     for (const [field, allowedValues, label] of [
@@ -1076,7 +1149,7 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
     }
     const boolFields = new Set([
       'smtp_enabled', 'cube_ai_enabled', 'cube_groq_enabled', 'cube_gemini_enabled',
-      'whatsapp_enabled', 'whatsapp_auto_fallback', 'share_show_logo', 'is_setup_completed',
+      'whatsapp_enabled', 'whatsapp_auto_fallback', 'whatsapp_automation_enabled', 'share_show_logo', 'is_setup_completed',
       'enable_dosage_stickers', 'enable_prescription_attachments',
       'enable_drug_interaction_warnings', 'enable_cold_chain_log',
       'require_operator_pin', 'operator_pin_auto_submit',

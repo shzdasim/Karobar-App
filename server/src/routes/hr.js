@@ -416,7 +416,11 @@ async function recalculateRunTotals(conn, runId) {
   const allPaid = items.length > 0 && paidItems.length === items.length;
   const anyPaid = paidItems.length > 0;
   const status = allPaid ? 'paid' : (anyPaid ? 'partial' : 'draft');
-  const [[run]] = await conn.query('SELECT paid_at FROM payroll_runs WHERE id = ? LIMIT 1', [runId]);
+  // Run paid_at derives from the items (latest payment date), never
+  // "now": a December salary paid 2026-12-31 must not appear in the
+  // January timeline because it was entered in January (full-test D2).
+  const itemPaidAt = paidItems.map((i) => i.paid_at).filter(Boolean)
+    .sort().slice(-1)[0] || null;
   await conn.query(
     `UPDATE payroll_runs SET status = ?, total_basic = ?, total_allowances = ?, total_overtime = ?,
        total_commissions = ?, total_bonuses = ?, total_deductions = ?, total_advance_deductions = ?,
@@ -424,7 +428,7 @@ async function recalculateRunTotals(conn, runId) {
     [status, sum('basic_salary'), sum('allowances'), sum('overtime_pay'), sum('sales_commission'),
      totalBonuses, sum('total_deductions'), sum('advance_deduction'), sum('net_payable'),
      r2(paidItems.reduce((s, i) => s + toNum(i.net_payable), 0)),
-     allPaid ? (run?.paid_at || nowDateTime()) : null, runId]);
+     allPaid ? (itemPaidAt || nowDateTime()) : null, runId]);
   return loadRunWithItems(conn, runId);
 }
 
@@ -2021,10 +2025,13 @@ async function payPayrollItemTx(conn, itemId, body, userId) {
     });
   }
   const resolvedAccountId = expenseResult.accountId ?? (account ? account.id : null);
+  // paid_at is the PAYMENT date (same date as the expense/advance),
+  // with the current time only when paying today.
+  const paidAt = paymentDate === todayStr() ? nowDateTime() : `${paymentDate} 00:00:00`;
   await conn.query(
     `UPDATE payroll_items SET payment_status = 'paid', payment_method = ?, account_id = ?,
        expense_id = ?, paid_at = ? WHERE id = ?`,
-    [paymentMethod, resolvedAccountId, expenseId, nowDateTime(), item.id]);
+    [paymentMethod, resolvedAccountId, expenseId, paidAt, item.id]);
   await recalculateRunTotals(conn, item.payroll_run_id);
   const [fresh] = await conn.query('SELECT * FROM payroll_items WHERE id = ? LIMIT 1', [item.id]);
   const out = fresh[0];
