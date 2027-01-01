@@ -109,10 +109,42 @@ async function generatePaymentNumber(conn, partyType) {
 function chequeStatusFor(data) {
   const payMethod = data.payment_method || 'cash';
   if (payMethod !== 'cheque') return null;
-  if (data.cheque_status) return data.cheque_status;
   const chequeDate = data.cheque_date ? String(data.cheque_date).slice(0, 10) : null;
+  // A future-dated cheque can never be deposited/cleared yet.
   if (chequeDate && chequeDate > todayStr()) return 'pending';
+  if (data.cheque_status) return data.cheque_status;
   return 'cleared';
+}
+
+const { isCalendarDate } = require('../helpers');
+// Cheque identity is mandatory: number, bank and a real cheque date.
+// Cheque status on a non-cheque method is a client bug, rejected.
+function validateChequeData(data) {
+  const payMethod = data.payment_method || 'cash';
+  if (payMethod !== 'cheque') {
+    if (data.cheque_status) {
+      vfail({ cheque_status: ['Cheque status is only valid for cheque payments.'] });
+    }
+    return;
+  }
+  const number = String(data.cheque_number ?? data.reference ?? '').trim();
+  if (!number || number.startsWith('Inv #')) {
+    vfail({ cheque_number: ['Enter the cheque number.'] });
+  }
+  if (!String(data.bank_name || '').trim()) {
+    vfail({ bank_name: ['Enter the bank name on the cheque.'] });
+  }
+  const chequeDate = data.cheque_date ? String(data.cheque_date).slice(0, 10) : '';
+  if (!chequeDate || !isCalendarDate(chequeDate)) {
+    vfail({ cheque_date: ['Enter a correct cheque date.'] });
+  }
+  if (chequeDate > todayStr() && ['cleared', 'deposited'].includes(data.cheque_status)) {
+    vfail({ cheque_status: ['A future-dated cheque cannot be deposited or cleared yet.'] });
+  }
+  if (data.account_id) {
+    // validated against active bank accounts when money moves / on
+    // deposit; a cash account id here is caught there.
+  }
 }
 
 // Does this payment move money right now? Cash always does; a cheque only
@@ -203,6 +235,7 @@ async function reversePaymentCashMovement(conn, payment, user) {
 // Shared core for customer + supplier payment recording. `conn` must already
 // be inside a transaction. Returns the created payment row (with allocations).
 async function recordPayment(conn, partyType, partyId, data, user) {
+  validateChequeData(data);
   if (data.idempotency_key) {
     const [ex] = await conn.query(
       'SELECT * FROM payments WHERE idempotency_key = ? LIMIT 1', [data.idempotency_key]);
@@ -555,8 +588,11 @@ async function updateChequeStatus(conn, payment, newStatus, accountId, reason, u
     if (['cleared', 'bounced'].includes(locked.cheque_status)) {
       vfail({ status: `Cannot mark a ${locked.cheque_status} cheque as deposited.` });
     }
-    await conn.query('UPDATE payments SET cheque_status = ?, account_id = COALESCE(?, account_id) WHERE id = ?',
-      ['deposited', accountId || null, locked.id]);
+    // Deposit account must be an active BANK account — never Cash in
+    // Hand or a wallet.
+    const depositAccount = await resolveChequeAccount(conn, accountId || locked.account_id || null);
+    await conn.query('UPDATE payments SET cheque_status = ?, account_id = ? WHERE id = ?',
+      ['deposited', depositAccount.id, locked.id]);
   } else if (newStatus === 'cleared') {
     if (locked.cheque_status === 'bounced') vfail({ status: 'Cannot clear a bounced cheque.' });
     if (locked.cheque_status === 'cleared' && locked.cleared_at) {
@@ -585,6 +621,16 @@ async function updateChequeStatus(conn, payment, newStatus, accountId, reason, u
       ['bounced', now, current.id]);
   }
   const [rows] = await conn.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [locked.id]);
+  // Keep the cheque register in step whichever endpoint moved it.
+  await conn.query(
+    `UPDATE cheque_register SET status = ?,
+       deposit_account_id = COALESCE(?, deposit_account_id),
+       deposited_at = CASE WHEN ? = 'deposited' THEN COALESCE(deposited_at, ?) ELSE deposited_at END,
+       cleared_at = CASE WHEN ? = 'cleared' THEN COALESCE(cleared_at, ?) ELSE cleared_at END,
+       bounced_at = CASE WHEN ? = 'bounced' THEN COALESCE(bounced_at, ?) ELSE bounced_at END
+     WHERE payment_id = ?`,
+    [newStatus, rows[0].account_id || null,
+     newStatus, now, newStatus, now, newStatus, now, locked.id]).catch(() => {});
   const [allocs] = await conn.query('SELECT * FROM payment_allocations WHERE payment_id = ?', [locked.id]);
   return { ...rows[0], allocations: allocs };
 }

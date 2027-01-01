@@ -175,7 +175,7 @@ function idempotencyPayloadHash(d, items, legacy = false) {
     advance_tax_mode: d.advance_tax_mode || null,
     advance_tax_amount: r2(Number(d.advance_tax_amount) || 0),
     advance_tax_cpr_no: d.advance_tax_cpr_no || null,
-    payment_method: d.payment_method || 'cash',
+    payment_method: d.payment_method || (d.invoice_type === 'credit' ? 'credit' : 'cash'),
   };
   if (!legacy) {
     // Tender identity: the same key with the same bill but a different
@@ -585,7 +585,7 @@ async function validateSalePayload(conn, body, isUpdate, invoiceId) {
     && (!Number.isFinite(Number(b.total_receive)) || Number(b.total_receive) < 0)) {
     errors.total_receive = ['The total receive must be at least 0.'];
   }
-  if (b.payment_method && !['cash', 'card', 'bank_transfer', 'cheque', 'mobile_wallet', 'other'].includes(b.payment_method)) {
+  if (b.payment_method && !['cash', 'card', 'bank_transfer', 'cheque', 'mobile_wallet', 'other', 'credit'].includes(b.payment_method)) {
     errors.payment_method = ['The selected payment method is invalid.'];
   }
   validateSplitPaymentsShape(b, errors);
@@ -624,12 +624,12 @@ function resolveTotalReceive(data, calc, body) {
   if (invoiceType === 'debit' && !(Array.isArray(data.split_payments) && data.split_payments.length)) {
     const isFull = !hasExplicitReceive
       || (clientReceive !== null && clientTotal !== null && clientReceive >= clientTotal - 0.009)
-      || (clientReceive !== null && Math.abs(clientReceive - calc.total) <= 1.0);
+      || (clientReceive !== null && Math.abs(clientReceive - calc.total) <= 0.009);
     if (isFull) {
       if (body.cash_given !== undefined && body.cash_given !== null && body.cash_given !== '' && !Number.isNaN(Number(body.cash_given))) {
         const cashGiven = r2(Number(body.cash_given));
         const isFullCash = (clientTotal !== null && cashGiven >= clientTotal - 0.009)
-          || Math.abs(cashGiven - calc.total) <= 1.0 || cashGiven >= calc.total;
+          || Math.abs(cashGiven - calc.total) <= 0.009 || cashGiven >= calc.total;
         totalReceive = isFullCash ? calc.total : Math.min(calc.total, cashGiven);
       } else {
         totalReceive = calc.total;
@@ -637,6 +637,41 @@ function resolveTotalReceive(data, calc, body) {
     }
   }
   return totalReceive;
+}
+
+// Credit method (live-backend regression): a pure-credit sale has no
+// money method. Accept payment_method null/omitted/'credit' on a
+// credit invoice with nothing received and store 'credit' (column is
+// NOT NULL) instead of the misleading default 'cash'. Money actually
+// received needs a real method; a debit sale cannot be 'credit'.
+function normalizeSalePaymentMethod(data, existing = null) {
+  const invoiceType = data.invoice_type || existing?.invoice_type || 'debit';
+  const raw = data.payment_method === undefined
+    ? (existing ? existing.payment_method : null)
+    : data.payment_method;
+  const method = raw === null || raw === '' ? null : String(raw).toLowerCase();
+  const moneyReceived = r2(Number(data._money_receive ?? data.total_receive ?? 0));
+  const hasSplit = Array.isArray(data.split_payments) && data.split_payments.length > 0;
+  if (invoiceType === 'credit' && moneyReceived <= 0.009 && !hasSplit) {
+    // Even an explicit stale 'cash' default from the form: no money
+    // moved, so there is no cash method to record.
+    data.payment_method = 'credit';
+    data.account_id = null;
+    return;
+  }
+  if (method === 'credit' || method === null) {
+    if (method === 'credit') {
+      fail(422, {
+        message: 'The given data was invalid.',
+        errors: { payment_method: [invoiceType !== 'credit'
+          ? 'A debit (paid) sale cannot use the credit payment method.'
+          : 'Money received on a credit sale needs its payment method (cash, bank, cheque, etc.).'] },
+      });
+    }
+    data.payment_method = 'cash';
+    return;
+  }
+  data.payment_method = method;
 }
 
 // Loyalty tender (2026-12-14): payload total_receive is MONEY only and
@@ -814,7 +849,7 @@ async function prepareAdvanceTaxSale(data, body, calc, existing = null) {
   const charge = adv && adv.mode === 'charge' ? adv.amount : 0;
   data._advance_tax_charge = charge;
   if (charge > 0) {
-    calc.total = Math.round(base + calc.tax_amount + charge);
+    calc.total = r2(base + calc.tax_amount + charge);
     data.total = calc.total;
   }
   return adv;
@@ -1560,6 +1595,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     await prepareLoyaltyReceive(data, body, calc, moneyReceive);
     await prepareInsuranceReceive(data, body, calc);
     validateSplitPaymentsSum(data, calc);
+    normalizeSalePaymentMethod(data);
     // SQ5-BUG-01: bind the key to the canonical payload (hash of the
     // server-validated payload). Computed here — after calc + total_receive
     // are final — so every dedup point below compares the same value.
@@ -1808,7 +1844,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         data.patient_cnic ?? null, data.patient_address ?? null, data.pharmacist_name ?? null,
         data.discount_percentage ?? 0, data.discount_amount ?? 0, data.tax_percentage ?? 0, data.tax_amount ?? 0,
         data.item_discount ?? 0, data.gross_amount, data.total, data.total_receive ?? 0,
-        data.payment_method || 'cash', data.account_id ? Number(data.account_id) : null,
+        data.payment_method || ((data.invoice_type || 'debit') === 'credit' ? 'credit' : 'cash'), data.account_id ? Number(data.account_id) : null,
         data.salesman_id ? Number(data.salesman_id) : null, data.idempotency_key ?? null,
         data.idempotency_payload_hash ?? null, currentTerminalId());
       if (hasDoc.has('loyalty_points_earned')) {
@@ -2252,6 +2288,7 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
     await prepareLoyaltyReceive(data, body, calc, moneyReceive);
     await prepareInsuranceReceive(data, body, calc);
     validateSplitPaymentsSum(data, calc, allocatedPre);
+    normalizeSalePaymentMethod(data, invoice);
     data._clientTotal = (body.total !== undefined && body.total !== null && body.total !== '' && !Number.isNaN(Number(body.total)))
       ? r2(Number(body.total)) : null;
     data._cash_given = body.cash_given;

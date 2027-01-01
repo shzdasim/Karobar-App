@@ -30,7 +30,7 @@
 const express = require('express');
 const { pool } = require('../db');
 const { invalidateDashboardOnMutation } = require('../services/dashboardCache');
-const { paginate, pageParams, validationError, serialize, todayStr, isCalendarDate } = require('../helpers');
+const { paginate, pageParams, validationError, serialize, todayStr, isCalendarDate, allocDocumentNumber, peekDocumentNumber } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
 const { vfail } = require('../services/invoiceCalc');
 const { currentTerminalId, emitActorEvent } = require('../services/actorContext');
@@ -74,10 +74,151 @@ async function withTx(fn) {
 const SETTLEMENT_MODES = ['cash_refund', 'credit_note', 'invoice_offset'];
 const PAYMENT_METHODS = ['cash', 'bank_transfer', 'card', 'mobile_wallet'];
 
+
+// Original batch/price entitlement (live-backend regression): a
+// return linked to an invoice inherits that invoice's batch, expiry,
+// unit price and item discount — the client cannot inflate the refund
+// price or move stock into a batch that was never on the invoice.
+// A named batch that is not on the original invoice (linked) or does
+// not exist for the product (unlinked) is rejected. When no batch is
+// named, the quantity is allocated across the original batches by
+// remaining entitlement, splitting the line when prices differ.
+async function normalizeReturnItems(conn, kind, data, existingId = null) {
+  const sale = kind === 'sale';
+  const qtyField = sale ? 'unit_return_quantity' : 'return_unit_quantity';
+  const batchField = sale ? 'batch_number' : 'batch';
+  const linkId = sale ? data.sale_invoice_id : data.purchase_invoice_id;
+  const items = Array.isArray(data.items) ? data.items : [];
+  // Garbage numbers 422 even though linked prices are overridden by
+  // the original invoice below.
+  items.forEach((raw, idx) => {
+    for (const f of [qtyField, 'unit_sale_price', 'unit_purchase_price',
+      'pack_purchase_price', 'item_discount_percentage']) {
+      if (raw && raw[f] !== undefined && raw[f] !== null && raw[f] !== ''
+        && !Number.isFinite(Number(raw[f]))) {
+        vfail({ [`items.${idx}.${f}`]: ['Must be a number.'] });
+      }
+    }
+  });
+  if (!linkId) {
+    for (let idx = 0; idx < items.length; idx++) {
+      const raw = items[idx] || {};
+      const batchNo = String(raw[batchField] ?? raw.batch ?? raw.batch_number ?? '').trim();
+      if (!batchNo) continue;
+      const [rows] = await conn.query(
+        'SELECT * FROM batches WHERE product_id = ? AND batch_number = ? ORDER BY id',
+        [Number(raw.product_id), batchNo]);
+      const expiry = normDate(raw.expiry);
+      const match = rows.find((b) => !expiry || !normDate(b.expiry_date)
+        || normDate(b.expiry_date) === expiry);
+      if (!match) {
+        vfail({ [`items.${idx}.${batchField}`]: [`Unknown batch '${batchNo}' for this product.`] });
+      }
+      raw[batchField] = batchNo;
+      if (!raw.expiry && match.expiry_date) raw.expiry = normDate(match.expiry_date);
+    }
+    return items;
+  }
+  const [sourceItems] = await conn.query(
+    `SELECT * FROM ${sale ? 'sale_invoice_items' : 'purchase_invoice_items'}
+      WHERE ${sale ? 'sale_invoice_id' : 'purchase_invoice_id'} = ? ORDER BY id`,
+    [linkId]);
+  const remaining = await remainingEntitlement(
+    conn, kind, { id: linkId }, existingId);
+  const out = [];
+  for (let idx = 0; idx < items.length; idx++) {
+    const raw = items[idx] || {};
+    const pid = Number(raw.product_id);
+    const qty = Number(raw[qtyField] ?? 0);
+    const batchNo = String(raw[batchField] ?? raw.batch ?? raw.batch_number ?? '').trim();
+    const expiry = normDate(raw.expiry);
+    let candidates = sourceItems.filter((src) => Number(src.product_id) === pid);
+    if (!candidates.length) {
+      vfail({ [`items.${idx}.product_id`]: ['This product is not on the selected original invoice.'] });
+    }
+    if (batchNo) {
+      const byBatch = candidates.filter(
+        (src) => String(src[batchField] || '').trim() === batchNo);
+      if (!byBatch.length) {
+        vfail({ [`items.${idx}.${batchField}`]: [`Batch '${batchNo}' is not on the selected original invoice.`] });
+      }
+      candidates = byBatch;
+    }
+    if (expiry) {
+      const byExpiry = candidates.filter(
+        (src) => !normDate(src.expiry) || normDate(src.expiry) === expiry);
+      if (!byExpiry.length) {
+        vfail({ [`items.${idx}.expiry`]: ['This expiry does not match the selected original invoice batch.'] });
+      }
+      candidates = byExpiry;
+    }
+    // Group identical batch/expiry/price/discount sources; allocate by
+    // remaining entitlement for that batch key.
+    const groups = [];
+    for (const src of candidates) {
+      const key = entKey(pid, src[batchField], src.expiry);
+      const priceKey = sale
+        ? `${Number(src.price || 0)}|${Number(src.item_discount_percentage || 0)}`
+        : `${Number(src.unit_purchase_price || 0)}|${Number(src.pack_purchase_price || 0)}|${Number(src.item_discount_percentage || 0)}`;
+      let g = groups.find((x) => x.key === key && x.priceKey === priceKey);
+      if (!g) {
+        g = { key, priceKey, src, available: Math.max(0, Number(remaining[key] || 0)) };
+        groups.push(g);
+      }
+    }
+    let left = qty;
+    const allocations = [];
+    for (const g of groups) {
+      if (left <= 0) break;
+      const take = Math.min(left, g.available);
+      if (take > 0) { allocations.push({ src: g.src, qty: take }); left -= take; }
+    }
+    if (left > 0) {
+      // Excess over entitlement: price it from the first candidate so
+      // calc completes; validateEntitlement then rejects with the
+      // exact remaining quantity.
+      if (allocations.length) allocations[allocations.length - 1].qty += left;
+      else allocations.push({ src: groups[0].src, qty: left });
+    }
+    for (const alloc of allocations) {
+      const src = alloc.src;
+      const line = { ...raw, [qtyField]: alloc.qty, [batchField]: src[batchField] ?? null,
+        expiry: src.expiry ? normDate(src.expiry) : (raw.expiry ?? null),
+        item_discount_percentage: Number(src.item_discount_percentage || 0),
+        _original_item_id: src.id };
+      if (sale) {
+        line.unit_sale_price = Number(src.price || 0);
+        line.id = src.id;
+      } else {
+        line.pack_size = Number(src.pack_size || raw.pack_size || 0);
+        line.unit_purchase_price = Number(src.unit_purchase_price || 0);
+        line.pack_purchase_price = Number(src.pack_purchase_price || 0);
+        line.return_pack_quantity = line.pack_size > 0
+          ? Math.round((alloc.qty / line.pack_size) * 10000) / 10000 : 0;
+        // Per-item tax snapshot for the proportional tax reversal.
+        line._original_tax = {
+          gst_amount: Number(src.gst_amount || 0),
+          gst_claimable_amount: Number(src.gst_claimable || 0) ? Number(src.gst_amount || 0) : 0,
+          further_amount: Number(src.further_amount || 0),
+          fed_amount: Number(src.fed_amount || 0),
+          wht_amount: Number(src.wht_amount || 0),
+          original_units: Number(src.quantity || 0)
+            || (Number(src.unit_quantity || 0) + Number(src.unit_bonus || 0)),
+        };
+      }
+      out.push(line);
+    }
+  }
+  data.items = out;
+  return out;
+}
+
 // ---------- server-authoritative totals (port of InvoiceCalculationService) ----------
-async function calcSaleReturn(conn, data) {
-  const items = data.items || [];
+async function calcSaleReturn(conn, data, existingId = null) {
+  let items = data.items || [];
   if (!Array.isArray(items) || items.length === 0) vfail({ items: ['At least one item is required.'] });
+  await normalizeReturnItems(conn, 'sale', data, existingId);
+  items = data.items;
   let sourceItems = [];
   if (data.sale_invoice_id) {
     const [rows] = await conn.query('SELECT * FROM sale_invoice_items WHERE sale_invoice_id = ?', [data.sale_invoice_id]);
@@ -98,10 +239,6 @@ async function calcSaleReturn(conn, data) {
     // saved a return with total 0 / discount null while stock moved.
     if (!Number.isFinite(unitPrice) || unitPrice <= 0) vfail({ [`items.${idx}.unit_sale_price`]: ['Unit sale price must be greater than 0.'] });
     if (!Number.isFinite(discPct) || discPct < 0 || discPct > 100) vfail({ [`items.${idx}.item_discount_percentage`]: ['Discount percentage must be between 0 and 100.'] });
-    if (data.sale_invoice_id && discPct === 0 && raw.item_discount_percentage === undefined) {
-      const src = sourceItems.find((s) => Number(s.product_id) === Number(raw.product_id));
-      if (src && toNum(src.item_discount_percentage) > 0) discPct = toNum(src.item_discount_percentage);
-    }
     const lineGross = r2(returnQty * unitPrice);
     const lineDiscAmt = r2((lineGross * discPct) / 100);
     const lineSubTotal = r2(lineGross - lineDiscAmt);
@@ -145,9 +282,11 @@ async function calcSaleReturn(conn, data) {
   };
 }
 
-function calcPurchaseReturn(data) {
-  const items = data.items || [];
+async function calcPurchaseReturn(conn, data, existingId = null) {
+  let items = data.items || [];
   if (!Array.isArray(items) || items.length === 0) vfail({ items: ['At least one item is required.'] });
+  await normalizeReturnItems(conn, 'purchase', data, existingId);
+  items = data.items;
   const calculatedItems = [];
   let rowsTotal = 0;
   for (let idx = 0; idx < items.length; idx++) {
@@ -202,11 +341,33 @@ function calcPurchaseReturn(data) {
     taxPct = Math.max(0, Math.min(100, Number(data.tax_percentage)));
     taxAmt = r2((afterDiscount * taxPct) / 100);
   }
+  // Linked purchase return with no client tax: reverse the original
+  // per-item taxes proportionally (GST + Further + FED - WHT; Advance
+  // is handled by computeReturnAdvanceTax, never double-counted).
+  let originalTaxReversed = 0;
+  let originalClaimableGstReversed = 0;
+  if (taxAmt === 0 && taxPct === 0) {
+    for (const it of calculatedItems) {
+      const ot = it._original_tax;
+      if (!ot || !(ot.original_units > 0)) continue;
+      const share = Math.min(1, Number(it.return_unit_quantity || 0) / ot.original_units);
+      originalTaxReversed = r2(originalTaxReversed
+        + (ot.gst_amount + ot.further_amount + ot.fed_amount - ot.wht_amount) * share);
+      originalClaimableGstReversed = r2(originalClaimableGstReversed
+        + ot.gst_claimable_amount * share);
+    }
+    if (originalTaxReversed !== 0) {
+      taxAmt = originalTaxReversed;
+      taxPct = afterDiscount > 0 ? r2((taxAmt / afterDiscount) * 100) : 0;
+    }
+  }
   return {
     items: calculatedItems, gross_total: rowsTotal,
     discount_percentage: billDiscPct, discount_amount: billDiscAmt,
     tax_percentage: taxPct, tax_amount: taxAmt, total: r2(afterDiscount + taxAmt),
     base_amount: afterDiscount,
+    original_tax_reversed: originalTaxReversed,
+    original_claimable_gst_reversed: originalClaimableGstReversed,
   };
 }
 
@@ -425,6 +586,9 @@ async function applyStockDeltaSmart(conn, productId, batchNo, expiry, deltaUnits
         [productId, batchNo]);
       if (rows2.length) batch = rows2[0];
     }
+  }
+  if (batchNo !== '' && !batch) {
+    vfail({ items: [`Unknown batch '${batchNo}' for this product.`] });
   }
   if (batch) {
     const before = Number(batch.quantity);
@@ -1252,7 +1416,11 @@ async function validatePurchaseReturnStock(conn, items, originalItems) {
     }
     const batchNo = String(row.batch || '').trim();
     if (batchNo !== '') {
-      const b = batches.find((x) => Number(x.product_id) === productId && String(x.batch_number).trim() === batchNo);
+      const b = batches.find((x) => Number(x.product_id) === productId && String(x.batch_number).trim() === batchNo
+        && (!normDate(row.expiry) || !normDate(x.expiry_date) || normDate(x.expiry_date) === normDate(row.expiry)));
+      if (!b) {
+        vfail({ [`items.${index}.batch`]: [`Unknown batch '${batchNo}' for ${product.name}.`] });
+      }
       if (b) {
         batchRequested.set(Number(b.id), (batchRequested.get(Number(b.id)) || 0) + returnQty);
         const batchAvailable = Number(b.quantity || 0) + (batchRestored.get(Number(b.id)) || 0);
@@ -1315,14 +1483,42 @@ async function loadPurchaseReturn(conn, id) {
   return pr;
 }
 
-async function nextPostedNumber(conn, table, prefix, patterns) {
-  const [rows] = await conn.query(`SELECT posted_number FROM ${table} ORDER BY id DESC LIMIT 1 FOR UPDATE`);
+// Immutable document sequence (document_sequences): allocation is
+// atomic in the caller's tx and deleting a return never reissues
+// its number. Preview peeks without allocating. Falls back to the
+// table MAX only if the sequence table is unavailable.
+async function nextPostedNumber(conn, table, prefix, patterns, { peek = false } = {}) {
+  const seqPrefix = prefix.replace(/-$/, '');
+  try {
+    const n = peek
+      ? await peekDocumentNumber(conn, seqPrefix)
+      : await allocDocumentNumber(conn, seqPrefix);
+    if (n !== null && n !== undefined) {
+      // Self-heal past any imported number above the sequence.
+      const [taken] = await conn.query(
+        `SELECT id FROM ${table} WHERE posted_number = ? LIMIT 1`,
+        [prefix + String(n).padStart(4, '0')]);
+      if (!taken.length) return prefix + String(n).padStart(4, '0');
+      if (peek) {
+        const [rows] = await conn.query(`SELECT posted_number FROM ${table}`);
+        let max = n;
+        for (const r of rows) {
+          for (const re of patterns) {
+            const m = re.exec(String(r.posted_number || ''));
+            if (m) max = Math.max(max, parseInt(m[1], 10) + 1);
+          }
+        }
+        return prefix + String(max).padStart(4, '0');
+      }
+      return nextPostedNumber(conn, table, prefix, patterns);
+    }
+  } catch (_) { /* sequence unavailable: MAX fallback below */ }
+  const [rows] = await conn.query(`SELECT posted_number FROM ${table}`);
   let next = 1;
-  const last = rows[0]?.posted_number;
-  if (last) {
+  for (const r of rows) {
     for (const re of patterns) {
-      const m = re.exec(String(last));
-      if (m) { next = parseInt(m[1], 10) + 1; break; }
+      const m = re.exec(String(r.posted_number || ''));
+      if (m) next = Math.max(next, parseInt(m[1], 10) + 1);
     }
   }
   return prefix + String(next).padStart(4, '0');
@@ -1344,7 +1540,6 @@ function validateReturnHeader(body, kind, isUpdate) {
   // fixes all four paths. No slice: the old regex required exactly
   // YYYY-MM-DD, so datetime strings stay rejected as before.
   else if (!isCalendarDate(String(body.date))) errors.date = ['The date is not a valid date.'];
-  if (isUpdate && !body.posted_number) errors.posted_number = ['The posted number field is required.'];
   if (body.settlement_mode !== undefined && body.settlement_mode !== null && body.settlement_mode !== ''
     && !SETTLEMENT_MODES.includes(String(body.settlement_mode))) errors.settlement_mode = ['The selected settlement mode is invalid.'];
   if (body.payment_method !== undefined && body.payment_method !== null && body.payment_method !== ''
@@ -1376,7 +1571,7 @@ async function validateReturnItemsExist(conn, items) {
 // GET /api/sale-returns/new-code (before /:id)
 router.get('/sale-returns/new-code', requirePerm('sale-return.create'), async (req, res, next) => {
   try {
-    const code = await withTx(async (conn) => nextPostedNumber(conn, 'sale_returns', 'SLRET-', [/SLRET-(\d+)/, /SL-(\d+)/]));
+    const code = await withTx(async (conn) => nextPostedNumber(conn, 'sale_returns', 'SLRET-', [/SLRET-(\d+)/, /SL-(\d+)/], { peek: true }));
     res.json({ posted_number: code });
   } catch (e) { next(e); }
 });
@@ -1558,6 +1753,11 @@ router.put('/sale-returns/:id', requirePerm('sale-return.update'), async (req, r
       const [existingRows] = await conn.query('SELECT * FROM sale_returns WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
       if (!existingRows.length) return null;
       const existing = existingRows[0];
+      if (data.posted_number !== undefined && data.posted_number !== null && data.posted_number !== ''
+        && String(data.posted_number) !== String(existing.posted_number)) {
+        vfail({ posted_number: ['The posted number cannot be changed.'] });
+      }
+      data.posted_number = existing.posted_number;
       // Audit 2026-12-17: renaming onto another return's posted number
       // hit the unique index as a 500 instead of a field 422.
       const [dupPosted] = await conn.query(
@@ -1567,7 +1767,7 @@ router.put('/sale-returns/:id', requirePerm('sale-return.update'), async (req, r
       // against the edited return below (whole edit is one tx).
       await loyalty.reverseReturnLoyalty(conn, { returnId: id, userId: req.user?.id });
       await validateReturnItemsExist(conn, data.items);
-      const calc = await calcSaleReturn(conn, data);
+      const calc = await calcSaleReturn(conn, data, id);
       data.items = calc.items;
       const [cust] = await conn.query('SELECT id FROM customers WHERE id = ? LIMIT 1', [data.customer_id]);
       if (!cust.length) vfail({ customer_id: ['The selected customer id is invalid.'] });
@@ -1744,7 +1944,7 @@ router.delete('/sale-returns/:id', requirePerm('sale-return.delete'), async (req
 // GET /api/purchase-returns/new-code (before /:id)
 router.get('/purchase-returns/new-code', requirePerm('purchase-return.create'), async (req, res, next) => {
   try {
-    const code = await withTx(async (conn) => nextPostedNumber(conn, 'purchase_returns', 'PRRET-', [/PRRET-(\d+)/, /PR-(\d+)/]));
+    const code = await withTx(async (conn) => nextPostedNumber(conn, 'purchase_returns', 'PRRET-', [/PRRET-(\d+)/, /PR-(\d+)/], { peek: true }));
     res.json({ posted_number: code });
   } catch (e) { next(e); }
 });
@@ -1803,7 +2003,7 @@ router.post('/purchase-returns', requirePerm('purchase-return.create'), async (r
     if (Object.keys(errors).length) return validationError(res, errors);
     const result = await withTx(async (conn) => {
       await validateReturnItemsExist(conn, data.items);
-      const calc = calcPurchaseReturn(data);
+      const calc = await calcPurchaseReturn(conn, data);
       data.items = calc.items;
       const [sup] = await conn.query('SELECT id FROM suppliers WHERE id = ? LIMIT 1', [data.supplier_id]);
       if (!sup.length) vfail({ supplier_id: ['The selected supplier id is invalid.'] });
@@ -1873,8 +2073,13 @@ router.put('/purchase-returns/:id', requirePerm('purchase-return.update'), async
       const [existingRows] = await conn.query('SELECT * FROM purchase_returns WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
       if (!existingRows.length) return null;
       const existing = existingRows[0];
+      if (data.posted_number !== undefined && data.posted_number !== null && data.posted_number !== ''
+        && String(data.posted_number) !== String(existing.posted_number)) {
+        vfail({ posted_number: ['The posted number cannot be changed.'] });
+      }
+      data.posted_number = existing.posted_number;
       await validateReturnItemsExist(conn, data.items);
-      const calc = calcPurchaseReturn(data);
+      const calc = await calcPurchaseReturn(conn, data, id);
       data.items = calc.items;
       const [sup] = await conn.query('SELECT id FROM suppliers WHERE id = ? LIMIT 1', [data.supplier_id]);
       if (!sup.length) vfail({ supplier_id: ['The selected supplier id is invalid.'] });

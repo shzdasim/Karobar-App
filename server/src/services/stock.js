@@ -244,7 +244,9 @@ async function applySaleDeltas(conn, deltas) {
       const batchNo = String(d.batch_number ?? '').trim();
       if (batchNo === '' || batchNo === '__unbatched__') continue;
       const matches = matchingBatches(batches.map((b) => ({ ...b, quantity: batchQty.get(Number(b.id)) })), d);
-      if (!matches.length) continue; // no matching batch: product qty still moves
+      if (!matches.length) {
+        vfail({ items: [`Unknown batch '${batchNo}' for ${product.name}.`] });
+      }
       if (d.delta < 0) {
         let remaining = Math.abs(d.delta);
         const totalAvail = matches.reduce((s, b) => s + batchQty.get(Number(b.id)), 0);
@@ -384,10 +386,15 @@ async function applyPurchaseChanges(conn, changes) {
         refreshMargins(p);
       }
     } else if (delta < 0) {
-      // revertPurchaseFromItem
+      // revertPurchaseFromItem — never clamp silently: removing more
+      // than on hand (stock already sold) must reject, not zero out
+      // other stock.
       const removal = Math.abs(delta);
       const remainingQty = currentQty - removal;
-      if (remainingQty <= 0) {
+      if (remainingQty < 0) {
+        vfail({ items: [`Cannot remove ${removal} units of ${p.name}: only ${currentQty} on hand. The stock may already have been sold.`] });
+      }
+      if (remainingQty === 0) {
         p.quantity = 0;
         p.avg_price = 0;
         refreshMargins(p);
@@ -410,7 +417,10 @@ async function applyPurchaseChanges(conn, changes) {
         if (pending) { b = pending; }
       }
       if (b) {
-        const newQty = Math.max(0, toNum(b.quantity) + delta);
+        const newQty = toNum(b.quantity) + delta;
+        if (newQty < 0) {
+          vfail({ items: [`Cannot remove ${Math.abs(delta)} units from batch ${batchNo} of ${p.name}: only ${toNum(b.quantity)} in that batch.`] });
+        }
         b.quantity = newQty;
         if (c.pricing && delta > 0) {
           for (const f of ['pack_purchase_price', 'unit_purchase_price', 'pack_sale_price', 'unit_sale_price', 'whole_sale_pack_price', 'whole_sale_unit_price']) {
@@ -418,6 +428,8 @@ async function applyPurchaseChanges(conn, changes) {
           }
         }
         if (!b._new) batchUpdates.set(Number(b.id), b);
+      } else if (delta < 0) {
+        vfail({ items: [`Unknown batch '${batchNo}' for ${p.name}.`] });
       } else if (delta > 0) {
         const nb = {
           _key: key, _new: true,

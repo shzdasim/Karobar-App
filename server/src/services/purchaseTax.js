@@ -218,7 +218,13 @@ function applyPurchaseItemTaxes(items, rowsTotal, billDiscAmt) {
       const clientAmount = parseTaxAmount(it[tax.amountField], `items.${idx}.${tax.amountField}`);
       let amount;
       let finalRate = rate;
-      if (present) {
+      if (present && clientAmount === 0 && rate > 0) {
+        // Explicit zero amount clears a stale/profile rate: the
+        // operator typed GST 0 on this row, so no GST is charged
+        // even though a rate rode along in the payload.
+        amount = 0;
+        finalRate = 0;
+      } else if (present) {
         // Rate sent (including an explicit 0): server computes.
         amount = r2((base * rate) / 100);
       } else if (clientAmount !== null && clientAmount > 0) {

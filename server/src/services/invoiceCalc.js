@@ -315,9 +315,8 @@ async function calculateAndValidateSale(data, user, discountOverride = false) {
   let billDiscPct = 0;
   let billDiscAmt = 0;
   if (data.discount_amount !== undefined && data.discount_amount !== '' && Number(data.discount_amount) !== 0) {
-    billDiscAmt = Number(data.discount_amount);
-    // Audit 2026-12-17: NaN slipped every comparison and poisoned the total.
-    if (!Number.isFinite(billDiscAmt)) vfail({ discount_amount: ['Discount amount must be a number.'] });
+    if (!Number.isFinite(Number(data.discount_amount))) vfail({ discount_amount: ['Discount amount must be a number.'] });
+    billDiscAmt = r2(Number(data.discount_amount));
     if (billDiscAmt < 0) vfail({ discount_amount: ['Discount amount cannot be negative.'] });
     billDiscPct = grossSum > 0 ? r2((billDiscAmt / grossSum) * 100) : 0;
   } else if (data.discount_percentage !== undefined && data.discount_percentage !== '' && Number(data.discount_percentage) !== 0) {
@@ -400,8 +399,8 @@ async function calculateAndValidateSale(data, user, discountOverride = false) {
   let taxPct = 0;
   let taxAmt = 0;
   if (data.tax_amount !== undefined && data.tax_amount !== '' && Number(data.tax_amount) !== 0) {
-    taxAmt = Number(data.tax_amount);
-    if (!Number.isFinite(taxAmt)) vfail({ tax_amount: ['Tax amount must be a number.'] });
+    if (!Number.isFinite(Number(data.tax_amount))) vfail({ tax_amount: ['Tax amount must be a number.'] });
+    taxAmt = r2(Number(data.tax_amount));
     if (taxAmt < 0) vfail({ tax_amount: ['Tax amount cannot be negative.'] });
     taxPct = taxableBase > 0 ? r2((taxAmt / taxableBase) * 100) : 0;
   } else if (data.tax_percentage !== undefined && data.tax_percentage !== '' && Number(data.tax_percentage) !== 0) {
@@ -410,8 +409,9 @@ async function calculateAndValidateSale(data, user, discountOverride = false) {
     taxAmt = r2((taxableBase * taxPct) / 100);
   }
 
-  // Final total is integer-rounded, matching the POS UI.
-  const total = Math.round(taxableBase + taxAmt);
+  // Paisa-exact total (live-backend regression): a 90.50 bill stays
+  // 90.50, never integer-rounded to 91/90.
+  const total = r2(taxableBase + taxAmt);
 
   return {
     items: calculatedItems,
@@ -467,13 +467,38 @@ async function calculateAndValidatePurchase(data, user) {
       vfail({ [`items.${idx}.item_discount_percentage`]: ['Discount percentage must be between 0 and 100.'] });
     }
 
+    // Stock units are whole units. A float unit/bonus quantity (2.5)
+    // must 422, never land as fractional stock; a fractional pack
+    // quantity is fine only when it resolves to whole units
+    // (0.2 pack x 10 = 2 units).
+    for (const [field, value, label] of [
+      ['unit_quantity', unitQty, 'Unit quantity'],
+      ['unit_bonus', unitBonus, 'Unit bonus'],
+    ]) {
+      if (!Number.isFinite(value) || !Number.isInteger(value)) {
+        vfail({ [`items.${idx}.${field}`]: [`${label} must be a whole number.`] });
+      }
+    }
+    if (!Number.isFinite(packQty) || !Number.isFinite(packBonus)) {
+      vfail({ [`items.${idx}.pack_quantity`]: ['Pack quantity must be a number.'] });
+    }
     if (packSize > 0) {
-      if (unitQty <= 0 && packQty > 0) unitQty = Math.round(packQty * packSize);
-      else if (packQty <= 0 && unitQty > 0) packQty = r2(unitQty / packSize);
+      if (unitQty <= 0 && packQty > 0) {
+        const derived = packQty * packSize;
+        if (Math.abs(derived - Math.round(derived)) > 1e-9) {
+          vfail({ [`items.${idx}.pack_quantity`]: ['Pack quantity must resolve to whole units.'] });
+        }
+        unitQty = Math.round(derived);
+      } else if (packQty <= 0 && unitQty > 0) packQty = r2(unitQty / packSize);
       if (unitPurchasePrice <= 0 && packPurchasePrice > 0) unitPurchasePrice = r4(packPurchasePrice / packSize);
       else if (packPurchasePrice <= 0 && unitPurchasePrice > 0) packPurchasePrice = r2(unitPurchasePrice * packSize);
-      if (unitBonus <= 0 && packBonus > 0) unitBonus = Math.round(packBonus * packSize);
-      else if (packBonus <= 0 && unitBonus > 0) packBonus = r2(unitBonus / packSize);
+      if (unitBonus <= 0 && packBonus > 0) {
+        const derivedBonus = packBonus * packSize;
+        if (Math.abs(derivedBonus - Math.round(derivedBonus)) > 1e-9) {
+          vfail({ [`items.${idx}.pack_bonus`]: ['Pack bonus must resolve to whole units.'] });
+        }
+        unitBonus = Math.round(derivedBonus);
+      } else if (packBonus <= 0 && unitBonus > 0) packBonus = r2(unitBonus / packSize);
     }
 
     const totalUnits = unitQty + unitBonus;
