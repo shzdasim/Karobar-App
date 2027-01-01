@@ -9,6 +9,9 @@ import AccountIcon from "./AccountIcon.jsx";
 
 export const PAYMENT_METHOD_OPTIONS = [
   { value: "cash", label: "Cash" },
+  // Pure credit (Udhar, nothing received): shown when the invoice is
+  // credit with no money in — never mislabelled as Cash.
+  { value: "credit", label: "Credit (Udhar)" },
   { value: "bank_transfer", label: "Bank Transfer" },
   { value: "card", label: "Card / POS" },
   { value: "mobile_wallet", label: "Mobile Wallet" },
@@ -108,7 +111,7 @@ export default function PaymentAccountSelector({
 
   // Auto-bind account_id when accounts load or method changes if not already set or invalid
   useEffect(() => {
-    if (!onChange || accounts.length === 0) return;
+    if (!onChange || accounts.length === 0 || paymentMethod === "credit") return;
     const currentValid = matchingAccounts.some((a) => a.id === Number(accountId));
     if (!currentValid && (matchingAccounts.length > 0 || accountId)) {
       onChange({
@@ -254,6 +257,7 @@ export default function PaymentAccountSelector({
             <div className="w-24">
               <Select
                 options={PAYMENT_METHOD_OPTIONS}
+                isOptionDisabled={(o) => o.value === "credit" && paymentMethod !== "credit"}
                 value={
                   PAYMENT_METHOD_OPTIONS.find((o) => o.value === paymentMethod) ||
                   PAYMENT_METHOD_OPTIONS[0]
@@ -327,6 +331,7 @@ export default function PaymentAccountSelector({
             <div className="w-28">
               <Select
                 options={PAYMENT_METHOD_OPTIONS}
+                isOptionDisabled={(o) => o.value === "credit" && paymentMethod !== "credit"}
                 value={
                   PAYMENT_METHOD_OPTIONS.find((o) => o.value === paymentMethod) ||
                   PAYMENT_METHOD_OPTIONS[0]
@@ -416,6 +421,7 @@ export default function PaymentAccountSelector({
             <div>
               <Select
                 options={PAYMENT_METHOD_OPTIONS}
+                isOptionDisabled={(o) => o.value === "credit" && paymentMethod !== "credit"}
                 value={
                   PAYMENT_METHOD_OPTIONS.find((o) => o.value === paymentMethod) ||
                   PAYMENT_METHOD_OPTIONS[0]

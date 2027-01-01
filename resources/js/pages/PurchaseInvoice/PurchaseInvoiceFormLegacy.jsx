@@ -29,6 +29,7 @@ import { mergeProducts, productIndex, createProductSearchCache } from "@/utils/p
 import InvoiceDraftIndicator from "@/components/InvoiceDraftIndicator.jsx";
 import PaymentAccountSelector from "../../components/PaymentAccountSelector.jsx";
 import { normalizeAtlStatus, previewPurchaseAdvanceTax } from "@/utils/advanceTax.js";
+import { nonPositiveMarginRows, salePriceChanges, formatQtyDisplay } from "@/utils/invoiceGuards.js";
 
 const ProductFormModal = lazy(() => import("../../components/ProductFormModal.jsx"));
 const InvoiceDraftsModal = lazy(() => import("@/components/InvoiceDraftsModal.jsx"));
@@ -254,7 +255,7 @@ const LegacyPurchaseInvoiceRow = memo(function LegacyPurchaseInvoiceRow({
             type="text"
             inputMode="decimal"
             placeholder="0"
-            value={item.pack_quantity === 0 ? "" : item.pack_quantity}
+            value={formatQtyDisplay(item.pack_quantity)}
             onChange={(e) => apiRef.current.handleItemChange(i, "pack_quantity", e.target.value)}
             onKeyDown={(e) => apiRef.current.handleKeyDown(e, "pack_quantity", i)}
             onFocus={(e) => e.target.select()}
@@ -269,7 +270,7 @@ const LegacyPurchaseInvoiceRow = memo(function LegacyPurchaseInvoiceRow({
             type="text"
             inputMode="decimal"
             placeholder="0"
-            value={item.unit_quantity === 0 ? "" : item.unit_quantity}
+            value={formatQtyDisplay(item.unit_quantity)}
             onChange={(e) => apiRef.current.handleItemChange(i, "unit_quantity", e.target.value)}
             className="border w-full h-7 text-[11px] px-1.5 text-center font-bold bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
             {...ANTI_FILL}
@@ -332,7 +333,7 @@ const LegacyPurchaseInvoiceRow = memo(function LegacyPurchaseInvoiceRow({
             type="text"
             inputMode="decimal"
             placeholder="0"
-            value={item.pack_bonus === 0 ? "" : item.pack_bonus}
+            value={formatQtyDisplay(item.pack_bonus)}
             onChange={(e) => apiRef.current.handleItemChange(i, "pack_bonus", e.target.value)}
             onKeyDown={(e) => apiRef.current.handleKeyDown(e, "pack_bonus", i)}
             onFocus={(e) => e.target.select()}
@@ -347,7 +348,7 @@ const LegacyPurchaseInvoiceRow = memo(function LegacyPurchaseInvoiceRow({
             type="text"
             inputMode="decimal"
             placeholder="0"
-            value={item.unit_bonus === 0 ? "" : item.unit_bonus}
+            value={formatQtyDisplay(item.unit_bonus)}
             onChange={(e) => apiRef.current.handleItemChange(i, "unit_bonus", e.target.value)}
             className="border w-full h-7 text-[11px] px-1.5 text-center bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
             {...ANTI_FILL}
@@ -503,6 +504,7 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
   const { hasDistribution } = useSaleSystem();
   const companyOnPurchaseMode = useCompanyOnPurchaseMode();
   const [drawerPrompt, setDrawerPrompt] = useState(null);
+  const [updateProductSalePrices, setUpdateProductSalePrices] = useState(false);
   const originalInvoiceMetaRef = useRef(null);
   const nextRowKeyRef = useRef(1);
   const getRowKey = (item) => {
@@ -1789,33 +1791,19 @@ if (container instanceof HTMLElement) {
     const hasDeliveredRow = (item) =>
       Number(item.unit_quantity || 0) > 0 || Number(item.unit_bonus || 0) > 0;
 
-    // 0) Block if any selected product has margin <= 0 (or not a number)
-    const badItem = form.items.find((item) => {
-      if (!item.product_id) return false;
-      if (isPurchaseOrderReceipt && !hasDeliveredRow(item)) return false;
-      const m = Number(item.margin);
-      return !Number.isFinite(m) || m <= 0;
-    });
-    if (badItem) {
-      const idx = form.items.indexOf(badItem);
-      const product = products.find((p) => p.id === badItem.product_id);
-      const productName = product?.name || `row ${idx + 1}`;
-      invoiceErrors.showMessage(`Margin must be greater than 0 for ${productName}`, idx);
-      return;
-    }
-
-    // 1) Prevent negative margin (redundant now)
-    const negativeMarginItem = form.items.find((item) => {
-      if (!item.product_id) return false;
-      if (isPurchaseOrderReceipt && !hasDeliveredRow(item)) return false;
-      return Number(item.margin) < 0;
-    });
-    if (negativeMarginItem) {
-      const product = products.find((p) => p.id === negativeMarginItem.product_id);
-      const productName = product ? product.name : negativeMarginItem.product_id;
-      invoiceErrors.showMessage(`Margin cannot be negative for Product ${productName}`, form.items.indexOf(negativeMarginItem));
-      return;
-    }
+    // Below cost: warn, never block.
+    const marginRows = nonPositiveMarginRows(form.items.filter(
+      (item) => !(isPurchaseOrderReceipt && !hasDeliveredRow(item))));
+    if (marginRows.length && !window.confirm(
+      `Warning — sale price at or below cost (margin 0% or less):\n${
+        marginRows.map((r) => `Row ${r.index + 1}: "${r.name}"`).join("\n")
+      }\n\nSave anyway?`)) return;
+    const priceChanges = salePriceChanges(form.items, (it) =>
+      products.find((pr) => String(pr.id) === String(it.product_id)) || it.product);
+    if (priceChanges.length && !updateProductSalePrices && !window.confirm(
+      `Sale prices changed for:\n${[...new Set(priceChanges.map((c) => c.name))].join(", ")}\n\n` +
+      `Tick "Update product sale prices" to update the products. ` +
+      `Save this purchase WITHOUT updating product sale prices?`)) return;
 
     // 2) Validate invoice vs total
     const invoiceAmount = Number(form.invoice_amount || 0);
@@ -1930,6 +1918,8 @@ if (container instanceof HTMLElement) {
       const sortedFormItems = effectiveRows.map(row => row.item);
       const payloadToSend = {
         ...payload,
+        update_product_sale_prices: updateProductSalePrices,
+        update_sale_prices: updateProductSalePrices,
         items: effectiveRows.map(({ item: { _rowKey, ...restItem } }) => ({
           ...restItem,
           batch: restItem.batch ? String(restItem.batch).trim() : null,
@@ -2900,6 +2890,12 @@ if (container instanceof HTMLElement) {
                 </div>
               )}
 
+              <label className="flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                title="Only ticked purchases overwrite each product's sale/wholesale prices">
+                <input type="checkbox" checked={updateProductSalePrices}
+                  onChange={(e) => setUpdateProductSalePrices(e.target.checked)} />
+                Update product sale prices
+              </label>
               <button
                 ref={saveButtonRef}
                 disabled={saving}

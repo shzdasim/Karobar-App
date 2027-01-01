@@ -38,6 +38,9 @@ import {
   syncAdvAfterRowEdit, markAdvExceptions, formatPriceDisplay,
   formatTaxRateDisplay, taxRateFromAmount,
 } from "@/utils/purchaseTax.js";
+import {
+  nonPositiveMarginRows, salePriceChanges, formatQtyDisplay,
+} from "@/utils/invoiceGuards.js";
 
 // Design B keyboard (Malik): Enter = pack fields -> tax % fields ->
 // Sale/Wholesale pack -> next row Product, skipping every unit field
@@ -391,7 +394,7 @@ const PurchaseInvoiceRow = memo(function PurchaseInvoiceRow({
             placeholder="0"
             data-field="pack_quantity"
             aria-label="Qty P/U pack, row {i + 1}"
-            value={item.pack_quantity === 0 ? "" : item.pack_quantity}
+            value={formatQtyDisplay(item.pack_quantity)}
             onChange={(e) => apiRef.current.handleItemChange(i, "pack_quantity", e.target.value)}
             onKeyDown={(e) => apiRef.current.handleKeyDown(e, "pack_quantity", i)}
             onFocus={(e) => e.target.select()}
@@ -408,7 +411,7 @@ const PurchaseInvoiceRow = memo(function PurchaseInvoiceRow({
               data-field="unit_quantity"
               aria-label="Qty P/U unit, row {i + 1}"
               title="Unit value — auto from pack; edit here (Tab / Alt+U) and the pack value back-calculates"
-              value={item.unit_quantity === 0 ? "" : item.unit_quantity}
+              value={formatQtyDisplay(item.unit_quantity)}
               onChange={(e) => apiRef.current.handleItemChange(i, "unit_quantity", e.target.value)}
               onKeyDown={(e) => apiRef.current.handleKeyDown(e, "unit_quantity", i)}
               onFocus={(e) => e.target.select()}
@@ -487,7 +490,7 @@ const PurchaseInvoiceRow = memo(function PurchaseInvoiceRow({
             placeholder="0"
             data-field="pack_bonus"
             aria-label="Bonus P/U pack, row {i + 1}"
-            value={item.pack_bonus === 0 ? "" : item.pack_bonus}
+            value={formatQtyDisplay(item.pack_bonus)}
             onChange={(e) => apiRef.current.handleItemChange(i, "pack_bonus", e.target.value)}
             onKeyDown={(e) => apiRef.current.handleKeyDown(e, "pack_bonus", i)}
             onFocus={(e) => e.target.select()}
@@ -504,7 +507,7 @@ const PurchaseInvoiceRow = memo(function PurchaseInvoiceRow({
               data-field="unit_bonus"
               aria-label="Bonus P/U unit, row {i + 1}"
               title="Unit value — auto from pack; edit here (Tab / Alt+U) and the pack value back-calculates"
-              value={item.unit_bonus === 0 ? "" : item.unit_bonus}
+              value={formatQtyDisplay(item.unit_bonus)}
               onChange={(e) => apiRef.current.handleItemChange(i, "unit_bonus", e.target.value)}
               onKeyDown={(e) => apiRef.current.handleKeyDown(e, "unit_bonus", i)}
               onFocus={(e) => e.target.select()}
@@ -542,12 +545,15 @@ const PurchaseInvoiceRow = memo(function PurchaseInvoiceRow({
                 <button
                   type="button"
                   tabIndex={-1}
+                  disabled={!(Number(item.gst_rate) > 0)}
                   onClick={() => apiRef.current.toggleGstClaimable(i)}
                   aria-pressed={isClaimable(item.gst_claimable)}
                   aria-label={`GST claimable for row ${i + 1}`}
-                  title={isClaimable(item.gst_claimable)
-                    ? "GST claimable (input tax — not in cost). Click if not claimable."
-                    : "GST not claimable (in cost). Click if claimable."}
+                  title={!(Number(item.gst_rate) > 0)
+                    ? "GST exempt (0%) — claimable does not apply"
+                    : isClaimable(item.gst_claimable)
+                      ? "GST claimable (input tax — not in cost). Click if not claimable."
+                      : "GST not claimable (in cost). Click if claimable."}
                   className={`shrink-0 h-6 w-4 rounded text-[10px] font-bold leading-none ${isClaimable(item.gst_claimable)
                     ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300"
                     : "bg-gray-100 text-gray-400 dark:bg-slate-700 dark:text-slate-500"}`}
@@ -870,6 +876,7 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
 
   // Remember-on-save prompt (row taxes differ from product profile).
   const [rememberPrompt, setRememberPrompt] = useState(null);
+  const [updateProductSalePrices, setUpdateProductSalePrices] = useState(false);
   const rememberChoiceRef = useRef(null);
 
   // Supplier search modal state
@@ -2152,6 +2159,9 @@ if (container instanceof HTMLElement) {
       sub_total: "",
       avg_price: avg ?? "",
       quantity: "",
+      // No leakage from the previous product on this row.
+      goods_net: "", tax_base: "", _tax_amount_edited: {},
+      current_quantity: "", product_name: selectedProduct?.name || "",
     };
 
     newItems[index] = recalcItem(prepared, "product");
@@ -2193,33 +2203,23 @@ if (container instanceof HTMLElement) {
     const hasDeliveredRow = (item) =>
       Number(item.unit_quantity || 0) > 0 || Number(item.unit_bonus || 0) > 0;
 
-    // 0) Block if any selected product has margin <= 0 (or not a number)
-    const badItem = form.items.find((item) => {
-      if (!item.product_id) return false;
-      if (isPurchaseOrderReceipt && !hasDeliveredRow(item)) return false;
-      const m = Number(item.margin);
-      return !Number.isFinite(m) || m <= 0;
-    });
-    if (badItem) {
-      const idx = form.items.indexOf(badItem);
-      const product = products.find((p) => p.id === badItem.product_id);
-      const productName = product?.name || `row ${idx + 1}`;
-      invoiceErrors.showMessage(`Margin must be greater than 0 for ${productName}`, idx);
-      return;
-    }
+    // Below cost / margin <= 0: warn, never block. Operator decides.
+    const marginRows = nonPositiveMarginRows(form.items.filter(
+      (item) => !(isPurchaseOrderReceipt && !hasDeliveredRow(item))));
+    if (marginRows.length && !window.confirm(
+      `Warning — sale price at or below cost (margin 0% or less):\n${
+        marginRows.map((r) => `Row ${r.index + 1}: "${r.name}"`).join("\n")
+      }\n\nSave anyway?`)) return;
 
-    // 1) Prevent negative margin (redundant now)
-    const negativeMarginItem = form.items.find((item) => {
-      if (!item.product_id) return false;
-      if (isPurchaseOrderReceipt && !hasDeliveredRow(item)) return false;
-      return Number(item.margin) < 0;
-    });
-    if (negativeMarginItem) {
-      const product = products.find((p) => p.id === negativeMarginItem.product_id);
-      const productName = product ? product.name : negativeMarginItem.product_id;
-      invoiceErrors.showMessage(`Margin cannot be negative for Product ${productName}`, form.items.indexOf(negativeMarginItem));
-      return;
-    }
+    // Sale prices on this purchase overwrite the product's prices
+    // only with the explicit tick below (or this confirm).
+    const priceChanges = salePriceChanges(form.items, (it) =>
+      products.find((pr) => String(pr.id) === String(it.product_id)) || it.product);
+    if (priceChanges.length && !updateProductSalePrices && !window.confirm(
+      `Sale prices changed for:\n${
+        [...new Set(priceChanges.map((c) => c.name))].join(", ")
+      }\n\nTick "Update product sale prices" to update the products. ` +
+      `Save this purchase WITHOUT updating product sale prices?`)) return;
 
     // 2) Validate invoice vs total
     const invoiceAmount = Number(form.invoice_amount || 0);
@@ -2359,6 +2359,8 @@ if (container instanceof HTMLElement) {
         // Per-item rates ride on each row; this flag asks the server to
         // also write them back to the product tax profiles.
         remember_tax_profile: rememberChoiceRef.current === true,
+        update_product_sale_prices: updateProductSalePrices,
+        update_sale_prices: updateProductSalePrices,
         advance_tax_rate: advAllAppliedRef.current,
         ...(advAllAppliedRef.current === 0 ? { advance_tax_amount: 0 } : {}),
         items: effectiveRows.map(({ item: { _rowKey, _tax_profile, _adv_exception, _tax_amount_edited, ...restItem } }) => {
@@ -3266,6 +3268,10 @@ if (container instanceof HTMLElement) {
             {/* Split totals: Goods + GST + Further + Adv + FED − WHT = TOTAL
                 (bill Disc above is already taken off Goods in TOTAL). */}
             <div className="flex items-center gap-x-1.5 gap-y-1 flex-wrap ml-auto text-[10.5px] tabular-nums whitespace-nowrap" aria-label="Invoice totals">
+              {Number(form.item_discount_total || 0) > 0 && (
+                <span title="Row Disc% total">Gross <b className="font-mono">{to2(form.gross_before_item_discount || 0).toFixed(2)}</b>
+                {" "}<span className="text-[var(--color-danger-fg)]">− Item Disc <b className="font-mono">{to2(form.item_discount_total || 0).toFixed(2)}</b></span></span>
+              )}
               <span>Goods <b className="font-mono">{to2(form.goods_total ?? form.rows_total ?? 0).toFixed(2)}</b></span>
               {Number(form.discount_amount || 0) > 0 && (
                 <span className="text-[var(--color-danger-fg)]">− Disc <b className="font-mono">{to2(form.discount_amount || 0).toFixed(2)}</b></span>
@@ -3294,6 +3300,12 @@ if (container instanceof HTMLElement) {
           {/* ---- Row 2: Payment Account (left) + Paid / Remaining / Save (right) ---- */}
           <div className="flex flex-wrap lg:flex-nowrap items-center justify-between gap-x-2 gap-y-1 pt-1 border-t border-[var(--color-border-subtle)]">
             <div className="flex items-center gap-2 flex-wrap min-w-0">
+              <label className="flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                title="Only ticked purchases overwrite each product's sale/wholesale prices">
+                <input type="checkbox" checked={updateProductSalePrices}
+                  onChange={(e) => setUpdateProductSalePrices(e.target.checked)} />
+                Update product sale prices
+              </label>
               <PaymentAccountSelector
                 paymentMethod={form.payment_method || "cash"}
                 accountId={form.account_id || null}

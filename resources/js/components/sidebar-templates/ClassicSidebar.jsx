@@ -457,7 +457,11 @@ export default function ClassicSidebar({
         const input = searchInputRef.current;
         if (!input || document.activeElement === input) return;
         const active = document.activeElement;
-        if (active && active !== document.body && !el.contains(active)) return;
+        // Alt+K was pressed from the return-focus field (e.g. an
+        // invoice qty): focus MUST move to search. Only give up if
+        // the user deliberately moved to a different control since.
+        if (active && active !== document.body && !el.contains(active)
+          && active !== returnFocusRef.current) return;
         input.focus();
         input.select?.();
       };

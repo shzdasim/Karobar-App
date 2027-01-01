@@ -489,10 +489,18 @@ export default function BackupsIndex() {
     }
   };
 
+  // Times are this computer's local time — label the timezone so
+  // 02:00 is never mistaken for UTC.
+  const localTimeZone = (() => {
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "local time"; }
+    catch { return "local time"; }
+  })();
   const formatRunTime = (value) => {
     if (!value) return "—";
     const d = new Date(value);
-    return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleString();
+    return Number.isNaN(d.getTime())
+      ? String(value)
+      : `${d.toLocaleString()} (${localTimeZone})`;
   };
   const isScheduleActive = scheduleForm.is_automated;
   const isCustomFolderActive = scheduleForm.storage_destination === "custom_folder" && Boolean(scheduleForm.custom_backup_path);
@@ -586,7 +594,7 @@ export default function BackupsIndex() {
             <div className="flex items-center gap-2 mt-1.5">
               <span className={`w-2 h-2 rounded-full ${isScheduleActive ? "bg-emerald-500 animate-pulse" : "bg-slate-400"}`} />
               <span className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-                {isScheduleActive ? `${scheduleForm.frequency.toUpperCase()} at ${scheduleForm.time_of_day}` : "Disabled"}
+                {isScheduleActive ? `${scheduleForm.frequency.toUpperCase()} at ${scheduleForm.time_of_day} (${localTimeZone})` : "Disabled"}
               </span>
             </div>
             {isScheduleActive && (

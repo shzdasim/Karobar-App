@@ -380,10 +380,18 @@ export default function BackupScheduleSetting() {
     );
   }, [browserData.directories, browserSearch]);
 
+  // Times are this computer's local time — label the timezone so
+  // 02:00 is never mistaken for UTC.
+  const localTimeZone = (() => {
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "local time"; }
+    catch { return "local time"; }
+  })();
   const formatRunTime = (value) => {
     if (!value) return "—";
     const d = new Date(value);
-    return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleString();
+    return Number.isNaN(d.getTime())
+      ? String(value)
+      : `${d.toLocaleString()} (${localTimeZone})`;
   };
   const isScheduleActive = scheduleForm.is_automated;
   const isCustomFolderActive = scheduleForm.storage_destination === "custom_folder" && Boolean(scheduleForm.custom_backup_path);
@@ -466,7 +474,7 @@ export default function BackupScheduleSetting() {
             {/* Time of Day */}
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                Execution Time (24h format)
+                Execution Time (24h, {localTimeZone})
               </label>
               <input
                 type="time"
@@ -475,7 +483,7 @@ export default function BackupScheduleSetting() {
                 className="w-full text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
               <span className="text-[11px] text-slate-400 mt-1 block">
-                Off-peak hours like 02:00 AM are strongly recommended.
+                Shop computer time ({localTimeZone}), not UTC. Off-peak hours like 02:00 AM are strongly recommended.
               </span>
             </div>
 

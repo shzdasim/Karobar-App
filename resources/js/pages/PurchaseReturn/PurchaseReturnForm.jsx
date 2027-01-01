@@ -1608,7 +1608,12 @@ const handleSelectChange = async (field, value) => {
   };
 
   const removeItem = (index) => {
-    if (form.items.length <= 1) return;
+    if (form.items.length <= 1) {
+      // Last row: clear it (remove must never be a dead button).
+      setRowBatches([[]]); setRowErrors([]);
+      setForm((prev) => recalcFooter({ ...prev, items: [{ ...prev.items[0], product_id: "", product_name: "", quantity: "", unit_quantity: "", pack_quantity: "", unit_bonus: "", pack_bonus: "", batch: "", expiry: "" }] }, "items"));
+      return;
+    }
     setForm((prev) => recalcFooter({ ...prev, items: prev.items.filter((_, i) => i !== index) }, "items"));
     setRowErrors((prev) => {
       const next = prev.slice();
