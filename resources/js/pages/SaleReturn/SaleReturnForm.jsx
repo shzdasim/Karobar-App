@@ -20,6 +20,7 @@ import SaleInvoiceSearch from "../../components/SaleInvoiceSearch.jsx";
 import PreShiftDrawerPromptModal from "@/components/PreShiftDrawerPromptModal.jsx";
 import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
+import { isWalkInName, withStickyWalkIn } from "@/utils/invoiceGuards.js";
 
 // Helper to determine text color based on background brightness
 const getContrastText = (hexColor) => {
@@ -49,12 +50,15 @@ const eqId = (a, b) => String(a ?? "") === String(b ?? "");
 // try multiple possible keys for unit price
 const extractUnitPrice = (obj) => {
   if (!obj) return 0;
+  // Original sold price first (invoice line `price`), then the
+  // product's current sale price as fallback.
   const candidates = [
-    obj.unit_sale_price,
+    obj.original_unit_price,
+    obj.price,
     obj.unit_price,
+    obj.unit_sale_price,
     obj.sale_price,
     obj.unit_selling_price,
-    obj.price,
     obj.unitRate,
   ];
   const packPrice = obj.pack_sale_price ?? obj.pack_price;
@@ -304,11 +308,12 @@ const SaleReturnRow = memo(function SaleReturnRow({
                       onFocus={(e) => e.target.select()}
                       />
                     </td>
-                    <td data-label="Unit Price" className="text-center">
+                    <td data-label="Original Price" className="text-center">
                       <input
-                        type="number"
+                        type="text"
                         readOnly
-                        value={item.unit_sale_price || 0}
+                        title={item.unit_sale_price ? `Original sold price Rs. ${Number(item.unit_sale_price).toFixed(2)}` : "Original sold price"}
+                        value={item.unit_sale_price ? Number(item.unit_sale_price).toFixed(2) : ""}
                         className={`w-full h-6 border rounded px-1 text-center text-[11px] ${
                           isDark
                             ? "border-slate-600 bg-slate-700 text-slate-300"
@@ -519,7 +524,8 @@ const [saleInvoices, setSaleInvoices] = useState([]);
           axios.get("/api/products/search", { params: { q: "", limit: 30 } }),
           axios.get("/api/accounts", { params: { active_only: 1 } }).catch(() => ({ data: [] })),
         ]);
-        const customersArr = Array.isArray(custRes.data) ? custRes.data : custRes.data?.data || [];
+        const customersArr = withStickyWalkIn(
+          Array.isArray(custRes.data) ? custRes.data : custRes.data?.data || []);
         setCustomers(customersArr);
         const accountsArr = Array.isArray(accRes?.data?.data) ? accRes.data.data : Array.isArray(accRes?.data) ? accRes.data : [];
         setAccounts(accountsArr);
@@ -530,11 +536,13 @@ const [saleInvoices, setSaleInvoices] = useState([]);
 
 
         if (!returnId && customersArr.length) {
-          // Select customer with lowest ID (not highest) only for new return
-          const sortedCustomers = [...customersArr].sort((a, b) => a.id - b.id);
-          const firstId = sortedCustomers[0]?.id;
-          setForm((prev) => (prev.customer_id ? prev : { ...prev, customer_id: firstId }));
-          if (firstId) await fetchSaleInvoices(firstId);
+          // Blank or Walk-In only — never the first alphabetical /
+          // lowest-id named customer.
+          const walkIn = customersArr.find((c) => isWalkInName(c?.name));
+          if (walkIn) {
+            setForm((prev) => (prev.customer_id ? prev : { ...prev, customer_id: walkIn.id }));
+            await fetchSaleInvoices(walkIn.id);
+          }
         }
 
         if (!returnId) setTimeout(() => saleInvoiceRef.current?.focus?.(), 50);
@@ -757,7 +765,7 @@ const [saleInvoices, setSaleInvoices] = useState([]);
           ...base,
           id: p.id,
           name: base.name ?? p.name,
-          unit_sale_price: p.unit_sale_price ?? extractUnitPrice(base),
+          unit_sale_price: p.unit_sale_price > 0 ? p.unit_sale_price : extractUnitPrice(base),
           item_discount_percentage: p.item_discount_percentage ?? extractItemDiscPct(base),
           unit_sale_quantity: p.unit_sale_quantity, // from invoice
         };
@@ -1289,7 +1297,11 @@ const handleSelectChange = async (field, value) => {
   };
 
   const removeItem = (row) => {
-    if (form.items.length <= 1) return;
+    if (form.items.length <= 1) {
+      setRowBatches([[]]);
+      setForm((prev) => recalcFooter({ ...prev, items: [{ ...defaultItem, id: Date.now() + Math.random() }] }));
+      return;
+    }
     setRowBatches((prev) => prev.filter((_, i) => i !== row));
     setForm((prev) => recalcFooter({ ...prev, items: prev.items.filter((_, i) => i !== row) }));
   };
@@ -1792,9 +1804,9 @@ const handleSelectChange = async (field, value) => {
                   <th className={`w-11 text-center ${isDark ? "text-slate-400" : "text-gray-600"}`}>PSize</th>
                   <th className={`w-18 ${isDark ? "text-slate-400" : "text-gray-600"}`}>Batch</th>
                   <th className={`w-[74px] text-center ${isDark ? "text-slate-400" : "text-gray-600"}`}>Expiry</th>
-                  <th className={`w-15 text-center ${isDark ? "text-slate-400" : "text-gray-600"}`}>{form.sale_invoice_id ? "Returnable" : "Avail"}</th>
+                  <th className={`w-20 min-w-[80px] text-center ${isDark ? "text-slate-400" : "text-gray-600"}`}>{form.sale_invoice_id ? "Returnable" : "Avail"}</th>
                   <th className={`w-18 text-center ${isDark ? "text-slate-400" : "text-gray-600"}`}>Return Qty</th>
-                  <th className={`w-18 text-center ${isDark ? "text-slate-400" : "text-gray-600"}`}>Price</th>
+                  <th className={`w-24 min-w-[96px] text-center ${isDark ? "text-slate-400" : "text-gray-600"}`} title="Price originally sold at">Original Price</th>
                   <th className={`w-14 text-center ${isDark ? "text-slate-400" : "text-gray-600"}`}>Disc%</th>
                   <th className={`w-22 text-center ${isDark ? "text-slate-400" : "text-gray-600"}`}>Sub Total</th>
                   <th className="w-6 text-center">+</th>

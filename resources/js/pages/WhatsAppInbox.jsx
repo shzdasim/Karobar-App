@@ -17,6 +17,7 @@ import { useNavigate } from "react-router-dom";
 import { IconMessages as ChatBubbleLeftRightIcon, IconSend as PaperAirplaneIcon, IconRefresh as ArrowPathIcon, IconSettings as Cog6ToothIcon } from "@tabler/icons-react";
 import { usePermissions } from "@/api/usePermissions";
 import { currentWhatsAppToastEnabled } from "@/utils/whatsappToastRule.js";
+import { isWhatsAppLive } from "@/utils/whatsappLive.js";
 
 const SEEN_TOTAL_KEY = "karobar_whatsapp_inbox_seen_total";
 
@@ -271,7 +272,8 @@ export default function WhatsAppInbox() {
 
   const selectedConv =
     conversations.find((c) => c.phone === selectedPhone) || null;
-  const agentConnected = agentStatus?.status === "connected";
+  // Single truth: Live = agent running AND session connected.
+  const agentConnected = isWhatsAppLive(agentStatus);
 
   return (
     <div className="p-4 md:p-6">

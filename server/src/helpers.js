@@ -199,6 +199,17 @@ const DOCUMENT_NUMBER_SOURCES = {
   // prefix: { table, column, start (1-based index after the prefix+'-') }
   SI: { table: 'sale_invoices', column: 'posted_number', start: 4 },
   PRD: { table: 'products', column: 'product_code', start: 5 },
+  // Return sequences are immutable: deleting the last return must
+  // never reissue its number. Legacy PR-/SL- numbers seed the same
+  // sequence so PRRET- never collides with an old PR- number.
+  PRRET: {
+    table: 'purchase_returns', column: 'posted_number', start: 7,
+    legacy: [{ prefix: 'PR', start: 4 }],
+  },
+  SLRET: {
+    table: 'sale_returns', column: 'posted_number', start: 7,
+    legacy: [{ prefix: 'SL', start: 4 }],
+  },
 };
 
 // Atomically allocate the next number for `prefix`. Returns the integer, or
@@ -234,11 +245,16 @@ async function allocDocumentNumber(conn, prefix) {
 async function seedDocumentSequence(conn, prefix) {
   const src = DOCUMENT_NUMBER_SOURCES[prefix];
   if (!src) return false;
-  const [[m]] = await conn.query(
-    `SELECT COALESCE(MAX(CAST(SUBSTRING(${src.column}, ${src.start}) AS UNSIGNED)), 0) AS m ` +
-    `FROM ${src.table} WHERE ${src.column} REGEXP ?`,
-    [`^${prefix}-[0-9]+$`]
-  );
+  let maxSeen = 0;
+  for (const variant of [{ prefix, start: src.start }, ...(src.legacy || [])]) {
+    const [[m]] = await conn.query(
+      `SELECT COALESCE(MAX(CAST(SUBSTRING(${src.column}, ${variant.start}) AS UNSIGNED)), 0) AS m ` +
+      `FROM ${src.table} WHERE ${src.column} REGEXP ?`,
+      [`^${variant.prefix}-[0-9]+$`]
+    );
+    maxSeen = Math.max(maxSeen, Number(m?.m) || 0);
+  }
+  const m = { m: maxSeen };
   try {
     await conn.query(
       'INSERT INTO document_sequences (prefix, last_number) VALUES (?, ?)',
@@ -254,6 +270,12 @@ async function seedDocumentSequence(conn, prefix) {
 // endpoints). Returns last_number + 1, or null when no sequence row exists
 // (caller falls back to the old MAX scan).
 async function peekDocumentNumber(conn, prefix) {
+  if (DOCUMENT_NUMBER_SOURCES[prefix]) {
+    const [[existing]] = await conn.query(
+      'SELECT last_number FROM document_sequences WHERE prefix = ? LIMIT 1', [prefix])
+      .catch(() => [[null]]);
+    if (!existing) await seedDocumentSequence(conn, prefix).catch(() => false);
+  }
   const [[row]] = await conn.query(
     'SELECT last_number FROM document_sequences WHERE prefix = ? LIMIT 1',
     [prefix]

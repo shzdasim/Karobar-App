@@ -44,6 +44,11 @@ import {
 } from "@/utils/loyalty.js";
 
 import { clinicalWarningText, isClinicalOverrideBlock } from "@/utils/clinicalChecks.js";
+import {
+  belowCostRows, belowCostWarningText, effectivePaymentMethod,
+  withStickyWalkIn, rememberedWalkIn, shouldWarnDrawerClosed,
+  DRAWER_CLOSED_WARNING,
+} from "@/utils/invoiceGuards.js";
 const SubstituteProductsModal = lazy(() => import("../../components/SubstituteProductsModal.jsx"));
 const InvoiceDraftsModal = lazy(() => import("@/components/InvoiceDraftsModal.jsx"));
 const PreShiftDrawerPromptModal = lazy(() => import("@/components/PreShiftDrawerPromptModal.jsx"));
@@ -266,9 +271,10 @@ export const RetailInvoiceRow = memo(function RetailInvoiceRow({
                         readOnly
                         tabIndex={-1}
                         value={it.current_quantity ?? ""}
+                        title={it.current_quantity !== "" && it.current_quantity != null ? `${it.current_quantity} units available` : undefined}
                         placeholder="—"
                         autoComplete="off"
-                        className="sale-readonly-field w-full h-7 rounded-md px-1.5 text-center font-mono"
+                        className="sale-readonly-field w-full min-w-[72px] h-7 rounded-md px-1.5 text-center font-mono"
                       />
                     </td>
 
@@ -405,7 +411,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     // named customer: that bills counter sales to a real person when
     // the Walk-In row is missing from the loaded list.
     const walkIn = list.find((c) => /walk[\s\-_]*in/i.test(String(c?.name || "")));
-    return walkIn?.id || "";
+    return walkIn?.id || rememberedWalkIn()?.id || "";
   };
 
   const WALK_IN_CREDIT_ERROR =
@@ -924,6 +930,9 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       let list = Array.isArray(res.data?.data) ? res.data.data : Array.isArray(res.data) ? res.data : [];
       // pick the LOWEST ID as default
       list = list.slice().sort((a, b) => (a?.id ?? 0) - (b?.id ?? 0));
+      // Sticky Walk-In identity: keep the remembered Walk-In row
+      // even when this search page does not include it.
+      list = withStickyWalkIn(list);
       setCustomers(list);
       customersRef.current = list;
       if (!saleId && list.length > 0) {
@@ -1642,7 +1651,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
   };
 
   const removeRow = (i) => {
-    if (form.items.length <= 1) return;
+    if (form.items.length <= 1) { resetRow(i); return; }
     const items = form.items.filter((_, idx) => idx !== i);
     let next = recalcFooter({ ...form, items }, "items");
     if (form.invoice_type !== "credit") next.total_receive = String(moneyDueForTotal(next.total));
@@ -2173,12 +2182,26 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       }
     }
 
+    // Below cost: warn and let the operator decide — never block.
+    const belowCost = belowCostRows(form.items, (it) =>
+      it.avg_price || productDataCache[it.product_id]?.avg_price
+      || (products || []).find((p) => String(p.id) === String(it.product_id))?.avg_price
+      || it.product?.avg_price);
+    if (belowCost.length && !window.confirm(belowCostWarningText(belowCost))) return;
+
     // Always set sale_type to retail for this form
     const payload = {
       ...form,
       customer_id: effectiveCustomerId,
       sale_type: "retail",
       invoice_type: form.invoice_type ?? "debit",
+      // Pure credit is labelled Credit (Udhar), not Cash.
+      payment_method: effectivePaymentMethod({
+        invoiceType: form.invoice_type, totalReceive: recvNum, method: form.payment_method,
+      }),
+      account_id: effectivePaymentMethod({
+        invoiceType: form.invoice_type, totalReceive: recvNum, method: form.payment_method,
+      }) === "credit" ? null : form.account_id,
       total_receive: form.invoice_type !== "credit" ? String(recvNum) : form.total_receive,
       loyalty_redeem_points: loyaltySubmitPoints > 0 ? loyaltySubmitPoints : undefined,
       insurance_policy_id: insuranceSelection.policy_id || null,
@@ -2336,6 +2359,16 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
         invoiceErrors.showError(err);
       }
     };
+
+    // Drawer closed: warn, never block the counter (fail-open).
+    if (shouldWarnDrawerClosed({ isOpen: false, method: payload.payment_method, amount: recvNum })) {
+      try {
+        const drawerRes = await axios.get("/api/cash-drawer/current", { params: { summary_only: 1 } });
+        if (shouldWarnDrawerClosed({
+          isOpen: !!drawerRes.data?.is_open, method: payload.payment_method, amount: recvNum,
+        }) && !window.confirm(DRAWER_CLOSED_WARNING)) return;
+      } catch { /* drawer check must never stop a sale */ }
+    }
 
     if (saleId) {
       // Calculate cash difference
@@ -2503,7 +2536,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
   /* ===================== R E N D E R ===================== */
   const selectedCustomer = (customers || []).find(
     (c) => String(c.id) === String(form.customer_id)
-  );
+  ) || (String(rememberedWalkIn()?.id) === String(form.customer_id) ? rememberedWalkIn() : undefined);
 
   return (
     <>
@@ -2817,7 +2850,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
                   <th className="w-12 text-center sale-th-readonly" title="Pack Size (Auto)">PSize</th>
                   <th className="w-20 sale-th-editable">Batch</th>
                   <th className="w-[80px] text-center sale-th-readonly" title="Expiry Date (Auto)">Expiry</th>
-                  <th className="w-14 text-center sale-th-readonly" title="Available Units (Auto)">Avail</th>
+                  <th className="w-20 min-w-[80px] text-center sale-th-readonly" title="Available Units (Auto)">Avail</th>
                   <th className="w-16 text-center sale-th-editable">Qty *</th>
                   <th className="w-18 text-center sale-th-readonly" title="Unit Sale Price (Auto)">Price</th>
                   <th className="w-14 text-center sale-th-editable">Disc %</th>
@@ -3017,7 +3050,11 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
               {/* Payment Method & Account Live Balance */}
               <div className="space-y-1">
                 <PaymentAccountSelector
-                  paymentMethod={form.payment_method || "cash"}
+                  paymentMethod={effectivePaymentMethod({
+                    invoiceType: form.invoice_type,
+                    totalReceive: form.invoice_type === "credit" ? form.total_receive : 1,
+                    method: form.payment_method,
+                  })}
                   accountId={form.account_id || null}
                   onChange={({ payment_method, account_id }) => {
                     setForm((prev) => ({

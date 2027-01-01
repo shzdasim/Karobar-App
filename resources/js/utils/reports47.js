@@ -16,7 +16,7 @@ export const URDU_HEADINGS = {
   product: "پروڈکٹ", customer: "کسٹمر", company: "کمپنی", qty: "مقدار",
   value: "قیمت", bonus: "بونس", last_date: "آخری تاریخ", total: "کل",
   scheme: "اسکیم", discount: "رعایت", hidden_discount: "اضافی رعایت",
-  late_discount: "لیٹ رعایت", net_rate: "اصل ریٹ", margin: "منافع",
+  late_discount: "لیٹ رعایت", net_rate: "اصل ریٹ", margin: "مارجن ٪",
   metric: "تفصیل", current: "اس دور میں", previous: "پچھلے دور میں",
   change: "فرق", mode: "قسم", bills: "بل", returns: "واپسی",
   due: "بقایا", credit_bills: "ادھار بل", period: "دورانیہ",

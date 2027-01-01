@@ -6,6 +6,7 @@ import { AllocateIcon, DeleteIcon, EditIcon, HistoryIcon, HomeIssueIcon, PrintIc
 import { IconSearch as MagnifyingGlassIcon, IconPlus as PlusIcon, IconArrowLeft as ArrowLeftIcon, IconCash as BanknotesIcon } from "@tabler/icons-react";
 import toast from "react-hot-toast";
 import { hasShortcutModifier } from "@/utils/shortcutRegistry.js";
+import { paymentMethodLabel, effectivePaymentMethod } from "@/utils/invoiceGuards.js";
 // permissions
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import PageSkeleton from "@/components/PageSkeleton.jsx";
@@ -1797,7 +1798,11 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                                   : "bg-white text-gray-800 border-gray-200"
                               }`}
                             >
-                              {inv.payment_method || "CASH"}
+                              {paymentMethodLabel(effectivePaymentMethod({
+                                invoiceType: inv.invoice_type,
+                                totalReceive: inv.total_receive,
+                                method: inv.payment_method,
+                              }))}
                             </td>
                             <th
                               className={`px-2.5 py-1.5 text-left font-semibold border-r w-1/4 ${

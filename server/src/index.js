@@ -67,6 +67,11 @@ app.use((req, res, next) => {
 // recovered). no-store on /api; the profile-photo route sets its own
 // private max-age below and is unaffected (it sets the header itself).
 app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+// Dashboard aggregates cache for 20s; ANY successful API mutation can
+// move them (products/customers/suppliers/users/stock/payments/advance
+// tax all feed KPI/summary, not just sale/purchase/return routers).
+// Invalidate globally so the next dashboard load is always exact.
+app.use('/api', require('./services/dashboardCache').invalidateDashboardOnMutation);
 
 // Phase 0.5 financial idempotency: every money-moving mutation accepts an
 // idempotency key (header or body); same key + same payload replays the
@@ -359,7 +364,7 @@ if (hasBuild) {
 app.use((err, req, res, next) => {
   console.error('[error]', req.method, req.path, err);
   const status = err.status || 500;
-  res.status(status).json({ message: err.message || 'Server error' });
+  res.status(status).json(err.body || { message: err.message || 'Server error' });
 });
 
 const server = app.listen(PORT, '0.0.0.0', () => {
