@@ -44,6 +44,11 @@ import {
 } from "@/utils/loyalty.js";
 
 import { clinicalWarningText, isClinicalOverrideBlock } from "@/utils/clinicalChecks.js";
+import {
+  belowCostRows, belowCostWarningText, effectivePaymentMethod,
+  withStickyWalkIn, rememberedWalkIn, shouldWarnDrawerClosed,
+  DRAWER_CLOSED_WARNING,
+} from "@/utils/invoiceGuards.js";
 const SubstituteProductsModal = lazy(() => import("../../components/SubstituteProductsModal.jsx"));
 const InvoiceDraftsModal = lazy(() => import("@/components/InvoiceDraftsModal.jsx"));
 const PreShiftDrawerPromptModal = lazy(() => import("@/components/PreShiftDrawerPromptModal.jsx"));
@@ -105,10 +110,6 @@ const normalizeFormLoaded = (f) => {
   safe.tax_amount = safe.tax_amount ?? "";
   safe.item_discount = safe.item_discount ?? "";
   safe.gross_amount = safe.gross_amount ?? "";
-  safe.delivery_fee = safe.delivery_fee ?? "";
-  safe.customer_order_id = safe.customer_order_id ?? null;
-  safe.customer_order_reference = safe.customer_order_reference ?? "";
-  safe.patient_address = safe.patient_address ?? "";
   safe.total = safe.total ?? "";
   safe.total_receive =
     safe.invoice_type !== "credit" && safe.total !== ""
@@ -270,9 +271,10 @@ export const RetailInvoiceRow = memo(function RetailInvoiceRow({
                         readOnly
                         tabIndex={-1}
                         value={it.current_quantity ?? ""}
+                        title={it.current_quantity !== "" && it.current_quantity != null ? `${it.current_quantity} units available` : undefined}
                         placeholder="—"
                         autoComplete="off"
-                        className="sale-readonly-field w-full h-7 rounded-md px-1.5 text-center font-mono"
+                        className="sale-readonly-field w-full min-w-[72px] h-7 rounded-md px-1.5 text-center font-mono"
                       />
                     </td>
 
@@ -409,7 +411,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     // named customer: that bills counter sales to a real person when
     // the Walk-In row is missing from the loaded list.
     const walkIn = list.find((c) => /walk[\s\-_]*in/i.test(String(c?.name || "")));
-    return walkIn?.id || "";
+    return walkIn?.id || rememberedWalkIn()?.id || "";
   };
 
   const WALK_IN_CREDIT_ERROR =
@@ -443,10 +445,6 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     cash_given: "",
     payment_method: "cash",
     account_id: null,
-    delivery_fee: "",
-    customer_order_id: null,
-    customer_order_reference: "",
-    patient_address: "",
     items: [
       {
         id: generateRowId(),
@@ -649,14 +647,10 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     (async () => {
       const params = new URLSearchParams(window.location.search);
       const regularCustomerId = params.get("regular_customer_id");
-      const customerOrderId = params.get("customer_order_id");
 
       await Promise.all([fetchCustomers(), fetchProducts()]);
       if (saleId) {
         await fetchSale();
-      } else if (customerOrderId) {
-        focusedOnce.current = true;
-        await loadCustomerOrderPrefill(customerOrderId);
       } else if (regularCustomerId) {
         focusedOnce.current = true;
         await loadRegularCustomerItems(regularCustomerId);
@@ -664,7 +658,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       // focus first product on brand new form (unless resuming a draft from URL)
       setTimeout(() => {
         const hasDraftInUrl = Boolean(params.get("draft_id"));
-        if (hasDraftInUrl || regularCustomerId || customerOrderId) {
+        if (hasDraftInUrl || regularCustomerId) {
           focusedOnce.current = true;
           return;
         }
@@ -936,6 +930,9 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       let list = Array.isArray(res.data?.data) ? res.data.data : Array.isArray(res.data) ? res.data : [];
       // pick the LOWEST ID as default
       list = list.slice().sort((a, b) => (a?.id ?? 0) - (b?.id ?? 0));
+      // Sticky Walk-In identity: keep the remembered Walk-In row
+      // even when this search page does not include it.
+      list = withStickyWalkIn(list);
       setCustomers(list);
       customersRef.current = list;
       if (!saleId && list.length > 0) {
@@ -1042,100 +1039,6 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       // Keep the last known stock on a network hiccup instead of
       // wiping Avail to zero mid-invoice.
       return batchesByProductRef.current[key] || [];
-    }
-  };
-
-
-  // City Pharmacy online order -> this form (Malik 2026-12-18):
-  // "Move to Sale Invoice" stashes the prefill and navigates here with
-  // ?customer_order_id=. Nothing is saved by opening this form; the
-  // order is marked Invoice Generated / Packed only when staff save,
-  // via customer_order_id in the payload (server links + notifies).
-  const loadCustomerOrderPrefill = async (customerOrderId) => {
-    try {
-      let prefill = null;
-      try {
-        const raw = sessionStorage.getItem(
-          `customer-order-prefill-${customerOrderId}`);
-        if (raw) prefill = JSON.parse(raw);
-      } catch { /* re-fetch below */ }
-      if (!prefill || Number(prefill.customer_order_id) !== Number(customerOrderId)) {
-        const { data } = await axios.post(
-          `/api/customer-app/orders/${customerOrderId}/invoice-prefill`, {});
-        prefill = data;
-      }
-      const rows = (prefill.items || []).map((it) => recalcItem({
-        id: generateRowId(),
-        product_id: it.product_id,
-        product_name: it.product_name || "",
-        pack_size: it.pack_size ?? "",
-        batch_number: it.batch_number || "",
-        is_unbatched: !it.batch_number,
-        expiry: it.expiry || "",
-        current_quantity: it.current_quantity ?? "",
-        quantity: String(it.quantity ?? ""),
-        price: String(it.price ?? ""),
-        item_discount_percentage: "",
-        sub_total: "",
-        is_narcotic: false,
-        is_custom_price: false,
-      }, "product_select"));
-      if (prefill.customer?.id) {
-        setCustomers((prev) => {
-          const list = Array.isArray(prev) ? prev : [];
-          if (list.some((c) => String(c.id) === String(prefill.customer.id))) return list;
-          const next = [...list, {
-            id: prefill.customer.id,
-            name: prefill.customer.name || "Customer App Customer",
-            phone: prefill.customer.phone || "",
-            address: prefill.customer.address || "",
-          }];
-          customersRef.current = next;
-          return next;
-        });
-      }
-      await ensureProductsForItems(rows);
-      await ensureBatchesForItems(rows);
-      setReceiveTouched(false);
-      setForm((prev) => {
-        let next = recalcFooter({
-          ...prev,
-          invoice_type: "credit",
-          customer_id: prefill.customer?.id || prev.customer_id,
-          customer_order_id: Number(prefill.customer_order_id),
-          customer_order_reference: prefill.reference || "",
-          delivery_fee: prefill.delivery_fee ?? "",
-          discount_percentage: "",
-          discount_amount: "",
-          remarks: prefill.remarks || prev.remarks || "",
-          doctor_name: prefill.doctor_name || prev.doctor_name || "",
-          patient_name: prefill.patient_name || prev.patient_name || "",
-          prescription_no: prefill.prescription_no || prev.prescription_no || "",
-          patient_address: prefill.patient_address || "",
-          total_receive: "",
-          cash_given: "",
-          items: rows.length ? rows : prev.items,
-        }, "items");
-        // Bundle deal discount (2026-12-18): prefill as the bill
-        // discount_amount so the form total equals the order total.
-        // recalcFooter with "discount_amount" keeps the amount and
-        // derives the % (an "items" recalc would wipe it). Free deal
-        // lines already ride in items at price 0.
-        const dealDiscount = Number(prefill.discount_amount ?? prefill.deal_discount) || 0;
-        if (dealDiscount > 0) {
-          next = recalcFooter(
-            { ...next, discount_amount: String(dealDiscount) },
-            "discount_amount");
-        }
-        next.total_receive = "";
-        return next;
-      });
-      toast.success(
-        `Order ${prefill.reference} moved into the sale invoice — check, add discount if needed, then save.`);
-    } catch (err) {
-      toast.error(
-        err?.response?.data?.message
-        || "Could not load the online order into this invoice");
     }
   };
 
@@ -1664,7 +1567,6 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       "discount_amount",
       "tax_percentage",
       "tax_amount",
-      "delivery_fee",
     ]);
     const v = decimalFields.has(name)
       ? sanitizeNumberInput(value, true, allowNegative)
@@ -1749,7 +1651,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
   };
 
   const removeRow = (i) => {
-    if (form.items.length <= 1) return;
+    if (form.items.length <= 1) { resetRow(i); return; }
     const items = form.items.filter((_, idx) => idx !== i);
     let next = recalcFooter({ ...form, items }, "items");
     if (form.invoice_type !== "credit") next.total_receive = String(moneyDueForTotal(next.total));
@@ -2215,12 +2117,9 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     }
 
     // Unique product batch & unassigned validation:
-    // Multiple rows with the same product are allowed only if batches are different and unassigned only once.
-    // Exception (customer-app deals, 2026-12-18): ONE 0-price FREE line
-    // may share the paid line's batch/unassigned stock — mirrors the
-    // server guard in services/stock.js.
+    // Multiple rows with the same product are allowed only if batches are different and unassigned only once
     {
-      const seenProductBatches = new Map();
+      const seenProductBatches = new Set();
       for (let i = 0; i < form.items.length; i++) {
         const it = form.items[i];
         if (!it.product_id) continue;
@@ -2228,20 +2127,15 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
         const pName = it.product_name || `Product #${pId}`;
         const batchKey = it.batch_number ? `batch:${it.batch_number.trim()}` : "unbatched";
         const uniqueKey = `${pId}::${batchKey}`;
-        const rowIsFree = Number(it.price) === 0;
-        const prior = seenProductBatches.get(uniqueKey);
 
-        if (prior && !(rowIsFree && !prior.free)) {
+        if (seenProductBatches.has(uniqueKey)) {
           if (batchKey === "unbatched") {
             return invoiceErrors.showMessage(`Row ${i + 1}: Unassigned stock for "${pName}" can only be added once per invoice.`);
           } else {
             return invoiceErrors.showMessage(`Row ${i + 1}: Duplicate batch "${it.batch_number}" for "${pName}". Each batch can only be selected once.`);
           }
         }
-        seenProductBatches.set(uniqueKey, {
-          paid: Boolean(prior?.paid) || !rowIsFree,
-          free: Boolean(prior?.free) || rowIsFree,
-        });
+        seenProductBatches.add(uniqueKey);
       }
     }
 
@@ -2288,12 +2182,26 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       }
     }
 
+    // Below cost: warn and let the operator decide — never block.
+    const belowCost = belowCostRows(form.items, (it) =>
+      it.avg_price || productDataCache[it.product_id]?.avg_price
+      || (products || []).find((p) => String(p.id) === String(it.product_id))?.avg_price
+      || it.product?.avg_price);
+    if (belowCost.length && !window.confirm(belowCostWarningText(belowCost))) return;
+
     // Always set sale_type to retail for this form
     const payload = {
       ...form,
       customer_id: effectiveCustomerId,
       sale_type: "retail",
       invoice_type: form.invoice_type ?? "debit",
+      // Pure credit is labelled Credit (Udhar), not Cash.
+      payment_method: effectivePaymentMethod({
+        invoiceType: form.invoice_type, totalReceive: recvNum, method: form.payment_method,
+      }),
+      account_id: effectivePaymentMethod({
+        invoiceType: form.invoice_type, totalReceive: recvNum, method: form.payment_method,
+      }) === "credit" ? null : form.account_id,
       total_receive: form.invoice_type !== "credit" ? String(recvNum) : form.total_receive,
       loyalty_redeem_points: loyaltySubmitPoints > 0 ? loyaltySubmitPoints : undefined,
       insurance_policy_id: insuranceSelection.policy_id || null,
@@ -2323,13 +2231,6 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       }),
     };
     delete payload.cash_given;
-    payload.delivery_fee = Number(form.delivery_fee) || 0;
-    if (!saleId && form.customer_order_id) {
-      payload.customer_order_id = Number(form.customer_order_id);
-    } else {
-      delete payload.customer_order_id;
-    }
-    delete payload.customer_order_reference;
     if (!saleId && prescriptionIdsRef.current.length) {
       payload.prescription_upload_ids = [...prescriptionIdsRef.current];
     }
@@ -2374,10 +2275,6 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
               `This identical sale was already created as ${res?.data?.posted_number || `#${id}`} — no new sale was created.`,
               { duration: 6000 }
             );
-          } else if (res?.data?.customer_order) {
-            toast.success(
-              `Invoice ${res.data.posted_number || ""} saved — order ${res.data.customer_order.reference || ""} is Invoice Generated / Packed and the customer has been notified.`,
-              { duration: 6000 });
           } else {
             toast.success("Sale invoice created");
             if (res?.data?.loyalty && (res.data.loyalty.earned > 0 || res.data.loyalty.redeemed > 0)) {
@@ -2404,14 +2301,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
             prescriptionIdsRef.current = [];
           }
           if (id) saleIdemKeyRef.current = null;
-          if (id && form.customer_order_id) {
-            try {
-              sessionStorage.removeItem(
-                `customer-order-prefill-${form.customer_order_id}`);
-            } catch { /* ignore */ }
-            guard.allowLeave();
-            navigate(`/online-orders/${form.customer_order_id}`);
-          } else if (id) { guard.allowLeave(); navigate(`/sale-invoices/${id}`); }
+          if (id) { guard.allowLeave(); navigate(`/sale-invoices/${id}`); }
           else invoiceErrors.showMessage("Missing invoice ID from server response.");
         }
       } catch (err) {
@@ -2469,6 +2359,16 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
         invoiceErrors.showError(err);
       }
     };
+
+    // Drawer closed: warn, never block the counter (fail-open).
+    if (shouldWarnDrawerClosed({ isOpen: false, method: payload.payment_method, amount: recvNum })) {
+      try {
+        const drawerRes = await axios.get("/api/cash-drawer/current", { params: { summary_only: 1 } });
+        if (shouldWarnDrawerClosed({
+          isOpen: !!drawerRes.data?.is_open, method: payload.payment_method, amount: recvNum,
+        }) && !window.confirm(DRAWER_CLOSED_WARNING)) return;
+      } catch { /* drawer check must never stop a sale */ }
+    }
 
     if (saleId) {
       // Calculate cash difference
@@ -2636,7 +2536,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
   /* ===================== R E N D E R ===================== */
   const selectedCustomer = (customers || []).find(
     (c) => String(c.id) === String(form.customer_id)
-  );
+  ) || (String(rememberedWalkIn()?.id) === String(form.customer_id) ? rememberedWalkIn() : undefined);
 
   return (
     <>
@@ -2649,15 +2549,6 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
         }}
       >
       <DraftRecoveryBanner guard={guard} />
-      {form.customer_order_id && !saleId && (
-        <div className="mx-2 mt-2 rounded-xl border border-emerald-700/30 bg-emerald-700/5 dark:bg-emerald-500/10 px-4 py-3 text-sm text-gray-800 dark:text-slate-200" role="status">
-          <strong>Online order {form.customer_order_reference || ""}</strong>
-          {" "}moved into this invoice. Nothing is saved yet — add discount or
-          change anything, then save. Saving marks the order{" "}
-          <strong>Invoice Generated / Packed</strong> and notifies the
-          customer&apos;s phone. Leaving without saving changes nothing.
-        </div>
-      )}
       <InvoiceErrorSummary errors={invoiceErrors} />
       {/* Header */}
       <div ref={formArrowRef} className={`sale-entry-header shrink-0 sticky top-0 z-20 border-b ${isDark ? "border-slate-700" : "border-gray-200"}`}>
@@ -2959,7 +2850,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
                   <th className="w-12 text-center sale-th-readonly" title="Pack Size (Auto)">PSize</th>
                   <th className="w-20 sale-th-editable">Batch</th>
                   <th className="w-[80px] text-center sale-th-readonly" title="Expiry Date (Auto)">Expiry</th>
-                  <th className="w-14 text-center sale-th-readonly" title="Available Units (Auto)">Avail</th>
+                  <th className="w-20 min-w-[80px] text-center sale-th-readonly" title="Available Units (Auto)">Avail</th>
                   <th className="w-16 text-center sale-th-editable">Qty *</th>
                   <th className="w-18 text-center sale-th-readonly" title="Unit Sale Price (Auto)">Price</th>
                   <th className="w-14 text-center sale-th-editable">Disc %</th>
@@ -3120,26 +3011,6 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
                 </div>
               </div>
 
-              {/* Delivery Fee (online orders) */}
-              {(form.customer_order_id || Number(form.delivery_fee) > 0) && (
-                <div className="flex items-center justify-between gap-1.5 pt-1">
-                  <label className={`font-semibold text-xs shrink-0 ${isDark ? "text-slate-400" : "text-gray-500"}`}>Delivery Fee</label>
-                  <input
-                    type="text"
-                    name="delivery_fee"
-                    value={form.delivery_fee ?? ""}
-                    onChange={handleHeaderChange}
-                    autoComplete="off"
-                    aria-label="Delivery fee"
-                    className={`w-24 h-6.5 border rounded-md px-2 text-right font-semibold text-xs ${
-                      isDark
-                        ? "border-slate-600 bg-slate-700 text-slate-200"
-                        : "border-gray-200 text-gray-800"
-                    }`}
-                  />
-                </div>
-              )}
-
               {/* Totals Banner */}
               <div
                 className="my-1 px-2.5 py-1.5 rounded-lg shrink-0"
@@ -3179,7 +3050,11 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
               {/* Payment Method & Account Live Balance */}
               <div className="space-y-1">
                 <PaymentAccountSelector
-                  paymentMethod={form.payment_method || "cash"}
+                  paymentMethod={effectivePaymentMethod({
+                    invoiceType: form.invoice_type,
+                    totalReceive: form.invoice_type === "credit" ? form.total_receive : 1,
+                    method: form.payment_method,
+                  })}
                   accountId={form.account_id || null}
                   onChange={({ payment_method, account_id }) => {
                     setForm((prev) => ({

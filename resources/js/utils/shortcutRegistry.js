@@ -89,6 +89,10 @@ function comboKeyOf(e) {
 // native meaning inside fields (the Alt variant still fires).
 export function hasShortcutModifier(e, { notTyping = false } = {}) {
   if (!e || e.shiftKey) return false;
+  // Ctrl/Cmd+L is the browser address bar — never capture it.
+  // (Alt+L still works as an app shortcut.)
+  if ((e.ctrlKey || e.metaKey) && !e.altKey
+    && (String(e.key || "").toLowerCase() === "l" || e.code === "KeyL")) return false;
   if (e.altKey && !e.ctrlKey && !e.metaKey) return true;
   if ((e.ctrlKey || e.metaKey) && !e.altKey) {
     if (notTyping && isEditableTarget(e.target)) return false;
@@ -122,6 +126,7 @@ export function matchesCombo(e, combo, entry = null) {
     if (e.altKey && !e.ctrlKey && !e.metaKey) {
       // ok
     } else if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      if (combo.key === "l") return false; // Ctrl+L = address bar
       if (entry?.ctrlVariant === "reserved") return false;
       if (entry?.ctrlVariant === "not-typing" && isEditableTarget(e.target)) return false;
     } else {

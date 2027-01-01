@@ -36,6 +36,7 @@ import { IconMessages as ChatBubbleLeftRightIcon, IconRefresh as ArrowPathIcon }
 import { usePermissions } from "@/api/usePermissions";
 import WhatsAppInbox from "@/components/WhatsAppInbox.jsx";
 import { startVisibilityPoll } from "@/utils/visibilityPoll.js";
+import { isWhatsAppLive } from "@/utils/whatsappLive.js";
 import WhatsAppBotDrafts from "@/components/WhatsAppBotDrafts.jsx";
 // WhatsApp configuration lives in Settings -> WhatsApp (Malik,
 // 2026-12-27); this page is chats/updates/calls/tools only, with a
@@ -158,7 +159,8 @@ export default function WhatsApp() {
     );
   }
 
-  const agentConnected = agentStatus?.status === "connected";
+  // Single truth: Live = agent running AND session connected.
+  const agentConnected = isWhatsAppLive(agentStatus);
 
   return (
     <div className="wa-ios wa-page-shell bg-[#F2F2F7] dark:bg-black">

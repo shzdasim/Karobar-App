@@ -67,6 +67,11 @@ app.use((req, res, next) => {
 // recovered). no-store on /api; the profile-photo route sets its own
 // private max-age below and is unaffected (it sets the header itself).
 app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+// Dashboard aggregates cache for 20s; ANY successful API mutation can
+// move them (products/customers/suppliers/users/stock/payments/advance
+// tax all feed KPI/summary, not just sale/purchase/return routers).
+// Invalidate globally so the next dashboard load is always exact.
+app.use('/api', require('./services/dashboardCache').invalidateDashboardOnMutation);
 
 // Phase 0.5 financial idempotency: every money-moving mutation accepts an
 // idempotency key (header or body); same key + same payload replays the
@@ -238,10 +243,6 @@ app.use('/api', require('./routes/imageFinder'));
 app.use('/api/home-issues', require('./routes/homeIssues'));
 // Clinical checks (gap #6): /api/clinical/interaction-rules CRUD.
 app.use('/api', require('./routes/clinical'));
-// City Pharmacy customer app (/api/customer-app/*): settings (Slice A);
-// publisher/desk routes join this router in later Phase 1 slices.
-app.use('/api', require('./routes/customerApp'));
-app.use('/api', require('./routes/customerAppOrders'));
 app.use('/api', require('./routes/settings'));
 app.use('/api', require('./routes/users'));
 app.use('/api', require('./routes/support'));
@@ -363,7 +364,7 @@ if (hasBuild) {
 app.use((err, req, res, next) => {
   console.error('[error]', req.method, req.path, err);
   const status = err.status || 500;
-  res.status(status).json({ message: err.message || 'Server error' });
+  res.status(status).json(err.body || { message: err.message || 'Server error' });
 });
 
 const server = app.listen(PORT, '0.0.0.0', () => {
@@ -375,18 +376,6 @@ const server = app.listen(PORT, '0.0.0.0', () => {
   require('./services/bookerWatcher').startBookerWatcher().catch((e) => {
     console.error('[booker] watcher failed to start:', e.message);
   });
-  // City Pharmacy customer app: Firebase relay order watcher. Starts
-  // when the relay mode resolves to Firebase (CUSTOMER_APP_RELAY=
-  // firebase, or unset with the shop Firebase project configured —
-  // like the Booker watcher); file-relay shops boot exactly as
-  // Phase 1. Non-fatal on failure.
-  const customerAppWatcher = require('./services/customerAppWatcher');
-  customerAppWatcher.ensureCustomerAppWatcher({}, 'boot').catch((e) => {
-    console.error('[customer-app] relay watcher failed to start:', e.message);
-  });
-  // Self-heal: config saved after boot / a failed first start must
-  // not strand pending orders until someone restarts Karobar.
-  customerAppWatcher.startCustomerAppWatcherSupervisor();
   // Multi-terminal Phase 1B: TLS listener + mDNS discovery follow the
   // server-mode flag (on => both up, off => standalone, nothing extra
   // listening). Non-fatal on failure; status shows in Server Dashboard.

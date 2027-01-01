@@ -48,6 +48,11 @@ import {
 } from "@/utils/loyalty.js";
 
 import { clinicalWarningText, isClinicalOverrideBlock } from "@/utils/clinicalChecks.js";
+import {
+  effectivePaymentMethod, rememberDistributionSelection,
+  rememberedDistributionSelection, shouldWarnDrawerClosed,
+  DRAWER_CLOSED_WARNING,
+} from "@/utils/invoiceGuards.js";
 import { ATL_LABELS, normalizeAtlStatus, rateForAtl } from "@/utils/advanceTax.js";
 import {
   channelWarningMessages,
@@ -1303,6 +1308,38 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   const { isPharmacy, rxEnforcementMode, loyalty: loyaltySettings, advanceTax: advanceTaxSettings } = useSaleSystem();
   const distribution = useDistributionContext();
   const distributionMode = distribution.hasDistribution;
+  // Remember distribution customer/town/salesman for the next bill.
+  useEffect(() => {
+    if (!distributionMode || saleId || !form.customer_id) return;
+    const cust = (customers || []).find((c) => String(c.id) === String(form.customer_id));
+    rememberDistributionSelection({
+      customer_id: form.customer_id,
+      customer_name: cust?.name || "",
+      distribution_town_id: form.distribution_town_id,
+      distribution_area_id: form.distribution_area_id,
+      distribution_salesman_id: form.distribution_salesman_id,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [distributionMode, saleId, form.customer_id, form.distribution_town_id,
+    form.distribution_area_id, form.distribution_salesman_id]);
+  // Restore last distribution customer/town/salesman on a new bill.
+  const distributionRestoredRef = useRef(false);
+  useEffect(() => {
+    if (!distributionMode || saleId || distributionRestoredRef.current) return;
+    distributionRestoredRef.current = true;
+    const remembered = rememberedDistributionSelection();
+    if (!remembered) return;
+    setCustomers((prev) => prev.some((c) => String(c.id) === String(remembered.customer_id))
+      ? prev
+      : [{ id: remembered.customer_id, name: remembered.customer_name || `Customer #${remembered.customer_id}` }, ...prev]);
+    setForm((prev) => (prev.customer_id ? prev : {
+      ...prev,
+      customer_id: remembered.customer_id,
+      distribution_town_id: remembered.distribution_town_id || "",
+      distribution_area_id: remembered.distribution_area_id || "",
+      distribution_salesman_id: remembered.distribution_salesman_id || "",
+    }));
+  }, [distributionMode, saleId]);
   const {
     towns: distributionTowns, salesmen: distributionSalesmen,
     medReps: distributionMedReps, doctors: distributionDoctors,
@@ -2102,7 +2139,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   };
 
   const removeRow = (i) => {
-    if (form.items.length <= 1) return;
+    if (form.items.length <= 1) { resetRow(i); return; }
     const items = form.items.filter((_, idx) => idx !== i);
     let next = recalcFooter({ ...form, items }, "items");
     if (form.invoice_type !== "credit") next.total_receive = String(moneyDueForTotal(next.total));
@@ -2714,6 +2751,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       }
     }
 
+    const belowCostWarnings = [];
     for (let i = 0; i < form.items.length; i++) {
       const it = form.items[i];
       if (!it.product_id) return invoiceErrors.showMessage(`Row ${i + 1}: select a product`, i);
@@ -2741,10 +2779,8 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         );
       }
 
-      // Below-purchase guard (Malik): never save/edit a wholesale line
-      // below purchase price — item discount, bill discount share and
-      // bonus units all count; equal to purchase price is allowed.
-      // Server enforces the same rule; this blocks before submit.
+      // Below cost: warn, never block (item/bill discount and bonus
+      // units count; equal to cost is fine). Operator decides.
       const unitCost = getRowUnitCost(it);
       if (unitCost > 0) {
         const packSize = Math.max(1, Number(it.pack_size || 1));
@@ -2759,13 +2795,15 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         if (lineNet < lineCost - 0.01) {
           setInvalidPriceRows((p) => ({ ...p, [i]: true }));
           const effUnit = billedUnits > 0 ? lineNet / billedUnits : 0;
-          return invoiceErrors.showMessage(
-            `Row ${i + 1}: Wholesale price below purchase price for "${it.product_name || `Product #${it.product_id}`}": entered Rs. ${Number(it.price || 0).toFixed(2)}/unit (Rs. ${Number(it.pack_price || 0).toFixed(2)}/pack), effective Rs. ${effUnit.toFixed(2)}/unit after discount${bonusUnits > 0 ? ` and ${bonusUnits} bonus units` : ""}, purchase price Rs. ${unitCost.toFixed(2)}/unit (Rs. ${(unitCost * packSize).toFixed(2)}/pack). Increase the price to at least the purchase price — invoice not saved.`,
-            i
+          belowCostWarnings.push(
+            `Row ${i + 1}: "${it.product_name || `Product #${it.product_id}`}" effective Rs. ${effUnit.toFixed(2)}/unit is below cost Rs. ${unitCost.toFixed(2)}/unit (Rs. ${(unitCost * packSize).toFixed(2)}/pack).`
           );
         }
       }
     }
+
+    if (belowCostWarnings.length
+      && !window.confirm(`Warning — selling below cost:\n${belowCostWarnings.join("\n")}\n\nSave anyway?`)) return;
 
     // Unique product batch & unassigned validation
     {
@@ -2870,6 +2908,12 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       sale_type: "wholesale",
       wholesale_type: "pack",
       invoice_type: form.invoice_type ?? "debit",
+      payment_method: effectivePaymentMethod({
+        invoiceType: form.invoice_type, totalReceive: recvNum, method: form.payment_method,
+      }),
+      account_id: effectivePaymentMethod({
+        invoiceType: form.invoice_type, totalReceive: recvNum, method: form.payment_method,
+      }) === "credit" ? null : form.account_id,
       total_receive: form.invoice_type !== "credit" ? String(recvNum) : form.total_receive,
       loyalty_redeem_points: loyaltySubmitPoints > 0 ? loyaltySubmitPoints : undefined,
       insurance_policy_id: insuranceSelection.policy_id || null,
@@ -3126,6 +3170,16 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         invoiceErrors.showError(err);
       }
     };
+
+    // Drawer closed: warn, never block (fail-open).
+    if (shouldWarnDrawerClosed({ isOpen: false, method: payload.payment_method, amount: recvNum })) {
+      try {
+        const drawerRes = await axios.get("/api/cash-drawer/current", { params: { summary_only: 1 } });
+        if (shouldWarnDrawerClosed({
+          isOpen: !!drawerRes.data?.is_open, method: payload.payment_method, amount: recvNum,
+        }) && !window.confirm(DRAWER_CLOSED_WARNING)) return;
+      } catch { /* never stop a sale */ }
+    }
 
     if (saleId) {
       const orig = originalInvoiceMetaRef.current || {};
@@ -4157,7 +4211,11 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                       />
                     )}
                     <PaymentAccountSelector
-                      paymentMethod={form.payment_method || "cash"}
+                      paymentMethod={effectivePaymentMethod({
+                        invoiceType: form.invoice_type,
+                        totalReceive: form.invoice_type === "credit" ? form.total_receive : 1,
+                        method: form.payment_method,
+                      })}
                       accountId={form.account_id || null}
                       onChange={({ payment_method, account_id }) => {
                         setForm((prev) => ({
