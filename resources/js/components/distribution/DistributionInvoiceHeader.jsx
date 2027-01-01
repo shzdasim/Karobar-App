@@ -20,6 +20,8 @@ export default function DistributionInvoiceHeader({
   onChange,
   towns,
   salesmen,
+  medReps = [],
+  doctors = [],
   licenceMode,
   warnDays,
   doctorLabel,
@@ -94,7 +96,12 @@ export default function DistributionInvoiceHeader({
               </option>
             ))}
           </select>
-          <p className="mt-0.5 text-[10px] text-gray-400 dark:text-gray-500">Auto from customer</p>
+          <p className="mt-0.5 text-[10px] text-gray-400 dark:text-gray-500">
+            Auto from customer
+            {selectedTown && (
+              <> · Block/Zone: {[selectedTown.zone_name, selectedTown.block_name].filter(Boolean).join(" › ") || "Unassigned"}</>
+            )}
+          </p>
         </div>
         <div>
           <label htmlFor="distribution-invoice-area" className={labelCls}>
@@ -141,6 +148,50 @@ export default function DistributionInvoiceHeader({
           <p className="mt-0.5 text-[10px] text-gray-400 dark:text-gray-500">
             Remembered on this invoice
           </p>
+        </div>
+      </div>
+
+      {/* Med Rep / Doctor tags (proposal row 3): optional unless
+          Settings > Distribution requires them. Product entry and the
+          product search modal are untouched. */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div>
+          <label htmlFor="distribution-invoice-med-rep" className={labelCls}>
+            Med Rep
+          </label>
+          <select
+            id="distribution-invoice-med-rep"
+            name="distribution_med_rep_id"
+            value={value.distribution_med_rep_id ?? ""}
+            onChange={(e) => onChange({ distribution_med_rep_id: e.target.value })}
+            className={selectCls}
+          >
+            <option value="">Select med rep (optional)</option>
+            {(medReps || []).map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.name}{r.company_name ? ` — ${r.company_name}` : ""}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label htmlFor="distribution-invoice-doctor" className={labelCls}>
+            Doctor
+          </label>
+          <select
+            id="distribution-invoice-doctor"
+            name="distribution_doctor_id"
+            value={value.distribution_doctor_id ?? ""}
+            onChange={(e) => onChange({ distribution_doctor_id: e.target.value })}
+            className={selectCls}
+          >
+            <option value="">Select doctor (optional)</option>
+            {(doctors || []).map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name}{d.clinic ? ` — ${d.clinic}` : ""}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
     </div>

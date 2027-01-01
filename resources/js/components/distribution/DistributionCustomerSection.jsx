@@ -255,6 +255,26 @@ export default function DistributionCustomerSection({
               textInput("customer-area", "area_name", "Area name (optional)")
             )}
           </Field>
+          <Field id="customer-route" label="Block / Zone (from town)"
+            hint="Set on the town under Towns, Blocks & Zones — shown here, never typed twice.">
+            <input id="customer-route" readOnly className={selectCls}
+              value={[selectedTown?.zone_name, selectedTown?.block_name].filter(Boolean).join(" › ")
+                || (form.town_id ? "Unassigned" : "Pick a town first")} />
+          </Field>
+          <Field id="customer-route-sequence" label="Route Sequence (optional)"
+            hint="Visit order on the route: 1, 2, 3…">
+            {textInput("customer-route-sequence", "route_sequence", "e.g. 5", { type: "number", min: "0" })}
+          </Field>
+          <Field id="customer-route-day" label="Route Day Override (optional)"
+            hint="Leave empty to use the supply day / block route day.">
+            <select id="customer-route-day" name="route_day" className={selectCls}
+              value={form.route_day || ""}
+              onChange={(e) => set({ route_day: e.target.value })}>
+              {SUPPLY_DAYS.map((d) => (
+                <option key={d || "none"} value={d}>{d || "Use supply day"}</option>
+              ))}
+            </select>
+          </Field>
           <Field
             id="customer-contact-person"
             label={institute ? "Contact Person (purchase officer)" : "Contact Person (optional)"}

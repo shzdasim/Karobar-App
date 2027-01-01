@@ -1303,7 +1303,7 @@ export default function Topbar({
             onOpenFullPage={(tab) => {
               setPendingWhatsAppDocument(null);
               setWhatsappPopupOpen(false);
-              navigate(tab && tab !== "inbox" ? `/whatsapp?tab=${tab}` : "/whatsapp");
+              navigate(tab && tab !== "chats" ? `/whatsapp?tab=${tab}` : "/whatsapp");
             }}
           />
         )}

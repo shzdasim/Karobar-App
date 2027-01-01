@@ -2,7 +2,7 @@
 import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
-import { IconSearch as MagnifyingGlassIcon, IconX as XMarkIcon, IconHome as HomeIcon, IconUser as UserIcon, IconBox as CubeIcon, IconBolt as BoltIcon, IconLayoutGrid as Squares2X2Icon, IconTag as TagIcon, IconTruck as TruckIcon, IconUserPlus as UserPlusIcon, IconQrcode as QrCodeIcon, IconFileInvoice as DocumentCurrencyDollarIcon, IconBuildingStore as BuildingStorefrontIcon, IconClipboardList as ClipboardDocumentListIcon, IconClipboardCheck as ClipboardDocumentCheckIcon, IconArrowBackUp as ArrowUturnLeftIcon, IconArrowBackUp as ArrowUturnDownIcon, IconClock as ClockIcon, IconHandStop as HandRaisedIcon, IconArrowsExchange as ArrowsRightLeftIcon, IconShieldExclamation as ShieldExclamationIcon, IconUsers as UsersIcon, IconCash as BanknotesIcon, IconBuildingBank as BuildingLibraryIcon, IconCoin as CurrencyDollarIcon, IconCalculator as CalculatorIcon, IconUsersGroup as UserGroupIcon, IconChartBar as ChartBarIcon, IconFileText as DocumentTextIcon, IconClipboard as ClipboardDocumentIcon, IconSettings as Cog6ToothIcon, IconKey as KeyIcon, IconServer as ServerIcon, IconArrowRight as ArrowRightIcon, IconMessages as ChatBubbleLeftRightIcon, IconShoppingBag as ShoppingBagIcon } from "@tabler/icons-react";
+import { IconSearch as MagnifyingGlassIcon, IconX as XMarkIcon, IconHome as HomeIcon, IconUser as UserIcon, IconBox as CubeIcon, IconBolt as BoltIcon, IconLayoutGrid as Squares2X2Icon, IconTag as TagIcon, IconTruck as TruckIcon, IconUserPlus as UserPlusIcon, IconQrcode as QrCodeIcon, IconFileInvoice as DocumentCurrencyDollarIcon, IconBuildingStore as BuildingStorefrontIcon, IconClipboardList as ClipboardDocumentListIcon, IconClipboardCheck as ClipboardDocumentCheckIcon, IconArrowBackUp as ArrowUturnLeftIcon, IconArrowBackUp as ArrowUturnDownIcon, IconClock as ClockIcon, IconHandStop as HandRaisedIcon, IconArrowsExchange as ArrowsRightLeftIcon, IconShieldExclamation as ShieldExclamationIcon, IconUsers as UsersIcon, IconCash as BanknotesIcon, IconBuildingBank as BuildingLibraryIcon, IconCoin as CurrencyDollarIcon, IconCalculator as CalculatorIcon, IconUsersGroup as UserGroupIcon, IconChartBar as ChartBarIcon, IconFileText as DocumentTextIcon, IconClipboard as ClipboardDocumentIcon, IconSettings as Cog6ToothIcon, IconKey as KeyIcon, IconServer as ServerIcon, IconArrowRight as ArrowRightIcon, IconMessages as ChatBubbleLeftRightIcon, IconMapPin as MapPinIcon, IconRoute as RouteIcon, IconBuilding as BuildingIcon, IconBook as BookOpenIcon, IconInfoCircle as InfoCircleIcon, IconShoppingBag as ShoppingBagIcon } from "@tabler/icons-react";
 import { usePermissions } from "@/api/usePermissions.js";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { useTheme } from "@/context/ThemeContext.jsx";
@@ -12,7 +12,7 @@ export default function PageSearchModal({ isOpen, onClose }) {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const { loading: permsLoading, has } = usePermissions();
-  const { hasWholesale } = useSaleSystem();
+  const { hasWholesale, hasDistribution } = useSaleSystem();
   const { isDark } = useTheme();
 
   const [query, setQuery] = useState("");
@@ -507,40 +507,217 @@ export default function PageSearchModal({ isOpen, onClose }) {
         perm: "report.stock-adjustment.view",
       },
 
-      // Distribution Module 3
-      {
-        name: "Supply / Gatepass",
-        path: "/distribution/supply",
-        section: "Distribution",
-        keywords: "supply gatepass challan delivery builty freight packing load sheet carton backorder",
-        icon: TruckIcon,
-        perm: "gatepass.view",
-      },
-      {
-        name: "Schemes & Rates",
-        path: "/distribution/schemes",
-        section: "Distribution",
-        keywords: "scheme rates bonus buy get free price list rest bonus late discount declaration special rate",
-        icon: TagIcon,
-        perm: "schemes.view",
-      },
+      // Distribution-only pages: searchable exactly when the paid
+      // add-on is enabled (entitled + Distribution/Both mode) — the
+      // same gate as the sidebar and DistributionGuard. In Retail
+      // they never appear (no locked teasers, no bounce to Settings).
+      ...(hasDistribution
+        ? [
+            {
+              name: "Towns, Blocks & Zones",
+              path: "/distribution/towns",
+              section: "Distribution",
+              keywords: "distribution town area route city block zone blocks zones route tree pd2010",
+              icon: MapPinIcon,
+              perm: "distribution.view",
+            },
+            {
+              name: "Salesmen & Routes",
+              path: "/distribution/salesmen",
+              section: "Distribution",
+              keywords: "distribution salesman salesmen supply man route recovery",
+              icon: RouteIcon,
+              perm: "distribution.view",
+            },
+            {
+              name: "Companies (Principals)",
+              path: "/distribution/companies",
+              section: "Distribution",
+              keywords: "distribution company principal manufacturer claim",
+              icon: BuildingIcon,
+              perm: "distribution.view",
+            },
+            {
+              name: "Supply / Gatepass",
+              path: "/distribution/supply",
+              section: "Distribution",
+              keywords: "distribution supply gatepass challan delivery builty freight packing load sheet carton backorder",
+              icon: TruckIcon,
+              perm: "gatepass.view",
+            },
+            {
+              name: "Schemes & Rates",
+              path: "/distribution/schemes",
+              section: "Distribution",
+              keywords: "distribution scheme rates bonus buy get free price list rest bonus late discount declaration special rate",
+              icon: TagIcon,
+              perm: "schemes.view",
+            },
+            {
+              name: "Recovery",
+              path: "/distribution/recovery",
+              section: "Distribution",
+              keywords: "distribution recovery udhar udhaar collection town zone block wise day wise wasooli khata",
+              icon: BanknotesIcon,
+              perm: "recovery.view",
+            },
+            {
+              name: "Company Claims",
+              path: "/distribution/claims",
+              section: "Distribution",
+              keywords: "distribution company claims expiry damage rate difference scheme shortage settlement credit note",
+              icon: DocumentCurrencyDollarIcon,
+              perm: "claims.view",
+            },
+            {
+              name: "Company Ledger",
+              path: "/distribution/company-ledger",
+              section: "Distribution",
+              keywords: "distribution company ledger principal companys payable claims receivable purchase allocation opening balance",
+              icon: BuildingIcon,
+              perm: "distribution.company_ledger",
+            },
+            {
+              name: "Med Reps & Doctors",
+              path: "/distribution/med-reps",
+              section: "Distribution",
+              keywords: "distribution med rep medical rep doctor clinic visit spo commission pmdc samples",
+              icon: UsersIcon,
+              perm: "distribution.medrep.view",
+            },
+            {
+              name: "SPO Orders",
+              path: "/distribution/med-reps?tab=spo",
+              section: "Distribution",
+              keywords: "distribution spo order special promotion convert invoice",
+              icon: ClipboardDocumentListIcon,
+              perm: "distribution.medrep.view",
+            },
+            {
+              name: "Group Reports",
+              path: "/distribution/reports",
+              section: "Distribution",
+              keywords: "distribution group reports sales by town zone block salesman company profit aging compare",
+              icon: ChartBarIcon,
+              perm: "distribution.reports.view",
+            },
+            {
+              name: "Sales Matrix",
+              path: "/distribution/reports/matrix",
+              section: "Distribution",
+              keywords: "distribution sales matrix who buys what stopped buying zero buyer product customer company",
+              icon: ChartBarIcon,
+              perm: "reports.matrix",
+            },
+            {
+              name: "Bonus & Hidden Discount",
+              path: "/distribution/reports/scheme-cost",
+              section: "Distribution",
+              keywords: "distribution bonus hidden discount scheme cost true cost net rate margin rest bonus due",
+              icon: TagIcon,
+              perm: "reports.scheme_cost",
+            },
+            {
+              name: "Period Comparison",
+              path: "/distribution/reports/compare",
+              section: "Distribution",
+              keywords: "distribution period comparison week month quarter growth variance recovery profit",
+              icon: ChartBarIcon,
+              perm: "reports.compare",
+            },
+            {
+              name: "Retail vs Wholesale",
+              path: "/distribution/reports/mode-picture",
+              section: "Distribution",
+              keywords: "retail vs wholesale mode picture split margin due credit bills",
+              icon: ChartBarIcon,
+              perm: "reports.mode_picture",
+            },
+            {
+              name: "Urdu Reports",
+              path: "/distribution/urdu-reports",
+              section: "Distribution",
+              keywords: "distribution urdu reports rtl print sales purchase stock ledger recovery daybook",
+              icon: ChartBarIcon,
+              perm: "printing.urdu_reports",
+            },
+            {
+              name: "Company Excel Formats",
+              path: "/distribution/excel-formats",
+              section: "Distribution",
+              keywords: "distribution company excel formats principal format builder xlsx csv",
+              icon: ChartBarIcon,
+              perm: "distribution.excel_formats",
+            },
+            {
+              name: "Warranty Splitting",
+              path: "/distribution/warranty",
+              section: "Distribution",
+              keywords: "warranty split groups months serial card guarantee",
+              icon: ChartBarIcon,
+              perm: "sales.warranty",
+            },
+            {
+              name: "Cheque Register",
+              path: "/distribution/cheques",
+              section: "Distribution",
+              keywords: "cheque register received deposited cleared bounced deposit slip due",
+              icon: ChartBarIcon,
+              perm: "money.cheques",
+            },
+            {
+              name: "Samples Register",
+              path: "/distribution/samples",
+              section: "Distribution",
+              keywords: "samples register doctor rep company expiry fefo free",
+              icon: ChartBarIcon,
+              perm: "distribution.samples",
+            },
+            {
+              name: "Shift Sales",
+              path: "/distribution/shifts",
+              section: "Distribution",
+              keywords: "shift sales float counted variance z report counter",
+              icon: ChartBarIcon,
+              perm: "money.shifts",
+            },
+            {
+              name: "Invoice Book Serials",
+              path: "/distribution/invoice-books",
+              section: "Distribution",
+              keywords: "invoice book serials missing gap audit cancelled duplicate",
+              icon: ChartBarIcon,
+              perm: "sales.invoice_books",
+            },
+            {
+              name: "Principal Excel Pack",
+              path: "/distribution/excel-pack",
+              section: "Distribution",
+              keywords: "distribution principal excel pack company xlsx monthly report summary sales stock expiry claims",
+              icon: ChartBarIcon,
+              perm: "excel_pack.view",
+            },
+            {
+              name: "Start Empty",
+              path: "/distribution/start-empty",
+              section: "Distribution",
+              keywords: "distribution start empty trial setup wizard go live checklist your data",
+              icon: ClipboardDocumentCheckIcon,
+              perm: "distribution.view",
+            },
+          ]
+        : []),
 
-      // Distribution Module 4
+      // Both-modes distribution pages (retail-available by design,
+      // matching their route guards): period close, Urdu printing,
+      // day book, dead stock, help & training.
       {
         name: "Period Close",
         path: "/distribution/period-close",
         section: "Finance & Ledgers",
         keywords: "period close month close year close lock locked opening balance unlock",
         icon: ClockIcon,
-        perm: "period.view",
-      },
-      {
-        name: "Principal Excel Pack",
-        path: "/distribution/excel-pack",
-        section: "Finance & Ledgers",
-        keywords: "principal excel pack company xlsx monthly report summary sales stock expiry claims",
-        icon: ChartBarIcon,
-        perm: "excel_pack.view",
+        permAny: ["period.view", "account.view"],
       },
       {
         name: "Urdu Printing",
@@ -548,33 +725,7 @@ export default function PageSearchModal({ isOpen, onClose }) {
         section: "Finance & Ledgers",
         keywords: "urdu printing invoice bill recovery ledger stock print language nastaliq",
         icon: DocumentTextIcon,
-        perm: "urdu_print.view",
-      },
-
-      // Distribution Module 2
-      {
-        name: "Company Claims",
-        path: "/distribution/claims",
-        section: "Distribution",
-        keywords: "company claims expiry damage rate difference scheme shortage settlement credit note",
-        icon: DocumentCurrencyDollarIcon,
-        perm: "claims.view",
-      },
-      {
-        name: "Recovery",
-        path: "/distribution/recovery",
-        section: "Distribution",
-        keywords: "recovery udhar udhaar collection town wise day wise wasooli",
-        icon: BanknotesIcon,
-        perm: "recovery.view",
-      },
-      {
-        name: "Group Reports",
-        path: "/distribution/reports",
-        section: "Distribution",
-        keywords: "group reports sales by town salesman company profit aging compare",
-        icon: ChartBarIcon,
-        perm: "distribution.reports.view",
+        permAny: ["urdu_print.view", "setting.view"],
       },
       {
         name: "Day Book & Cash Book",
@@ -591,6 +742,14 @@ export default function PageSearchModal({ isOpen, onClose }) {
         keywords: "dead stock slow stock not selling sleeping stock",
         icon: CubeIcon,
         perm: "dead-stock.view",
+      },
+      {
+        name: "Help & Training",
+        path: "/distribution/help",
+        section: "System",
+        keywords: "help training manual urdu help guide about version update",
+        icon: BookOpenIcon,
+        permAny: ["sale-invoice.view", "distribution.view", "setting.view"],
       },
 
       // Tools
@@ -626,6 +785,14 @@ export default function PageSearchModal({ isOpen, onClose }) {
         section: "System",
         keywords: "configuration preferences theme store settings",
         icon: Cog6ToothIcon,
+        perm: "setting.view",
+      },
+      {
+        name: "About & Updates",
+        path: "/settings?tab=user-manual",
+        section: "System",
+        keywords: "about version check for updates update app version help",
+        icon: InfoCircleIcon,
         perm: "setting.view",
       },
       {
@@ -669,7 +836,7 @@ export default function PageSearchModal({ isOpen, onClose }) {
         perm: "backup.view",
       },
     ],
-    [hasWholesale]
+    [hasWholesale, hasDistribution]
   );
 
   // Filter pages by user permissions

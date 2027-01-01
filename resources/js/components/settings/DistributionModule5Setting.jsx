@@ -25,7 +25,7 @@ export default function DistributionModule5Setting({ form, setForm, disableInput
               Add-on status, trial and licence key live in{" "}
               <Link className="underline font-medium" to="/settings?tab=license">
                 Settings → License
-              </Link>. Trial is 30 days with your own data in an empty shop —
+              </Link>. Trial is 30 days with your own data and no sample data —
               nothing is pre-loaded, ever.
             </p>
           </div>

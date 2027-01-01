@@ -145,6 +145,39 @@ export function evaluateTradeScheme(item, activeSchemes = [], productObj = null,
         }
       }
     }
+  } else if (
+    sortedSlabs.length === 1 &&
+    (sortedSlabs[0].max_qty === null ||
+      sortedSlabs[0].max_qty === undefined ||
+      sortedSlabs[0].max_qty === "") &&
+    Number(sortedSlabs[0].min_qty) > 0
+  ) {
+    // A single open-ended slab is "10 + 1": it repeats per multiple
+    // (qty 100 earns 10), exactly like a ratio — awarding it once gave
+    // bonus 1 at qty 100. Mirrors server invoiceCalc resolveAutoTradeBonus.
+    const slab = sortedSlabs[0];
+    const minQ = Number(slab.min_qty || 0);
+    const awarded = Number(slab.bonus_qty || 0);
+    const bonusProdPackSize = Math.max(
+      1,
+      Number(slab?.bonus_product?.pack_size || packSize)
+    );
+    const evalQty = bonusType === "pack" ? purchasedPacks : totalUnits;
+    const multiplier = Math.floor((evalQty + 1e-9) / minQ);
+    if (multiplier > 0 && awarded > 0) {
+      if (bonusType === "pack") {
+        packBonus = Number((multiplier * awarded).toFixed(2));
+        unitBonus = Math.round(packBonus * bonusProdPackSize);
+      } else {
+        unitBonus = Math.round(multiplier * awarded);
+        packBonus =
+          bonusProdPackSize > 0
+            ? Number((unitBonus / bonusProdPackSize).toFixed(2))
+            : 0;
+      }
+      bonusUnits = unitBonus;
+      matchedSlab = slab;
+    }
   } else {
     // Tiered slabs (in packs when bonus_type === 'pack', else units):
     // the single bracket the quantity falls into wins.
