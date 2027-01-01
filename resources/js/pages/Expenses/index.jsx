@@ -355,7 +355,11 @@ export default function ExpensesIndex() {
     setReceiptFile(null);
     setRemoveReceipt(false);
     setForm({
-      expense_category_id: categories[0]?.id ? String(categories[0].id) : "",
+      // No default category: categories[0] is just the first
+      // alphabetically (in PD2010 data that can be a person's name),
+      // and expenses were silently booked under it. The operator
+      // must pick the category explicitly.
+      expense_category_id: "",
       amount: "",
       date: new Date().toISOString().slice(0, 10),
       payment_method: "cash",

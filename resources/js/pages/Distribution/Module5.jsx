@@ -90,7 +90,7 @@ export function DistributionAddonCard({ onChanged } = {}) {
     setBusy(true);
     try {
       await axios.post(`${API}/trial/start`, { business_mode: "both" });
-      toast.success("Trial started — your empty shop, your own data only.");
+      toast.success("Trial started — no sample data, your own data only.");
       await reload(); onChanged?.();
       window.dispatchEvent(new Event("settingsChanged"));
     } catch (e) { toast.error(errMsg(e, "Could not start trial")); }
@@ -204,8 +204,9 @@ export function DistributionAddonCard({ onChanged } = {}) {
       </div>
       {s === "not_included" && (
         <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-          Trial starts in an empty shop — you enter or import your own towns,
-          salesmen, companies, customers, products and opening balances.
+          Trial starts with no sample data — only the Walk-In counter
+          default exists. You enter or import your own towns, salesmen,
+          companies, customers, products and opening balances.
           Nothing fake to delete. Price is confirmed on WhatsApp, never charged here.
         </p>
       )}
@@ -224,7 +225,7 @@ export function DistributionAddonBanner() {
   if (s === "trial") {
     return (
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#0e7490] px-4 py-2 text-sm font-semibold text-white">
-        <span>TRIAL — YOUR OWN DATA ONLY · Empty shop, nothing pre-loaded · {trialDayText(status.trial)} · Buying keeps this same data</span>
+        <span>TRIAL — YOUR OWN DATA ONLY · No sample data pre-loaded · {trialDayText(status.trial)} · Buying keeps this same data</span>
         <Link className="underline" to="/distribution/start-empty">Start Empty checklist</Link>
       </div>
     );
@@ -266,18 +267,19 @@ export function StartEmptyPage() {
     <div className="mx-auto max-w-6xl p-4">
       {status?.status === "trial" && (
         <div className="mb-4 rounded-lg bg-[#0e7490] px-4 py-2 text-center text-sm font-bold text-white">
-          TRIAL — YOUR OWN DATA ONLY · Empty shop, nothing pre-loaded · {trialDayText(status.trial)} · Buying keeps this same data
+          TRIAL — YOUR OWN DATA ONLY · No sample data pre-loaded · {trialDayText(status.trial)} · Buying keeps this same data
         </div>
       )}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Start Empty — Your Data Only</h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Your real shop. Everything here is data you entered or imported — Karobar loaded nothing for you.
+            Your real shop. Everything here is data you entered or imported — Karobar
+            loaded no sample data for you (only the Walk-In counter default exists).
           </p>
         </div>
         <div className="flex gap-2">
-          <Link className={btn} to="/imports"><UploadIcon className="w-4 h-4" /> Import My Data (Excel / Old Software)</Link>
+          <Link className={btn} to="/settings?tab=backup"><UploadIcon className="w-4 h-4" /> Import My Data (Excel / Old Software)</Link>
           <Link className={btnPrimary} to="/distribution/setup"><ChecklistIcon className="w-4 h-4" /> Setup Checklist</Link>
         </div>
       </div>
@@ -332,7 +334,7 @@ export function StartEmptyPage() {
         <table className="mt-2 w-full text-sm">
           <tbody>
             {[
-              ["Nothing pre-loaded, ever", "No sample data in the product, installer or trial. Empty lists, Add buttons, wizard guidance, import of your own data."],
+              ["No sample data pre-loaded, ever", "No sample data in the product, installer or trial — only the necessary Walk-In counter default. Empty lists, Add buttons, wizard guidance, import of your own data."],
               ["Trial expiry = read-only + export", "After day 30 you can still view, print and export everything you entered. Nothing is deleted or held hostage."],
               ["Buying keeps the same data", "Licence key switches the same shop to paid. No reset, no copying, no re-entry."],
               ["No reset button", "There is no sample data to reset to — your entries are real working data from day one."],
@@ -422,7 +424,7 @@ export function SetupWizardPage() {
         <p className="mt-3 text-sm text-slate-500 dark:text-slate-400">
           Your data so far: {data.counts.towns} towns · {data.counts.salesmen} salesmen ·{" "}
           {data.counts.companies} companies · {data.counts.customers} customers ·{" "}
-          {data.counts.products} products. Pre-loaded sample data: none.
+          {data.counts.products} products. Pre-loaded sample data: none (Walk-In counter default only).
         </p>
         <div className="mt-4 flex flex-wrap gap-2">
           <Link className={btnPrimary} to={STEP_LINKS[step.id][0]}>{STEP_LINKS[step.id][1]}</Link>
