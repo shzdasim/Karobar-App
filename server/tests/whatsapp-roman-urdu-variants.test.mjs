@@ -31,11 +31,14 @@ import { generateCandidates, RULES } from './whatsapp-roman-urdu-variant-generat
 // SQLITE_PATH once, at load. Requiring a service first would pin the
 // pool to the default server/karobar.sqlite (an empty 4 KB file) and
 // every catalogue query would fail with "no such table: products".
+import { prepareCatalogueDb } from './helpers/syntheticCatalogue.mjs';
 const SOURCE_DB = path.join(os.homedir(), 'workspace', 'karobar-test-report', 'sqlite', 'karobar-real-num.sqlite');
 const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-lexicon-variants-'));
 const SQLITE_PATH = path.join(scratchDir, 'karobar.sqlite');
-if (!fs.existsSync(SOURCE_DB)) throw new Error(`test DB copy missing: ${SOURCE_DB}`);
-fs.copyFileSync(SOURCE_DB, SQLITE_PATH);
+// Real test-DB copy when present; synthetic catalogue otherwise
+// (helpers/syntheticCatalogue.mjs) — never a load-time throw.
+const { synthetic: SYNTHETIC_CATALOGUE } = prepareCatalogueDb(
+  { sourceDb: SOURCE_DB, sqlitePath: SQLITE_PATH, scratchDir });
 
 process.env.DB_DRIVER = 'sqlite';
 process.env.SQLITE_PATH = SQLITE_PATH;
@@ -185,7 +188,11 @@ test('(B2.2-RU P1) review: headline rejections are recorded with the right reaso
 // 2. Catalogue collisions — live check against the current catalogue
 // ---------------------------------------------------------------------------
 
-test('(B2.2-RU P1) catalogue: every collision is recorded with a resolution, and the recorded set equals the live set', async () => {
+test('(B2.2-RU P1) catalogue: every collision is recorded with a resolution, and the recorded set equals the live set', async (t) => {
+  // The collision audit is against the REAL 10k+ catalogue + review
+  // file counts; a synthetic catalogue cannot prove it. Skip clearly
+  // when the real test-DB copy is absent (offline tests still run).
+  if (SYNTHETIC_CATALOGUE) return t.skip('real catalogue copy missing — collision audit needs karobar-real-num.sqlite');
   const [rows] = await pool.query('SELECT name FROM products');
   assert.ok(rows.length > 10000, `expected the real catalogue, got ${rows.length} products`);
   const tokens = catalogueTokens(rows);
@@ -275,7 +282,8 @@ const COLLIDING_NAMES = [
   'TISSUE BOX (40)',
 ];
 
-test('(B2.2-RU P1) product identity: catalogue names containing lexicon words still match exactly as before', async () => {
+test('(B2.2-RU P1) product identity: catalogue names containing lexicon words still match exactly as before', async (t) => {
+  if (SYNTHETIC_CATALOGUE) return t.skip('real catalogue copy missing — colliding names live in karobar-real-num.sqlite');
   const [rows] = await pool.query('SELECT id, name FROM products');
   for (const name of COLLIDING_NAMES) {
     const matches = rows.filter((r) => normalizeInquiry(r.name) === normalizeInquiry(name));

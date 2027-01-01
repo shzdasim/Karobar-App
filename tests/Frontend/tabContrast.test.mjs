@@ -81,7 +81,9 @@ test("every hub/page tab bar uses the shared contract", () => {
     "resources/js/components/PrintPopup.jsx",
     "resources/js/pages/SaleInvoice/SaleInvoiceRetailForm.jsx",
     "resources/js/pages/SaleInvoice/SaleInvoiceWholesaleForm.jsx",
-    "resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx",
+    // PurchaseInvoiceForm.jsx is a Tax/Legacy wrapper; both real forms.
+    "resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormTax.jsx",
+    "resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormLegacy.jsx",
   ]) {
     assert.ok(read(rel).includes("karobar-tab"), `${rel} migrated`);
   }

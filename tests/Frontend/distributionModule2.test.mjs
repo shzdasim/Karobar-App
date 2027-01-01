@@ -74,12 +74,15 @@ test('claim types: defaults + editable parsing', () => {
 test('settings: Distribution tab holds 11 Module 2 fields exactly once; defaults approved', () => {
   const tab = SETTINGS_TABS.find((t) => t.id === 'distribution');
   assert.ok(tab, 'distribution tab exists');
-  // Module 3 added 13, Module 4 added 7, Module 5 added 3 fields.
-  assert.deepEqual([...tab.fields].sort(),
-    [...DISTRIBUTION_MODULE2_SETTINGS_FIELDS,
-     ...DISTRIBUTION_MODULE3_SETTINGS_FIELDS,
-     ...DISTRIBUTION_MODULE4_SETTINGS_FIELDS.slice(0, 7),
-     ...DISTRIBUTION_MODULE5_SETTINGS_FIELDS].sort());
+  // Modules 3-5, Company Ledger, Block & Zone, Med Rep and Modules
+  // 8-14 legitimately added fields to the same tab (51 total) — the
+  // Module 2 contract is: its 11 fields present exactly once, no
+  // duplicates anywhere on the tab (full-test A-10 stale exact-set).
+  assert.equal(tab.fields.length, 51);
+  assert.equal(new Set(tab.fields).size, tab.fields.length, 'no field twice on tab');
+  for (const f of DISTRIBUTION_MODULE2_SETTINGS_FIELDS) {
+    assert.equal(tab.fields.filter((x) => x === f).length, 1, `${f} on tab once`);
+  }
   const grouped = Object.values(SETTINGS_FIELD_GROUPS).flat();
   for (const f of DISTRIBUTION_MODULE2_SETTINGS_FIELDS) {
     assert.equal(grouped.filter((x) => x === f).length, 1, `${f} grouped once`);

@@ -81,31 +81,39 @@ test('outbound delivery states label distinctly, read stands out', () => {
 test('Topbar unread poll is 10s (WHATSAPP_POLL_MS = 10000)', () => {
   const src = readSrc('resources/js/hooks/useWhatsAppUnread.js');
   assert.match(src, /WHATSAPP_POLL_MS\s*=\s*10000/);
-  assert.match(src, /setInterval\(run,\s*POLL_MS\)/);
+  // Perf Batch 5: one leader tab polls at POLL_MS (10s visible / 30s
+  // hidden heartbeat), followers receive the result — cadence unchanged.
+  assert.match(src, /startLeaderPoll\(fetchUnread, POLL_MS,/);
+  assert.match(src, /hiddenIntervalMs: WHATSAPP_POLL_HIDDEN_MS/);
+  assert.match(src, /WHATSAPP_POLL_HIDDEN_MS\s*=\s*30000/);
   assert.doesNotMatch(src, /60000/);
 });
 
 // --- (b) No duplicate polling loops ---------------------------------------
 
 test('one polling loop per owner, no second WhatsApp poll anywhere', () => {
+  // Count every poll starter per owner (raw interval, visibility
+  // poll, leader poll) so a second loop in any form fails.
+  const starters = /\b(?:setInterval|startLeaderPoll|startVisibilityPoll)\(/g;
   const hook = readSrc('resources/js/hooks/useWhatsAppUnread.js');
-  assert.equal(count(hook, /setInterval\(/g), 1, 'hook: exactly one interval');
-  assert.match(hook, /clearInterval\(timer\)/);
+  assert.equal(count(hook, starters), 1, 'hook: exactly one polling loop');
+  assert.match(hook, /poller\.stop\(\)/);
   assert.match(hook, /removeEventListener\("whatsapp-unread-changed"/);
 
   const inbox = readSrc('resources/js/components/WhatsAppInbox.jsx');
-  assert.equal(count(inbox, /setInterval\(/g), 1, 'inbox: exactly one interval (10s)');
-  assert.match(inbox, /setInterval\(\(\) => \{[\s\S]*?\}, 10000\)/);
-  assert.match(inbox, /clearInterval\(timer\)/);
+  assert.equal(count(inbox, starters), 1, 'inbox: exactly one polling loop (10s)');
+  assert.match(inbox, /startVisibilityPoll\(\(\) => \{[\s\S]*?\}, 10000\)/);
+  assert.match(inbox, /stopPoll\(\)/);
 
   // The sidebar must not poll at all (the Topbar owns the one poll).
   const sidebar = readSrc('resources/js/utils/navigation.js');
-  assert.equal(count(sidebar, /setInterval\(/g), 0, 'sidebar: no polling loop');
+  assert.equal(count(sidebar, starters), 0, 'sidebar: no polling loop');
 
   // The Topbar keeps only its pre-existing 30s low-stock/demands/expiry
   // poll; the WhatsApp poll lives in the hook, called exactly once.
   const topbar = readSrc('resources/js/components/Topbar.jsx');
-  assert.equal(count(topbar, /setInterval\(/g), 1, 'topbar: only the pre-existing notifications poll');
+  assert.equal(count(topbar, starters), 1, 'topbar: only the pre-existing notifications poll');
+  assert.match(topbar, /startVisibilityPoll\([\s\S]*?, 30000\)/);
   assert.equal(count(topbar, /useWhatsAppUnread\(\{/g), 1, 'hook called once');
 });
 
@@ -191,8 +199,12 @@ test('popup renders the shared inbox in compact mode; page uses the same compone
   // "Syncing chats…" to "Synced …" without a manual Refresh. That is a
   // status poll, not a second inbox poll: exactly one interval, and it
   // calls fetchAgentStatus, nothing inbox-shaped.)
-  assert.equal((page.match(/setInterval\(/g) || []).length, 1, 'page has exactly one interval (status)');
-  assert.match(page, /setInterval\(fetchAgentStatus, 10000\)/);
+  assert.equal(
+    (page.match(/\b(?:setInterval|startLeaderPoll|startVisibilityPoll)\(/g) || []).length,
+    1,
+    'page has exactly one polling loop (status)'
+  );
+  assert.match(page, /startVisibilityPoll\(fetchAgentStatus, 10000\)/);
 });
 
 // --- (b) Sidebar entry returns, opening the full page -----------------------

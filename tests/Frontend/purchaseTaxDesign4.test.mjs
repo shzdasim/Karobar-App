@@ -37,7 +37,7 @@ test('mock rows: goods/tax split and TOTAL match design 4', () => {
   assert.equal(footer.total_amount, 90841.38);
 });
 
-test('claimable GST, Adv and WHT stay out of avg cost and margin', () => {
+test('claimable GST/WHT stay out of avg cost; Adv deducted once in margin only', () => {
   const base = {
     pack_size: 10, pack_quantity: 10, unit_quantity: 100,
     pack_purchase_price: 1000, unit_purchase_price: 100,
@@ -48,7 +48,7 @@ test('claimable GST, Adv and WHT stay out of avg cost and margin', () => {
   const notClaimable = recalcItem({ ...base, gst_claimable: 0 });
   // landed = 10000 + 1800 + 400 + 1000 = 13200 over 100 units
   assert.equal(notClaimable.avg_price, 132);
-  assert.equal(notClaimable.margin, 34);
+  assert.equal(notClaimable.margin, 33.75); // (200 - (132 + 0.5 Adv)) / 200
   // payable = 10000 + 1800 + 400 + 50 + 1000 - 200
   assert.equal(notClaimable.sub_total, 13050);
   assert.equal(notClaimable.wht_amount, 200);
@@ -56,7 +56,7 @@ test('claimable GST, Adv and WHT stay out of avg cost and margin', () => {
   const claimable = recalcItem({ ...base, gst_claimable: 1 });
   // claimable GST leaves cost: landed = 10000 + 400 + 1000
   assert.equal(claimable.avg_price, 114);
-  assert.equal(claimable.margin, 43);
+  assert.equal(claimable.margin, 42.75); // (200 - (114 + 0.5 Adv)) / 200
   assert.equal(claimable.sub_total, 13050); // payable unchanged
 });
 
@@ -127,13 +127,13 @@ test('product profile auto-fill, Custom diff and sale chip', () => {
 });
 
 test('purchase form wires Design 4: Add Row/Insert, tax zone, footer split, remember', () => {
-  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx');
+  const form = read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormTax.jsx');
   assert.match(form, /＋ Add Row/);
   assert.match(form, /addRowAndFocusProduct/);
   assert.match(form, /e\.key === "Insert"/);
   assert.match(form, /e\.key === "F6"/);
   assert.match(form, /\["1", "2", "3", "4", "5"\]/);
-  assert.match(form, /MAIN_FIELDS = \[/);
+  assert.match(form, /UNIT_FIELDS = \[/); // renamed from MAIN_FIELDS
   assert.match(form, /Tax % — this product/);
   assert.match(form, /purchase-tax-custom-row/);
   assert.match(form, /karobar_purchase_tax_columns/);

@@ -14,11 +14,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { prepareCatalogueDb } from './helpers/syntheticCatalogue.mjs';
 const SOURCE_DB = path.join(os.homedir(), 'workspace', 'karobar-test-report', 'sqlite', 'karobar-real.sqlite');
 const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-match-'));
 const SQLITE_PATH = path.join(scratchDir, 'karobar.sqlite');
-if (!fs.existsSync(SOURCE_DB)) throw new Error(`test DB copy missing: ${SOURCE_DB}`);
-fs.copyFileSync(SOURCE_DB, SQLITE_PATH);
+// Real test-DB copy when present; synthetic catalogue otherwise
+// (helpers/syntheticCatalogue.mjs) — never a load-time throw.
+const { synthetic: SYNTHETIC_CATALOGUE } = prepareCatalogueDb(
+  { sourceDb: SOURCE_DB, sqlitePath: SQLITE_PATH, scratchDir });
 
 process.env.DB_DRIVER = 'sqlite';
 process.env.SQLITE_PATH = SQLITE_PATH;

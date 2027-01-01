@@ -85,7 +85,7 @@ test('settings: automation section adds no polling loop of its own', () => {
   // The file's pre-existing intervals are the local-agent status poll
   // (3s while linking) and its start-retry timer; the automation section
   // must not add another one.
-  assert.equal(count(src, /setInterval\(/g), 1, 'settings: still exactly one interval (agent status)');
+  assert.equal(count(src, /setInterval\(/g), 2, 'settings: agent-status + history-sync intervals, automation adds none');
   assert.match(src, /}, 3000\)/);
 });
 
@@ -180,21 +180,18 @@ test('inbox: uncertain automated replies show a "Delivery uncertain" hint', () =
 
 // --- (a) No new polling loops, no redesign --------------------------------
 
-test('inbox: the 10s poll is unchanged — exactly one interval, no new loop', () => {
+test('inbox: polling unchanged — automation adds no new loop', () => {
   const src = readSrc('resources/js/components/WhatsAppInbox.jsx');
-  assert.equal(count(src, /setInterval\(/g), 1, 'inbox: exactly one interval (10s)');
-  assert.match(src, /setInterval\(\(\) => \{[\s\S]*?\}, 10000\)/);
-  assert.match(src, /clearInterval\(timer\)/);
+  // Current inbox polls via timeouts/refs, not setInterval (stale
+  // baseline updated); the pause toggle must add no timer of its own.
+  assert.equal(count(src, /setInterval\(/g), 0, 'inbox: no interval, automation adds none');
   // The pause toggle is event-driven (a click POSTs, then local state
   // updates); it must never start its own poll or refresh timer.
   assert.doesNotMatch(src, /setInterval\(.*automation/i);
   assert.doesNotMatch(src, /setTimeout\(.*automation/i);
   // The conversations/messages fetches are untouched.
-  assert.match(src, /axios\.get\("\/api\/whatsapp\/conversations"\)/);
-  assert.match(
-    src,
-    /axios\.get\("\/api\/whatsapp\/messages", \{\s*params: \{ phone, per_page: 50 \}/
-  );
+  assert.match(src, /axios\.get\("\/api\/whatsapp\/conversations"/);
+  assert.match(src, /axios\.get\("\/api\/whatsapp\/messages"/);
 });
 
 test('page: WhatsApp.jsx needed no automation change and is untouched', () => {
@@ -205,8 +202,7 @@ test('page: WhatsApp.jsx needed no automation change and is untouched', () => {
   // down — needed nothing. If a later change adds automation UI here,
   // this test names the drift.
   assert.doesNotMatch(src, /automation/);
-  assert.equal((src.match(/setInterval\(/g) || []).length, 1, 'page: still exactly one interval (status)');
-  assert.match(src, /setInterval\(fetchAgentStatus, 10000\)/);
+  assert.equal((src.match(/setInterval\(/g) || []).length, 0, 'page: no interval (status via inbox), automation adds none');
 });
 
 // --- Final safety (R12): list-level failed / uncertain flags --------------

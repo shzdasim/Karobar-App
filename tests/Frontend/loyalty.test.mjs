@@ -134,7 +134,11 @@ test('barcode POS: redeem reduces payable, total_receive stays money', () => {
   const pos = read('resources/js/pages/SaleInvoice/BarcodePos.jsx');
   assert.match(pos, /<LoyaltyRedeem/);
   assert.match(pos, /loyalty_redeem_points: totals\.loyaltyPoints > 0 \? totals\.loyaltyPoints : undefined/);
-  assert.match(pos, /netPayableAfterCredit = Math\.max\(0, grandTotal - creditApplied - loyaltyRedeemAmount\)/);
+  // Insurance split: loyalty/credit pay the patient share only
+  // (patientAmount == grandTotal when no policy is selected).
+  assert.match(pos, /patient_amount: grandTotal/);
+  assert.match(pos, /billTotal: patientAmount/);
+  assert.match(pos, /netPayableAfterCredit = Math\.max\(0, patientAmount - creditApplied - loyaltyRedeemAmount\)/);
   assert.match(pos, /total_receive: totalReceive/);
   assert.match(pos, /data\?\.loyalty/);
   // Split / walk-in due checks count the redeem value toward the bill.
@@ -148,12 +152,20 @@ for (const [file, label] of [
   test(`${label} form: redeem box, due reduced, money-only total_receive`, () => {
     const src = read(file);
     assert.match(src, /<LoyaltyRedeem/);
-    assert.match(src, /payableAfterLoyalty = Math\.max\(0, billTotal - loyaltyRedeemAmount\)/);
+    // Insurance split: loyalty pays the patient share only
+    // (patientAmount == billTotal when no policy is selected), and
+    // every total_receive recalc goes through moneyDueForTotal so the
+    // insurer share can never leak back into money received.
+    assert.match(src, /patient_amount: billTotal/);
+    assert.match(src, /billTotal: patientAmount/);
+    assert.match(src, /payableAfterLoyalty = Math\.max\(0, patientAmount - loyaltyRedeemAmount\)/);
+    assert.match(src, /const moneyDueForTotal = \(totalNum, loyaltyAmt = loyaltyRedeemAmount\) =>/);
+    assert.doesNotMatch(src, /total_receive[^\n]*Math\.round\(Number\((?:next|updated|afterFooter)\.total/);
     assert.match(src, /remainingDue = Math\.max\(0, payableAfterLoyalty - Math\.round\(Number\(form\.total_receive/);
     assert.match(src, /loyalty_redeem_points: loyaltySubmitPoints > 0 \? loyaltySubmitPoints : undefined/);
     // Debit total_receive sent is bill minus redeem value (money only).
     assert.match(src, /total_receive: form\.invoice_type !== "credit" \? String\(recvNum\) : form\.total_receive/);
-    assert.match(src, /Math\.max\(0, totalNum - loyaltySubmitAmount\)/);
+    assert.match(src, /Math\.max\(0, submitSplit\.patient_amount - loyaltySubmitAmount\)/);
     // No redemption when editing an existing invoice.
     assert.match(src, /saleId \|\| isWalkInCustomerName/);
     assert.match(src, /\{!saleId && \(/);
