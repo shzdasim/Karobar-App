@@ -172,17 +172,15 @@ export default function BarcodePos() {
   useEffect(() => {
     (async () => {
       try {
-        const { data } = await axios.get("/api/customers/search", { params: { limit: 50 } });
+        const { data } = await axios.get("/api/customers/search", { params: { q: "Walk-In", limit: 50 } });
         const list = Array.isArray(data) ? data : data.data || [];
 
-        // Auto-select Walk-in customer as default
-        const walkIn = list.find((c) => (c.name || "").toUpperCase().includes("WALK-IN"));
+        // Auto-select Walk-in customer as default — only Walk-In,
+        // never the first named customer in the list.
+        const walkIn = list.find((c) => /walk[\s\-_]*in/i.test(String(c.name || "")));
         if (walkIn) {
           setSelectedCustomerId(walkIn.id);
           setSelectedCustomer(walkIn);
-        } else if (list.length > 0) {
-          setSelectedCustomerId(list[0].id);
-          setSelectedCustomer(list[0]);
         }
       } catch (_) {}
     })();

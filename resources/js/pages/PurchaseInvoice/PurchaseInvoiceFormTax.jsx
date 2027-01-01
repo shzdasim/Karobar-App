@@ -17,6 +17,8 @@ import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import SupplierSearch from "../../components/SupplierSearch.jsx";
+import CompanyAllocationSection, { useCompanyOnPurchaseMode } from "@/components/distribution/CompanyAllocationSection.jsx";
+import { companyAllocationGate } from "@/utils/companyLedger.js";
 import useRowDragAndDrop from "./useRowDragAndDrop.jsx";
 import useVirtualRows from "@/hooks/useVirtualRows.js";
 import { useInvoiceDraft } from "@/hooks/useInvoiceDraft.js";
@@ -724,6 +726,8 @@ const PurchaseInvoiceRow = memo(function PurchaseInvoiceRow({
 export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, initialData }) {
   const formArrowRef = useFormArrowNavigation(); // header fields only; grid/pickers keep their arrows
   const { hasWholesale, loading: saleSystemLoading, advanceTax: advanceTaxSettings, purchaseTaxFields } = useSaleSystem();
+  const { hasDistribution } = useSaleSystem();
+  const companyOnPurchaseMode = useCompanyOnPurchaseMode();
   // Currency prefix from Settings (General > Currency Symbol), never
   // hardcoded: tax amount cells, footer TOTAL and supplier-credit
   // amounts all follow it, including before/after placement.
@@ -741,7 +745,7 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
     return item._rowKey;
   };
   const [form, setForm] = useState({
-    invoice_type: "debit", // "debit" = pay now, "credit" = pay later
+    invoice_type: "credit", // safe default: "credit" = supplier payable, "debit" = paid now in full
     supplier_id: "",
     posted_number: "", // (auto on save, stays empty until saved)
     posted_date: new Date().toISOString().split("T")[0],
@@ -759,6 +763,7 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
     total_paid: "",
     payment_method: "cash",
     account_id: null,
+    company_allocations: [],
     items: [blankPurchaseItem("pi-row-0")],
   });
   const invoiceErrors = useInvoiceErrors(form.items);
@@ -940,7 +945,7 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
     setArrangement('original');
     setDisplayOrder([]);
     setForm({
-      invoice_type: "debit",
+      invoice_type: "credit",
       supplier_id: "",
       posted_number: "",
       posted_date: new Date().toISOString().split("T")[0],
@@ -956,6 +961,8 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
       total_paid: "",
       payment_method: "cash",
       account_id: null,
+    company_allocations: [],
+      company_allocations: [],
       advance_tax_amount: "",
       advance_tax_cpr_no: "",
       items: [blankPurchaseItem(`pi-row-${nextRowKeyRef.current++}`)],
@@ -1337,6 +1344,9 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
           }
         }
       } else {
+        // Debit = paid now in full: no supplier payable is created,
+        // so nothing can be allocated/paid later against this bill.
+        toast("Debit: paid now in full — no supplier payable will be created. Use Credit if any amount is still owed.", { icon: "⚠️" });
         // Debit - reset touched and auto-fill total_paid with total amount
         setPaidTouched(false);
         next.total_paid = next.total_amount ?? "";
@@ -2230,6 +2240,20 @@ if (container instanceof HTMLElement) {
       return;
     }
 
+    // Company (Principal) split — Distribution only. Enforce blocks
+    // an incomplete split; Warn reminds and saves; retail never blocks.
+    const companyGate = companyAllocationGate({
+      hasDistribution,
+      mode: companyOnPurchaseMode,
+      totalAmount,
+      allocations: form.company_allocations || [],
+    });
+    if (companyGate.block) {
+      invoiceErrors.showMessage(companyGate.message);
+      return;
+    }
+    if (companyGate.warn) toast(companyGate.message, { icon: "⚠️" });
+
     // 3) Validate batch & expiry requirements and batch uniqueness per product
     const seenProductBatches = new Set();
     for (let i = 0; i < form.items.length; i++) {
@@ -2313,6 +2337,7 @@ if (container instanceof HTMLElement) {
       // Final guard: keep linked if user never changed it (for debit invoices only)
       const payload = {
         ...form,
+        company_allocations: companyGate.state.rows,
         total_paid: (paidTouched || form.invoice_type === "credit")
           ? (form.total_paid === "" || form.total_paid == null ? 0 : form.total_paid)
           : (form.total_amount ?? 0),
@@ -2957,6 +2982,14 @@ if (container instanceof HTMLElement) {
           )}
         </div>
       </div>
+
+      {/* Company (Principal) split — Distribution/Both only, retail never sees it */}
+      <CompanyAllocationSection
+        allocations={form.company_allocations || []}
+        onChange={(company_allocations) => setForm((prev) => ({ ...prev, company_allocations }))}
+        totalAmount={form.total_amount || 0}
+        mode={companyOnPurchaseMode}
+      />
 
       {/* ---- Combined Compact Line Items & Arrangement Bar ---- */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-1 border-b border-gray-200 dark:border-slate-600 text-[11px]">

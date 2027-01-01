@@ -405,10 +405,11 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
 
   const getDefaultCustomerId = (list = customersRef.current || customers) => {
     if (!Array.isArray(list) || list.length === 0) return "";
+    // Only Walk-In is a safe default. Never fall back to the lowest-id
+    // named customer: that bills counter sales to a real person when
+    // the Walk-In row is missing from the loaded list.
     const walkIn = list.find((c) => /walk[\s\-_]*in/i.test(String(c?.name || "")));
-    if (walkIn?.id) return walkIn.id;
-    const sorted = [...list].sort((a, b) => (a?.id ?? 0) - (b?.id ?? 0));
-    return sorted[0]?.id || "";
+    return walkIn?.id || "";
   };
 
   const WALK_IN_CREDIT_ERROR =
@@ -888,7 +889,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     setLoyaltyRedeemPoints(pts);
     if (form.invoice_type !== "credit") {
       const amt = loyaltyRedeemValue(
-        effectiveLoyaltyRedeemPoints(pts, { billTotal, settings: loyaltySettings }),
+        effectiveLoyaltyRedeemPoints(pts, { billTotal: patientAmount, settings: loyaltySettings }),
         loyaltySettings
       );
       setForm((prev) => ({
@@ -1555,10 +1556,14 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
   const handleInvoiceTypeChange = (type) => {
     setForm((prev) => {
       const next = { ...prev, invoice_type: type };
-      // When switching to credit, clear customer_id to force selection
-      // and set total_receive to 0 (true credit sale)
+      // Switching to credit keeps a NAMED customer already chosen
+      // (clearing it lost the operator's selection); only Walk-In is
+      // cleared, since Walk-In cannot hold udhar. Total received
+      // resets to 0 (true credit sale).
       if (type === "credit") {
-        next.customer_id = "";
+        const current = (customersRef.current || customers || [])
+          .find((c) => String(c.id) === String(next.customer_id));
+        if (!next.customer_id || isWalkInCustomer(current)) next.customer_id = "";
         next.total_receive = "";
         setReceiveTouched(true); // Mark as touched so it stays at 0
       } else {
