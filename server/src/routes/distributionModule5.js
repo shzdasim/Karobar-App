@@ -3,7 +3,9 @@
 // Help & Training (EN/Urdu), go-live checklist, export own data.
 // Mounted at /api. Trial/wizard writes need setting.update (owner);
 // help is readable by any logged-in user. No sample data anywhere:
-// counts are the customer's own rows, empty lists stay empty.
+// counts are the customer's own rows (the necessary Walk-In counter
+// default is a system row, not sample data, and is not counted as
+// the customer's own customer), empty lists stay empty.
 const express = require('express');
 const crypto = require('crypto');
 const { pool } = require('../db');
@@ -31,7 +33,8 @@ async function ownDataCounts() {
   const [towns, salesmen, companies, customers, products, claims,
     saleInvoices, purchaseInvoices, suppliers, gatepasses, schemes] = await Promise.all([
     countOf('distribution_towns'), countOf('distribution_salesmen'),
-    countOf('distribution_companies'), countOf('customers'),
+    countOf('distribution_companies'),
+    countOf('customers', "WHERE NOT (LOWER(TRIM(name)) LIKE '%walk%in%')"),
     countOf('products'), countOf('distribution_claims'),
     countOf('sale_invoices'), countOf('purchase_invoices'),
     countOf('suppliers'), countOf('distribution_gatepasses'),
@@ -97,7 +100,7 @@ router.get('/distribution/module5/status', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-// POST /api/distribution/module5/trial/start — 30 days, empty shop,
+// POST /api/distribution/module5/trial/start — 30 days, no sample data,
 // own data. One trial per install; never resets or seeds anything.
 router.post('/distribution/module5/trial/start',
   requirePerm('setting.update'), async (req, res, next) => {
@@ -133,7 +136,7 @@ router.post('/distribution/module5/trial/start',
       const counts = await ownDataCounts();
       return res.status(201).json(serialize({
         ok: true, ...after, business_mode: mode, counts,
-        message: 'Trial started in your empty shop. Enter or import your own data — nothing was pre-loaded. Buying keeps this same data.',
+        message: 'Trial started — no sample data, only the Walk-In counter default. Enter or import your own data. Buying keeps this same data.',
       }));
     } catch (e) { return next(e); }
   });

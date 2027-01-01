@@ -53,6 +53,8 @@ router.get('/distribution/supply/board', gatepassView, wrap(async (req, res) => 
   await requireMode();
   res.json(serialize(await m3.supplyBoard(pool, {
     date: req.query.date || todayStr(),
+    zoneId: req.query.zone_id ? Number(req.query.zone_id) : null,
+    blockId: req.query.block_id ? Number(req.query.block_id) : null,
   })));
 }));
 
@@ -86,6 +88,8 @@ router.get('/distribution/gatepasses', gatepassView, wrap(async (req, res) => {
     status: req.query.status || null,
     date: req.query.date || null,
     customerId: req.query.customer_id ? Number(req.query.customer_id) : null,
+    zoneId: req.query.zone_id ? Number(req.query.zone_id) : null,
+    blockId: req.query.block_id ? Number(req.query.block_id) : null,
     search: String(req.query.q || req.query.search || '').trim(),
   });
   const settings = await m3.loadModule3Settings(pool);

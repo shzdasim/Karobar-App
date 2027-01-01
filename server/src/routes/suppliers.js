@@ -46,6 +46,49 @@ async function validateSupplierName(data, existing = null) {
   return {};
 }
 
+// Day-mimic fix: the suppliers list rendered `current_payable`, which
+// the API never returned, so every supplier showed Payable Rs. 0 while
+// the ledger header showed the real due (e.g. 32,000). Payable is the
+// supplier-ledger net on a cash basis (invoice rows read through from
+// purchase_invoices, allocated payments stepping once on their payment
+// row, manual/opening rows included) plus any shortfall on a Debit
+// purchase invoice, which has no ledger row. A legacy Debit invoice
+// with total_paid 0 was paid in full at the counter, due 0.
+const payableSql = (idRef) => `ROUND((
+  COALESCE((
+    SELECT SUM(CASE
+      WHEN sl.entry_type = 'payment' THEN -COALESCE(sl.debited_amount, 0)
+      WHEN sl.entry_type = 'invoice' AND pi.id IS NOT NULL THEN
+        pi.total_amount - CASE
+          WHEN pi.total_amount <= 0 THEN 0
+          WHEN (COALESCE(pi.total_paid, 0) - COALESCE(a.alloc, 0)) <= 0 THEN 0
+          WHEN (COALESCE(pi.total_paid, 0) - COALESCE(a.alloc, 0)) >= pi.total_amount THEN pi.total_amount
+          ELSE (COALESCE(pi.total_paid, 0) - COALESCE(a.alloc, 0)) END
+      ELSE COALESCE(sl.invoice_total, 0) - COALESCE(sl.total_paid, 0) END)
+    FROM supplier_ledgers sl
+    LEFT JOIN purchase_invoices pi ON pi.id = sl.purchase_invoice_id
+    LEFT JOIN (
+      SELECT pa.invoice_id, SUM(pa.amount) AS alloc FROM payment_allocations pa
+      JOIN payments p ON p.id = pa.payment_id AND p.status = 'posted'
+      WHERE pa.invoice_type = 'purchase_invoice' GROUP BY pa.invoice_id
+    ) a ON a.invoice_id = sl.purchase_invoice_id
+    WHERE sl.supplier_id = ${idRef}
+  ), 0)
+  + COALESCE((
+    SELECT SUM(CASE
+      WHEN COALESCE(pi2.total_paid, 0) <= 0 THEN 0
+      WHEN pi2.total_amount > pi2.total_paid THEN pi2.total_amount - pi2.total_paid
+      ELSE 0 END)
+    FROM purchase_invoices pi2
+    WHERE pi2.supplier_id = ${idRef}
+      AND COALESCE(pi2.invoice_type, 'debit') = 'debit'
+      AND (pi2.status IS NULL OR pi2.status != 'reversed')
+      AND NOT EXISTS (
+        SELECT 1 FROM supplier_ledgers sl2
+        WHERE sl2.purchase_invoice_id = pi2.id AND sl2.entry_type = 'invoice')
+  ), 0)
+), 2)`;
+
 const SUPPLIER_FIELDS = ['name', 'address', 'phone', 'credit_limit', 'credit_days', 'email',
   'tax_number', 'tax_status', 'expiry_return_policy', 'expiry_return_months',
   'expiry_return_days', 'expiry_return_notes', 'atl_status', 'atl_verified_at'];
@@ -56,7 +99,7 @@ const crud = makeCrud({
   plainWhenUnpaged: true,
   searchCols: ['name', 'phone', 'email'],
   searchSelect: 'id, name, phone, email, address, credit_limit, credit_days, tax_number, tax_status, atl_status',
-  indexSelect: 'suppliers.*',
+  indexSelect: `suppliers.*, ${payableSql('suppliers.id')} AS current_payable`,
   indexOrder: 'name',
   storeFields: SUPPLIER_FIELDS,
   updateFields: SUPPLIER_FIELDS,
@@ -95,8 +138,7 @@ router.get('/:supplier/credit-summary', requirePerm('supplier.view'), async (req
     if (!rows.length) return res.status(404).json({ message: 'Supplier not found' });
     const s = rows[0];
     const [[bal]] = await pool.query(
-      `SELECT COALESCE(SUM(total_amount - total_paid), 0) AS net FROM purchase_invoices
-       WHERE supplier_id = ? AND (status IS NULL OR status != 'reversed')`, [id]);
+      `SELECT ${payableSql('?')} AS net`, [id, id]);
     const netBalance = Math.round(Number(bal.net) * 100) / 100;
     const creditLimit = s.credit_limit !== null && s.credit_limit !== undefined ? Number(s.credit_limit) : null;
     const availableCredit = creditLimit !== null ? Math.max(0, Math.round((creditLimit - netBalance) * 100) / 100) : null;

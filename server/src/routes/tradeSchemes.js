@@ -6,7 +6,9 @@
 // has one or more bonus slabs (min_qty, optional max_qty, bonus_qty, optional
 // bonus_product_id), and is evaluated highest-priority-first. scheme_type:
 //   ratio — "buy min_qty, get bonus_qty free", repeated per multiplier
-//   slab  — tiered brackets: the single bracket the qty falls into wins
+//   slab  — tiered brackets: the single bracket the qty falls into wins;
+//           a SINGLE open-ended slab ("10 + 1", no max) repeats per
+//           multiplier like a ratio (qty 100 earns 10, not 1)
 // bonus_type: 'pack' (bonus counted in packs) or 'unit' (loose units).
 // sale_type: 'all' | 'wholesale' | 'retail'. customer_id NULL = all customers.
 //

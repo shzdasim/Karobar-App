@@ -22,6 +22,7 @@ const {
 } = require('../services/stock');
 const advanceTax = require('../services/advanceTax');
 const purchaseTax = require('../services/purchaseTax');
+const companyLedger = require('../services/distributionCompanyLedger');
 const { deposit, withdraw, invoiceCashMoved, resolvePurchasePaymentAccount, resolveInvoiceMoneyAccount, resolveChequeAccount, keepDrawerAsIs, recordDrawerSkip, piMethodLabel, SETTLED_NONCASH_METHODS } = require('../routes/accounts');
 
 const router = express.Router();
@@ -531,6 +532,28 @@ async function validatePurchasePayload(conn, body, isUpdate, invoiceId) {
     errors.items = ['At least one item is required.'];
   } else {
     b.items.forEach((it, idx) => {
+      // batch_number/expiry_date are the batch-table names; accept
+      // them as aliases instead of silently dropping the batch
+      // (full-test B3). Canonical fields win when both are sent.
+      if (it && (it.batch === undefined || it.batch === null || String(it.batch).trim() === '')
+        && it.batch_number !== undefined && it.batch_number !== null) {
+        it.batch = it.batch_number;
+      }
+      if (it && (it.expiry === undefined || it.expiry === null || String(it.expiry).trim() === '')
+        && it.expiry_date !== undefined && it.expiry_date !== null) {
+        it.expiry = it.expiry_date;
+      }
+      // Batch and expiry travel together: one without the other
+      // cannot make a batch row, so stock would diverge silently.
+      // Neither is fine (unbatched stock, as before).
+      if (it) {
+        const hasBatch = it.batch !== undefined && it.batch !== null && String(it.batch).trim() !== '';
+        const hasExpiry = it.expiry !== undefined && it.expiry !== null && String(it.expiry).trim() !== '';
+        if (hasBatch !== hasExpiry) {
+          errors[`items.${idx}.batch`] = [
+            'Enter batch and expiry together, or leave both empty.'];
+        }
+      }
       if (!it || it.product_id === undefined || it.product_id === null || it.product_id === '') {
         errors[`items.${idx}.product_id`] = ['The items.' + idx + '.product id field is required.'];
       }
@@ -817,12 +840,24 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
     applyCalcTaxTotals(data, calc);
     data.items = calc.items;
     await prepareAdvanceTaxPurchase(data, body, calc);
-    const invoiceType = data.invoice_type || 'debit';
+    // Safe default: a purchase with no type named is Credit (payable
+    // in the supplier ledger, allocatable later). Defaulting to Debit
+    // hid the payable from ledger/dashboard and withdrew full cash.
+    // An explicit 'debit' still means paid now, exactly as before.
+    const invoiceType = data.invoice_type || 'credit';
     if (data.total_paid === undefined || data.total_paid === null || data.total_paid === '') {
       data.total_paid = invoiceType === 'credit' ? 0 : data.total_amount;
     }
     assertTotalPaidWithinTotal(data, invoiceType);
     const dueDate = await resolveDueDate(pool, data);
+    // Company Ledger (Module 1): optional company_allocations split the
+    // purchase across principals; require-company Off/Warn/Enforce
+    // (Warn default) applies in distribution mode only — retail is
+    // never blocked. Enforce/invalid sets refuse before any stock moves.
+    const companyRule = await companyLedger.assertPurchaseCompanyRule(pool, {
+      allocations: body.company_allocations,
+      invoiceTotal: data.total_amount, supplierId: data.supplier_id,
+    });
     const createTx = async (conn) => {
       if (data.draft_id) {
         const [draftRows] = await conn.query('SELECT * FROM invoice_drafts WHERE id = ? FOR UPDATE', [data.draft_id]);
@@ -1018,8 +1053,25 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
       }
       await syncPurchaseAdvanceTaxEntry(conn, data, invoiceId, nextCode, req.user?.id);
       await rememberTaxProfiles(conn, req.body, data.items);
+      let companyAllocations = [];
+      if (companyRule.checked) {
+        companyAllocations = await companyLedger.insertAllocations(conn, {
+          id: invoiceId, supplier_id: data.supplier_id,
+          posted_date: String(data.posted_date).slice(0, 10),
+          due_date: dueDate, posted_number: nextCode,
+        }, companyRule.checked.allocations, req.user);
+      }
       const created = await loadInvoice(conn, invoiceId);
-      return { status: 201, body: serialize(created) };
+      return {
+        status: 201,
+        body: {
+          ...serialize(created),
+          company_allocations: companyAllocations,
+          company_allocation_warning: companyRule.warning,
+          unallocated_amount: companyRule.unallocated_amount,
+          fully_allocated: companyRule.fully_allocated,
+        },
+      };
     };
     // R17-BUG-02 (allocator scan): two concurrent creates 500'd — the
     // FOR UPDATE on the last row serializes the number computation, but
@@ -1151,6 +1203,14 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
       // Same Total Paid guard as create, before any stock/money moves:
       // a debit edit cannot push total_paid past the (new) total.
       assertTotalPaidWithinTotal(data, newType);
+      // Company Ledger: a supplied company_allocations set replaces the
+      // principal split atomically; an absent set must still fit the
+      // new total/supplier. Enforce/Warn follow the create rule.
+      const companyRule = await companyLedger.applyPurchaseUpdateAllocations(conn, id, {
+        allocations: body.company_allocations,
+        invoiceTotal: data.total_amount, supplierId: data.supplier_id,
+        user: req.user, body,
+      });
 
       const [oldItemRows] = await conn.query('SELECT * FROM purchase_invoice_items WHERE purchase_invoice_id = ?', [id]);
       const oldGroups = groupByStockKey(oldItemRows);
@@ -1402,6 +1462,7 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
           await skipMovement(oldPiAccount, oldPiCash);
         }
       }
+      await companyLedger.removeAllocationsForDeletedInvoice(conn, id, req.user);
       await conn.query('DELETE FROM purchase_invoice_items WHERE purchase_invoice_id = ?', [id]);
       await bulkInsert(conn, 'purchase_invoice_items',
         data.items.map((it) => purchaseItemRow(id, it)), PURCHASE_ITEM_FIELDS);
@@ -1448,7 +1509,16 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
       await syncPurchaseAdvanceTaxEntry(conn, data, id, locked.posted_number, req.user?.id);
       await rememberTaxProfiles(conn, req.body, data.items);
       const updated = await loadInvoice(conn, id);
-      return { status: 200, body: serialize(updated) };
+      return {
+        status: 200,
+        body: {
+          ...serialize(updated),
+          company_allocations: companyRule.allocations,
+          company_allocation_warning: companyRule.warning || null,
+          unallocated_amount: companyRule.unallocated_amount,
+          fully_allocated: companyRule.fully_allocated,
+        },
+      };
     });
     return res.status(result.status).json(result.body);
   } catch (e) {
