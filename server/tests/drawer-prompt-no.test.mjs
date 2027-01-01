@@ -102,7 +102,7 @@ before(async () => {
   await waitFor(async () => (await fetch(`http://127.0.0.1:${SERVER_PORT}/api/system/version`)).ok, 'server boot');
   dbq(`INSERT INTO categories (name) VALUES ('TEST DRAWER CAT');
        INSERT INTO brands (name) VALUES ('TEST DRAWER BRAND');
-       INSERT INTO customers (name, phone) VALUES ('Walk-In Customer','03000000000');
+       INSERT OR IGNORE INTO customers (name, phone) VALUES ('Walk-In Customer','03000000000');
        INSERT INTO customers (name, phone) VALUES ('TEST DRAWER CUST','03001112222');
        INSERT INTO suppliers (name, phone) VALUES ('TEST DRAWER SUP','03003334444');`);
   const catId = Number(dbq("SELECT id FROM categories WHERE name='TEST DRAWER CAT';"));

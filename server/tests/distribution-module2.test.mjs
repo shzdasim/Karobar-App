@@ -137,7 +137,7 @@ before(async () => {
   dbq(`INSERT INTO categories (name) VALUES ('M2 CAT');
        INSERT INTO brands (name) VALUES ('M2 BRAND A'), ('M2 BRAND B'), ('M2 BRAND UNLINKED');
        INSERT INTO suppliers (name) VALUES ('M2 SUPPLIER A'), ('M2 SUPPLIER B');
-       INSERT INTO customers (name, phone) VALUES ('Walk-In Customer','03000000000');`);
+       INSERT OR IGNORE INTO customers (name, phone) VALUES ('Walk-In Customer','03000000000');`);
   const catId = Number(dbq("SELECT id FROM categories WHERE name='M2 CAT';"));
   const brandA = Number(dbq("SELECT id FROM brands WHERE name='M2 BRAND A';"));
   const brandB = Number(dbq("SELECT id FROM brands WHERE name='M2 BRAND B';"));
@@ -809,9 +809,9 @@ test('group reports: reconciliation, Not Set, snapshot, boundaries, compare, sav
   assert.equal(r.status, 200, r.text);
   assert.equal(r.json.rows.length, 2);
 
-  // Saved defaults = 6; user saved create/delete.
+  // Saved defaults = 9 (6 + Sales by Zone/Block + Aging by Block); user saved create/delete.
   r = await api(adminToken, '/api/distribution/reports/saved');
-  assert.equal(r.json.reports.filter((s) => s.is_default).length, 6);
+  assert.equal(r.json.reports.filter((s) => s.is_default).length, 9);
   r = await api(adminToken, '/api/distribution/reports/saved', {
     method: 'POST',
     body: { name: 'M2 My Report', report: 'profit', group_by: 'town', compare: 'previous_month' },
@@ -1093,4 +1093,91 @@ test('permission matrix: view-only / create-only / approve-only / collect / expo
   await api(adminToken, '/api/settings', {
     method: 'POST', body: { distribution_claim_approval_required: 0 },
   });
+});
+
+test('recovery: zone filter keeps no-town dues visible; block-only customer + purchase batch aliases (B2/B3)', async () => {
+  dbq(`UPDATE settings SET business_mode='both', distribution_grandfathered=1 WHERE id=1;`);
+  let r = await api(adminToken, '/api/distribution/zones',
+    { method: 'POST', body: { name: 'M2 Zone B2' } });
+  assert.equal(r.status, 201, r.text);
+  const zoneId = r.json.id;
+  r = await api(adminToken, '/api/distribution/blocks',
+    { method: 'POST', body: { name: 'M2 Block B2', zone_id: zoneId } });
+  assert.equal(r.status, 201, r.text);
+  const blockId = r.json.id;
+  // Customer with a due but NO town (block cannot be stored on them).
+  r = await api(adminToken, '/api/customers', {
+    method: 'POST', body: { name: 'M2 No Town Pharmacy', phone: '03002220009' },
+  });
+  assert.equal(r.status, 201, r.text);
+  const noTown = r.json.id;
+  // Block-only assignment is explained, never silently dropped.
+  r = await api(adminToken, `/api/customers/${noTown}`,
+    { method: 'PUT', body: { block_id: blockId } });
+  assert.equal(r.status, 422, r.text);
+  assert.match(JSON.stringify(r.json), /Block comes from the town/);
+  // Credit sale 461 due.
+  r = await api(adminToken, '/api/sale-invoices', {
+    method: 'POST',
+    body: {
+      invoice_type: 'credit', sale_type: 'wholesale', wholesale_type: 'unit',
+      customer_id: noTown, date: day(-1), payment_method: 'cash',
+      gross_amount: 461, total: 461, total_receive: 0,
+      items: [{ product_id: productC, pack_size: 10, quantity: 1, price: 461,
+        item_discount_percentage: 0, sub_total: 461 }],
+    },
+  });
+  assert.equal(r.status, 201, r.text);
+  // Zone-filtered recovery: the 461 must appear as unassigned, not vanish.
+  r = await api(adminToken, `/api/distribution/recovery?zone_id=${zoneId}`);
+  assert.equal(r.status, 200, r.text);
+  const row = r.json.rows.find((x) => x.customer_id === noTown);
+  assert.ok(row, `no-town due visible in zone view: ${JSON.stringify(r.json.totals)}`);
+  assert.equal(row.total_due, 461);
+  assert.equal(row.unassigned, true);
+  assert.match(row.town_name, /assign town/);
+  assert.ok(r.json.totals.unassigned_due >= 461);
+  assert.equal(r.json.totals.total_due,
+    Math.round((r.json.totals.filtered_due + r.json.totals.unassigned_due) * 100) / 100);
+
+  // Purchase batch_number/expiry_date aliases create the batch row.
+  const before = Number(dbq(`SELECT quantity FROM products WHERE id=${productC};`));
+  r = await api(adminToken, '/api/purchase-invoices', {
+    method: 'POST',
+    body: {
+      supplier_id: supplierB, invoice_type: 'debit', payment_method: 'cash',
+      posted_date: day(0), invoice_number: 'M2-PI-ALIAS-1',
+      invoice_amount: 100, total_amount: 100, total_paid: 0,
+      items: [{
+        product_id: productC, pack_size: 10, pack_quantity: 1, unit_quantity: 10,
+        pack_purchase_price: 100, unit_purchase_price: 10, sub_total: 100,
+        pack_sale_price: 200, unit_sale_price: 20, margin: 50, avg_price: 10,
+        quantity: 10, batch_number: 'M2-ALIAS-B1', expiry_date: '2099-06-30',
+      }],
+    },
+  });
+  assert.equal(r.status, 201, r.text);
+  assert.equal(Number(dbq(
+    `SELECT quantity FROM batches WHERE product_id=${productC} AND batch_number='M2-ALIAS-B1';`)), 10,
+    'alias batch stocked');
+  assert.equal(Number(dbq(`SELECT quantity FROM products WHERE id=${productC};`)), before + 10);
+  // Batch without expiry (and the reverse) is a layman 422, no divergence.
+  for (const extra of [{ batch: 'M2-ONLY-B' }, { expiry: '2099-06-30' }]) {
+    r = await api(adminToken, '/api/purchase-invoices', {
+      method: 'POST',
+      body: {
+        supplier_id: supplierB, invoice_type: 'debit', payment_method: 'cash',
+        posted_date: day(0), invoice_number: `M2-PI-PAIR-${Object.keys(extra)[0]}`,
+        invoice_amount: 100, total_amount: 100, total_paid: 0,
+        items: [{
+          product_id: productC, pack_size: 10, pack_quantity: 1, unit_quantity: 10,
+          pack_purchase_price: 100, unit_purchase_price: 10, sub_total: 100,
+          pack_sale_price: 200, unit_sale_price: 20, margin: 50, avg_price: 10,
+          quantity: 10, ...extra,
+        }],
+      },
+    });
+    assert.equal(r.status, 422, r.text);
+    assert.match(JSON.stringify(r.json), /batch and expiry together/i);
+  }
 });

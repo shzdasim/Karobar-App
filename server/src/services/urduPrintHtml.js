@@ -46,7 +46,12 @@ function urduInvoicePrintHtml(payload = {}, { language = 'ur', paper = 'a4', fon
   const lang = language === 'both' ? 'both' : 'ur';
   const thermal = paper === 'thermal';
   const widthMm = 80;
-  const base = (thermal ? 12 : 14) * (Number(fontScale) || 100) / 100;
+  // Content inside the printable head span (68mm on 80mm roll, 190mm
+  // A4) — same geometry as printGeometry.js; the old 76mm sheet
+  // clipped both edges on the shop thermal printer.
+  const contentMm = thermal ? 68 : 190;
+  const base = (thermal ? 11 : 14) * (Number(fontScale) || 100) / 100;
+  const cellPad = thermal ? '3px 2px' : '5px 6px';
   const inv = payload.invoice || {};
   const shop = payload.shop || {};
   const cust = payload.customer || {};
@@ -91,7 +96,7 @@ function urduInvoicePrintHtml(payload = {}, { language = 'ur', paper = 'a4', fon
     ${cust.town_name ? `<div>${heading('شہر / علاقہ', 'Town / Area', lang)}: ${esc(cust.town_name)}</div>` : ''}
     ${cust.salesman_name ? `<div>${heading('سیلز مین', 'Salesman', lang)}: ${esc(cust.salesman_name)}</div>` : ''}
   </div>
-  <table><thead><tr>
+  <table class="items"><colgroup><col style="width:6%"><col style="width:33%"><col style="width:10%"><col style="width:10%"><col style="width:13%"><col style="width:12%"><col style="width:16%"></colgroup><thead><tr>
     <th>${heading('نمبر', 'No.', lang)}</th>
     <th>${heading('دوائی کا نام', 'Product', lang)}</th>
     <th>${heading('مقدار', 'Qty', lang)}</th>
@@ -120,26 +125,32 @@ function urduInvoicePrintHtml(payload = {}, { language = 'ur', paper = 'a4', fon
 <html lang="ur" dir="rtl"><head><meta charset="utf-8">
 <title>Urdu Invoice ${esc(inv.posted_number || '')}</title>
 <style>
-  @page { size: ${thermal ? `${widthMm}mm auto` : 'A4'}; margin: ${thermal ? '2mm' : '10mm'}; }
+  @page { size: ${thermal ? `${widthMm}mm auto` : 'A4'}; margin: ${thermal ? '0' : '10mm'}; }
+  * { box-sizing: border-box; }
   body { font-family: ${URDU_FONT_BODY}; direction: rtl; text-align: right;
-    color: #111; background: #fff; margin: 0; font-size: ${base}px; line-height: 1.9; }
-  .sheet { width: ${thermal ? `${widthMm - 4}mm` : 'auto'}; margin: 0 auto; }
-  h1 { font-size: ${base * 1.5}px; margin: 0; line-height: 1.8; }
-  h2 { font-size: ${base * 1.15}px; margin: 4px 0; }
-  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+    color: #111; background: #fff; margin: 0; font-size: ${base}px; line-height: 2.05; }
+  .sheet { width: ${contentMm}mm; max-width: 100%; margin: 0 auto;
+    padding: ${thermal ? '2mm 0 4mm' : '0'}; overflow: visible; }
+  h1 { font-size: ${base * 1.5}px; margin: 0; line-height: 2; overflow-wrap: anywhere; }
+  h2 { font-size: ${base * 1.15}px; margin: 4px 0; line-height: 1.95; }
+  table { width: 100%; max-width: 100%; border-collapse: collapse; margin-top: 8px;
+    table-layout: fixed; }
   th { font-family: ${URDU_FONT_HEADING}; font-weight: 700; text-align: right;
-    border-bottom: 2px solid #111; padding: 4px 6px; line-height: 1.6; }
-  td { padding: 4px 6px; border-bottom: 1px solid #ddd; vertical-align: top; }
+    border-bottom: 2px solid #111; padding: ${cellPad}; line-height: 1.9;
+    overflow-wrap: anywhere; }
+  td { padding: ${cellPad}; border-bottom: 1px solid #ddd; vertical-align: top;
+    line-height: 1.95; overflow-wrap: anywhere; }
   th .en, td .en { font-family: Arial, sans-serif; font-size: 0.78em; color: #444; }
   .num { direction: ltr; unicode-bidi: embed; text-align: left;
-    font-family: Arial, sans-serif; white-space: nowrap; }
-  .prod { direction: ltr; text-align: left; font-family: Arial, sans-serif; }
+    font-family: Arial, sans-serif; white-space: nowrap; font-size: 0.94em; }
+  .prod { direction: ltr; text-align: left; font-family: Arial, sans-serif;
+    overflow-wrap: anywhere; word-break: break-word; }
   .totals { margin-top: 10px; margin-right: auto; width: ${thermal ? '100%' : '55%'}; }
-  .totals td { border-bottom: none; padding: 2px 6px; }
+  .totals td { border-bottom: none; padding: ${thermal ? '2px' : '3px 6px'}; }
   .grand { font-weight: 700; border-top: 2px solid #111; font-size: 1.12em; }
   .collect { font-weight: 700; font-size: 1.15em; }
   .meta { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-  .sign { display: flex; justify-content: space-between; margin-top: 36px; }
+  .sign { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 36px; }
   .sign div { border-top: 1px solid #111; padding-top: 4px; min-width: 32%; text-align: center; }
   .scheme-note { margin-top: 6px; }
 </style></head><body><div class="sheet" dir="rtl">${body}</div></body></html>`;

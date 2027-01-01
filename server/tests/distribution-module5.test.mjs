@@ -217,7 +217,13 @@ after(async () => {
 });
 
 test('fresh install: zero sample rows in every business list', async () => {
-  for (const table of ['customers', 'products', 'suppliers', 'sale_invoices',
+  // The one customers row is the necessary Walk-In counter default
+  // (system row, not sample data) — no named/sample customer ships.
+  assert.equal(dbNum('SELECT COUNT(*) FROM customers;'), 1, 'only Walk-In exists');
+  assert.equal(dbNum(
+    "SELECT COUNT(*) FROM customers WHERE LOWER(TRIM(name)) LIKE '%walk%in%';"), 1,
+  'the single customer is Walk-In');
+  for (const table of ['products', 'suppliers', 'sale_invoices',
     'purchase_invoices', 'distribution_towns', 'distribution_areas',
     'distribution_salesmen', 'distribution_companies', 'distribution_claims',
     'distribution_gatepasses', 'distribution_scheme_declarations']) {
@@ -227,7 +233,7 @@ test('fresh install: zero sample rows in every business list', async () => {
   assert.equal(r.status, 200, r.text);
   assert.equal(r.json.status, 'not_included');
   assert.equal(r.json.counts.preloaded_sample_data, 'none');
-  assert.equal(r.json.counts.customers, 0);
+  assert.equal(r.json.counts.customers, 0, 'own customers = 0; Walk-In default not counted');
   assert.equal(r.json.whatsapp_request_link, null, 'blank number = no fake link');
 });
 
@@ -252,14 +258,14 @@ test('non-buyer: distribution API blocked, help + mode-neutral still work', asyn
   assert.ok(article.json.mistake_ur.length > 0);
 });
 
-test('trial starts empty; customer enters own data; wholesale bill works', async () => {
+test('trial starts with no sample data; customer enters own data; wholesale bill works', async () => {
   let r = await api(adminToken, '/api/distribution/module5/trial/start',
     { method: 'POST', body: { business_mode: 'both' } });
   assert.equal(r.status, 201, r.text);
   assert.equal(r.json.status, 'trial');
   assert.equal(r.json.trial.day, 1);
   assert.equal(r.json.trial.of_days, 30);
-  assert.equal(r.json.counts.customers, 0, 'trial seeds nothing');
+  assert.equal(r.json.counts.customers, 0, 'trial seeds no sample customers (Walk-In default only)');
   assert.equal(r.json.counts.products, 0);
   // Second start while running is a no-op, not a reset.
   r = await api(adminToken, '/api/distribution/module5/trial/start',
@@ -317,7 +323,7 @@ test('trial starts empty; customer enters own data; wholesale bill works', async
   assert.equal(exp.status, 200);
   exportHashBeforeBuy = exp.json.sha256;
   countsBeforeBuy = exp.json.counts;
-  assert.equal(countsBeforeBuy.customers, 1);
+  assert.equal(countsBeforeBuy.customers, 2, 'export rows: 1 own customer + Walk-In default');
   assert.equal(countsBeforeBuy.sale_invoices, 1);
 });
 
@@ -448,7 +454,7 @@ test('expiry warnings 30/7/1 via status, grace writes, then read-only matrix', a
   // Export own data allowed; data intact.
   r = await api(adminToken, '/api/distribution/module5/export');
   assert.equal(r.status, 200);
-  assert.equal(r.json.counts.customers, 1);
+  assert.equal(r.json.counts.customers, 2, 'export rows: 1 own customer + Walk-In default');
   assert.ok(r.json.counts.sale_invoices >= 2);
   assert.equal(dbNum('SELECT COUNT(*) FROM distribution_towns;'), 2, 'nothing deleted');
   assert.equal(dbNum(`SELECT COUNT(*) FROM sale_invoices WHERE id=${wholesaleInvoiceId};`), 1);
@@ -518,7 +524,7 @@ test('trial expiry read-only + export (fresh trial dates in past)', async () => 
   assert.equal(r.status, 403);
   r = await api(adminToken, '/api/distribution/module5/export');
   assert.equal(r.status, 200);
-  assert.equal(r.json.counts.customers, 1, 'trial data intact after expiry');
+  assert.equal(r.json.counts.customers, 2, 'trial data intact after expiry (1 own + Walk-In default)');
   // One trial per install: cannot restart.
   r = await api(adminToken, '/api/distribution/module5/trial/start',
     { method: 'POST', body: {} });
