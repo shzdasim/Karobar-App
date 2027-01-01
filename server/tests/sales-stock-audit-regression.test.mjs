@@ -84,7 +84,7 @@ before(async () => {
   dbq(`INSERT INTO categories (name) VALUES ('TEST AUDIT CAT');
        INSERT INTO brands (name) VALUES ('TEST AUDIT BRAND');
        INSERT INTO suppliers (name, phone) VALUES ('TEST AUDIT SUPPLIER','03000000009');
-       INSERT INTO customers (name, phone) VALUES ('Walk-In Customer','03000000000');
+       INSERT OR IGNORE INTO customers (name, phone) VALUES ('Walk-In Customer','03000000000');
        INSERT INTO customers (name, phone) VALUES ('TEST AUDIT Customer','03000000001');`);
   catId = Number(dbq("SELECT id FROM categories WHERE name='TEST AUDIT CAT';"));
   brandId = Number(dbq("SELECT id FROM brands WHERE name='TEST AUDIT BRAND';"));

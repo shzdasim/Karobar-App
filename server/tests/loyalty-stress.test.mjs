@@ -77,7 +77,7 @@ before(async () => {
   }
   dbq(`INSERT INTO categories (name) VALUES ('TEST STRESS CAT');
        INSERT INTO brands (name) VALUES ('TEST STRESS BRAND');
-       INSERT INTO customers (name,phone) VALUES ('Walk-In Customer','03000000000');`);
+       INSERT OR IGNORE INTO customers (name,phone) VALUES ('Walk-In Customer','03000000000');`);
   const cat = Number(dbq("SELECT id FROM categories WHERE name='TEST STRESS CAT';"));
   const brand = Number(dbq("SELECT id FROM brands WHERE name='TEST STRESS BRAND';"));
   const mk = (code, narcotic, schedule) => {

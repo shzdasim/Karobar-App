@@ -98,7 +98,8 @@ test('wiring: settings card, wholesale line, purchase field, ATL fields, report'
   assert.match(read('resources/js/pages/Setting.jsx'), /AdvanceTaxSetting/);
   assert.match(read('resources/js/components/settings/AdvanceTaxSetting.jsx'), /data-advance-tax-setting/);
   assert.match(read('resources/js/pages/SaleInvoice/SaleInvoiceWholesaleForm.jsx'), /Adv tax 236H/);
-  assert.match(read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx'), /Adv Tax 236H/);
+  assert.match(read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormLegacy.jsx'), /Adv Tax 236H/);
+  assert.match(read('resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormTax.jsx'), /Adv Tax 236H/);
   assert.match(read('resources/js/pages/Customers/CustomerForm.jsx'), /atl_status/);
   assert.match(read('resources/js/pages/Suppliers/SupplierForm.jsx'), /atl_status/);
   assert.match(read('resources/js/pages/Reports/index.jsx'), /advance-tax/);

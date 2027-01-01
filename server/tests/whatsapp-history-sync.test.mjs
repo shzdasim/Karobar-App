@@ -25,8 +25,8 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
-const SERVER_PORT = 3499;
-const STUB_PORT = 3498;
+const SERVER_PORT = 4107;
+const STUB_PORT = 4108;
 const AGENT_KEY = 'wa-history-test-key-0123456789abcdef';
 const TEST_RUN = `wa-history-${process.pid}`;
 

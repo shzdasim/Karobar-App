@@ -89,7 +89,7 @@ before(async () => {
   await waitFor(async () => (await fetch(`http://127.0.0.1:${SERVER_PORT}/api/system/version`)).ok, 'server boot');
   dbq(`INSERT INTO categories (name) VALUES ('TEST AUDIT CAT');
        INSERT INTO brands (name) VALUES ('TEST AUDIT BRAND');
-       INSERT INTO customers (name, phone) VALUES ('Walk-In Customer','03000000000');
+       INSERT OR IGNORE INTO customers (name, phone) VALUES ('Walk-In Customer','03000000000');
        INSERT INTO customers (name, phone, customer_type) VALUES ('TEST AUDIT RETAIL','03001110001','retail');
        INSERT INTO customers (name, phone, customer_type, atl_status, tax_number)
          VALUES ('TEST AUDIT WHOLESALE','03001110002','wholesale','atl','35202-0000001-1');

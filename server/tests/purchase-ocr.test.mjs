@@ -1375,3 +1375,15 @@ test('repair: qty zero, price-in-qty swap, printed amount kept', () => {
   repairPremierRow(stuck);
   assert.ok(stuck.flags.some((f) => /qty is 0/.test(f)));
 });
+
+test('expiry second-read: full 2-digit year beats tight-crop clip (D4)', () => {
+  const prefer = ocrEngine._internals.preferFullYearRead;
+  // Premier case: left crop read 10-27, tight crop clipped to 10-2.
+  assert.equal(prefer('261Q258~/10-27', '261Q258~/10-2'), true);
+  // Different batch/month or a different year digit: no preference —
+  // the tight crop still wins and the parser flags the clip.
+  assert.equal(prefer('261Q258~/10-27', '999X111~/10-2'), false);
+  assert.equal(prefer('261Q258~/10-27', '261Q258~/11-2'), false);
+  assert.equal(prefer('261Q258~/10-27', '261Q258~/10-3'), false);
+  assert.equal(prefer('261Q258~/10-2', '261Q258~/10-2'), false);
+});

@@ -36,7 +36,7 @@ import { createRequire } from 'node:module';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const TEST_RUN = `wa-auto-uncertain-${process.pid}`;
-const STUB_PORT = 3599;
+const STUB_PORT = 4109;
 const AGENT_KEY = 'wa-auto-uncertain-test-key-0123456789abcdef';
 
 const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), `${TEST_RUN}-`));

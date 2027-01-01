@@ -25,7 +25,7 @@ import { Outbox, OUTBOX_MAX_DEAD } from '../../scripts/whatsapp-agent-lib.mjs';
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
-const SERVER_PORT = 3984;
+const SERVER_PORT = 4101;
 const STUB_PORT = 3985;
 const AGENT_KEY = 'perf4-test-key-0123456789abcdef';
 
