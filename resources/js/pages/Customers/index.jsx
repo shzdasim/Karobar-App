@@ -945,7 +945,7 @@ export default function CustomersIndex() {
 
                       <td className="px-3 py-2.5 text-right text-xs font-medium text-slate-800 dark:text-slate-200">
                         {c.credit_limit && Number(c.credit_limit) > 0 ? (
-                          `Rs. ${Number(c.credit_limit).toLocaleString()}`
+                          `Rs. ${Number(c.credit_limit).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
                         ) : (
                           <span className="text-slate-400 italic">
                             Unlimited
@@ -1223,7 +1223,7 @@ export default function CustomersIndex() {
                       Rs.{" "}
                       {Number(
                         creditSummary.current_balance || 0
-                      ).toLocaleString()}
+                      ).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </div>
                   </div>
                   <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-700/40 border border-slate-200/70 dark:border-slate-700">
@@ -1234,7 +1234,7 @@ export default function CustomersIndex() {
                       {creditSummary.credit_limit
                         ? `Rs. ${Number(
                             creditSummary.credit_limit
-                          ).toLocaleString()}`
+                          ).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
                         : "Unlimited"}
                     </div>
                   </div>
@@ -1246,7 +1246,7 @@ export default function CustomersIndex() {
                       Rs.{" "}
                       {Number(
                         creditSummary.total_overdue || 0
-                      ).toLocaleString()}
+                      ).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </div>
                   </div>
                   <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-700/40 border border-slate-200/70 dark:border-slate-700">
@@ -1430,7 +1430,7 @@ export default function CustomersIndex() {
                               {prod.whole_sale_pack_price
                                 ? `Rs. ${Number(
                                     prod.whole_sale_pack_price
-                                  ).toLocaleString()}`
+                                  ).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
                                 : "—"}
                             </td>
                             <td className="px-3 py-2.5 text-right font-bold text-purple-600 dark:text-purple-400 font-mono">

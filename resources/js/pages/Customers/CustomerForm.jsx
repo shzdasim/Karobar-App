@@ -3,6 +3,7 @@ import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
 import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
+import { formFieldsWithin, focusElement } from "@/utils/keyboardNav.js";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
 import toast from "react-hot-toast";
@@ -52,7 +53,7 @@ const REFILL_CYCLE_OPTIONS = [
 const DISTRIBUTION_FIELDS = [
   "distribution_customer_type", "proprietor_name", "landmark", "mobile",
   "contact_person", "contact_mobile", "town_id", "area_id", "area_name",
-  "distribution_salesman_id", "supply_day", "price_list",
+  "distribution_salesman_id", "supply_day", "price_list", "route_sequence", "route_day",
   "drug_licence_no", "drug_licence_category", "drug_licence_expiry",
   "registration_no", "registration_expiry", "strn", "cnic", "specialisation",
 ];
@@ -287,6 +288,42 @@ export default function CustomerForm({
     if (e.key === "Enter") {
       e.preventDefault();
       nextRef?.current?.focus?.();
+    }
+  };
+
+  // Enter must never auto-submit this form (day-mimic blocker: pressing
+  // Enter on a closed dropdown saved the customer and left the edit
+  // page). react-select does not preventDefault Enter when its menu is
+  // closed, and plain inputs implicitly submit a form on Enter. Only
+  // the Save/Update button and Alt+S save. Pickers that already handled
+  // Enter (product search modal, date picker, open react-select menu,
+  // focusNext fields) arrive defaultPrevented and are left alone;
+  // native <select> keeps its own Enter-to-open behaviour, textarea
+  // keeps newlines, buttons keep activation.
+  const handleFormEnterKey = (e) => {
+    if (e.key !== "Enter" || e.defaultPrevented) return;
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    const target = e.target;
+    if (!target || typeof target.closest !== "function") return;
+    const tag = String(target.tagName || "").toLowerCase();
+    if (tag === "textarea" || tag === "select" || tag === "button" || tag === "a") return;
+    if (target.isContentEditable) return;
+    const type = String(target.type || "").toLowerCase();
+    if (["checkbox", "radio", "file", "submit", "button"].includes(type)) return;
+    e.preventDefault();
+    // Dropdown (react-select combobox): stay put — Space/ArrowDown opens
+    // it; Enter alone must not save or jump away.
+    if (target.closest(".react-select__control, [role='combobox']")) return;
+    // Plain field: Enter moves to the next field, like focusNext.
+    const formEl = e.currentTarget;
+    const fields = formFieldsWithin(formEl);
+    const idx = fields.indexOf(target);
+    const next = idx >= 0 ? fields[idx + 1] : null;
+    if (next) {
+      focusElement(next);
+      if (typeof next.select === "function" && String(next.tagName).toLowerCase() === "input") {
+        try { next.select(); } catch { /* date/number inputs may throw */ }
+      }
     }
   };
 
@@ -719,7 +756,7 @@ export default function CustomerForm({
 
   return (
     <GlassCard className="p-5">
-      <form ref={formArrowRef} id="customer-form" onSubmit={handleSubmit} className="space-y-6">
+      <form ref={formArrowRef} id="customer-form" onSubmit={handleSubmit} onKeyDown={handleFormEnterKey} className="space-y-6">
         <DraftRecoveryBanner guard={guard} />
         {/* =============================================================== */}
         {/* SECTION 1: BASIC CUSTOMER & CREDIT INFORMATION                  */}
