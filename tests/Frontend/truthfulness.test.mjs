@@ -112,7 +112,8 @@ test('stale titles: unmapped routes set their own title via usePageTitle', () =>
 
 test('disabled buttons look disabled in app.css', () => {
   const css = readSrc('resources/css/app.css');
-  assert.ok(/button:disabled \{\s*cursor: not-allowed;\s*opacity: 0\.55;/.test(css));
+  assert.ok(/button:disabled \{\s*cursor: not-allowed;[\s\S]*?opacity: 0\.8;/.test(css),
+    'global disabled style: not-allowed + 0.8 opacity (readable, 2026-12-23)');
 });
 
 test('ledgers use deduped account options', () => {

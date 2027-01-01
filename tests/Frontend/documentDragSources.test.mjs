@@ -217,7 +217,9 @@ const WIRED_SOURCES = [
   ['resources/js/pages/SaleInvoice/Index.jsx', 'sale_invoice', 'invoice.id'],
   ['resources/js/pages/SaleInvoice/BarcodePos.jsx', 'sale_invoice', 'completedSale.invoice_id'],
   ['resources/js/pages/SaleInvoice/BarcodePos.jsx', 'quotation', 'p.draftId ?? null'],
-  ['resources/js/pages/PurchaseInvoice/Show.jsx', 'purchase_invoice', 'Number(inv?.id || id) || null'],
+  // Show.jsx is now a Tax/Legacy wrapper; BOTH real shows must stay wired.
+  ['resources/js/pages/PurchaseInvoice/ShowTax.jsx', 'purchase_invoice', 'Number(inv?.id || id) || null'],
+  ['resources/js/pages/PurchaseInvoice/ShowLegacy.jsx', 'purchase_invoice', 'Number(inv?.id || id) || null'],
   ['resources/js/pages/PurchaseInvoice/index.jsx', 'purchase_invoice', 'inv.id'],
   ['resources/js/pages/PurchaseReturn/index.jsx', 'purchase_return', 'viewingReturn?.id'],
   ['resources/js/pages/Payments/index.jsx', 'payment', 'payment.id'],
@@ -395,7 +397,8 @@ test('every document source except the explicit challan button has a full surfac
     'resources/js/pages/Ledger/CustomerLedgerPage.jsx',
     'resources/js/pages/Ledger/SupplierLedgerPage.jsx',
     'resources/js/pages/Payments/index.jsx',
-    'resources/js/pages/PurchaseInvoice/Show.jsx',
+    'resources/js/pages/PurchaseInvoice/ShowTax.jsx',
+    'resources/js/pages/PurchaseInvoice/ShowLegacy.jsx',
     'resources/js/pages/PurchaseInvoice/index.jsx',
     'resources/js/pages/PurchaseReturn/index.jsx',
     'resources/js/pages/Reports/MissingReports.jsx',
@@ -418,8 +421,8 @@ test('every document source except the explicit challan button has a full surfac
       assert.ok(tag.includes('surfaceSelector='), `${file}: full surface missing`);
     }
   }
-  assert.equal(total, 24);
-  assert.equal(surfaces, 23);
+  assert.equal(total, 25);
+  assert.equal(surfaces, 24);
 });
 
 test('invoice rows open on a no-movement click but not from row actions', () => {

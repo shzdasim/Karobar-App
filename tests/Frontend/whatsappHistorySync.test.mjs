@@ -103,10 +103,12 @@ test('popup + page: historySync comes from the existing /status poll — no seco
   assert.equal(count(popup, /setInterval\(fetchStatus, 10000\)/g), 1, 'popup keeps exactly one status poll');
   // Page: its /status fetch (now on a 10s interval) feeds the same prop.
   assert.ok(/historySync=\{agentStatus\?\.history_sync/.test(page), 'page passes its polled history_sync to the inbox');
-  assert.ok(/setInterval\(fetchAgentStatus, 10000\)/.test(page), 'page re-polls status every 10s for the banner');
-  // Neither surface adds another polling loop for sync state.
-  assert.equal(count(page, /setInterval\(/g), 1, 'page has exactly one interval (status)');
-  assert.equal(count(popup, /setInterval\(/g), 1, 'popup has exactly one interval (status)');
+  assert.ok(/startVisibilityPoll\(fetchAgentStatus, 10000\)/.test(page), 'page re-polls status every 10s for the banner');
+  // Neither surface adds another polling loop for sync state. Count
+  // every poll starter (interval / visibility / leader) per owner.
+  const starters = /\b(?:setInterval|startLeaderPoll|startVisibilityPoll)\(/g;
+  assert.equal(count(page, starters), 1, 'page has exactly one polling loop (status)');
+  assert.equal(count(popup, starters), 1, 'popup has exactly one polling loop (status)');
 });
 
 // --- Media-only history rows render a type label, never empty text ----------

@@ -46,7 +46,7 @@ const readOnly = parseDistributionContext({
 
 test('nav: non-buyer distribution menus hidden; Help always; trial/read-only keep menus', () => {
   const retailNav = distributionNavSections(NAV_SECTIONS, retail);
-  for (const hidden of ['Towns & Areas', 'Salesmen & Routes', 'Supply / Gatepass',
+  for (const hidden of ['Towns, Blocks & Zones', 'Salesmen & Routes', 'Supply / Gatepass',
     'Company Claims', 'Schemes & Rates', 'Recovery', 'Group Reports',
     'Companies (Principals)', 'Principal Excel Pack', 'Start Empty']) {
     assert.ok(!names(retailNav).includes(hidden), `${hidden} hidden for non-buyer`);
@@ -55,7 +55,7 @@ test('nav: non-buyer distribution menus hidden; Help always; trial/read-only kee
   for (const ctx of [trial, readOnly]) {
     const items = byName(distributionNavSections(NAV_SECTIONS, ctx));
     assert.equal(items['Start Empty'].path, '/distribution/start-empty');
-    assert.ok(items['Towns & Areas'], 'menus stay in trial/read-only');
+    assert.ok(items['Towns, Blocks & Zones'], 'menus stay in trial/read-only');
     assert.ok(items['Help & Training']);
   }
   assert.equal(trial.addonStatus, 'trial');
@@ -156,6 +156,7 @@ test('wiring: licence card, dashboard banner, routes, settings component, Urdu R
 test('product search modal zero diff vs HEAD', () => {
   const changed = execFileSync('git', ['diff', '--name-only', 'HEAD'],
     { cwd: root, encoding: 'utf8' }).split('\n').filter(Boolean);
-  const modal = changed.filter((f) => /ProductSearch/i.test(f));
+  // Test files about the modal are not the modal; product code only.
+  const modal = changed.filter((f) => /ProductSearch/i.test(f) && !f.startsWith('tests/'));
   assert.deepEqual(modal, [], `modal files changed: ${modal.join(', ')}`);
 });

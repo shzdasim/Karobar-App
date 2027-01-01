@@ -63,20 +63,20 @@ test('Settings: top tabs only, every module tab present', () => {
   assert.match(setting, /onlySubTabs=\{\["pdf_design"\]\}/);
 });
 
-test('199 grouped fields: partitioned across tabs, exactly once, sum = inventory', () => {
+test('217 grouped fields: partitioned across tabs, exactly once, sum = inventory', () => {
   const grouped = Object.values(SETTINGS_FIELD_GROUPS).flat();
-  assert.equal(grouped.length, 199); // 185 + 11 Module 4 + 3 Module 5 + 1 evening halo
+  assert.equal(grouped.length, 217); // 216 + 1 whatsapp automation toggle (fail-safe OFF)
   assert.deepEqual(
     Object.fromEntries(Object.entries(SETTINGS_FIELD_GROUPS).map(([k, v]) => [k, v.length])),
-    { global: 21, ai: 9, sale: 44, purchase: 8, products: 13, finance: 37, security: 3, phone_upload: 2, whatsapp: 22, distribution: 40 });
+    { global: 21, ai: 9, sale: 44, purchase: 8, products: 13, finance: 37, security: 3, phone_upload: 2, whatsapp: 23, distribution: 57 });
   const tabbed = SETTINGS_TABS.flatMap((t) => t.fields);
-  assert.equal(tabbed.length, 199);
-  assert.equal(new Set(tabbed).size, 199, 'field in two tabs');
+  assert.equal(tabbed.length, 217);
+  assert.equal(new Set(tabbed).size, 217, 'field in two tabs');
   assert.deepEqual([...tabbed].sort(), [...grouped].sort(), 'field lost or invented');
   assert.deepEqual(
     Object.fromEntries(SETTINGS_TABS.map((t) => [t.id, t.fields.length])),
-    { general: 8, 'business-mode': 1, distribution: 34, sales: 20, purchases: 8, 'phone-upload': 2, products: 13, printing: 32,
-      whatsapp: 22, bookers: 0, tax: 37, smtp: 8, ai: 9, security: 3,
+    { general: 8, 'business-mode': 1, distribution: 51, sales: 20, purchases: 8, 'phone-upload': 2, products: 13, printing: 32,
+      whatsapp: 23, bookers: 0, tax: 37, smtp: 8, ai: 9, security: 3,
       backup: 0, navigation: 2, license: 0, 'user-manual': 0 });
   // Save encoding still covers exactly the grouped fields.
   const appended = [...form.matchAll(/appendField\(fd, fields, "([a-z0-9_]+)"/g)].map((m) => m[1]);
@@ -91,8 +91,8 @@ test('199 grouped fields: partitioned across tabs, exactly once, sum = inventory
 test('search index covers every setting; layman synonyms find them', () => {
   const index = buildSettingsSearchIndex();
   const cityIndex = buildSettingsSearchIndex({ includeCity: true });
-  assert.equal(index.filter((e) => e.oldHome).length, 199);
-  assert.equal(index.length, 199 + EXTRA_SETTINGS.length);
+  assert.equal(index.filter((e) => e.oldHome).length, 217);
+  assert.equal(index.length, 217 + EXTRA_SETTINGS.length);
   assert.equal(cityIndex.length, index.length + CITY_EXTRA_SETTINGS.length);
   assert.equal(new Set(index.map((e) => `${e.tab}:${e.key}`)).size, index.length, 'duplicate search entry');
   for (const [query, tab] of [

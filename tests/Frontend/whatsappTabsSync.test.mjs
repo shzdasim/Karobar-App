@@ -38,15 +38,19 @@ test('settings tab host: reuses WhatsAppSetting, loads + saves whatsapp_* subset
 });
 
 test('Settings page no longer duplicates connection setup; wizard opts in', () => {
-  // DocumentSharingSetting hides the WhatsApp connection sub-tab unless
-  // showWhatsAppConnection is passed (Setup Wizard only).
-  assert.match(docSharing, /showWhatsAppConnection = false/);
-  assert.match(docSharing, /showWhatsAppConnection && subTab === "whatsapp"/);
+  // DocumentSharingSetting shows only the caller's onlySubTabs: the
+  // Settings printing tab restricts it to the PDF design (WhatsApp
+  // connection lives in Settings -> WhatsApp, never duplicated), and
+  // the Setup Wizard explicitly opts in to all three sub-tabs.
+  assert.match(docSharing, /onlySubTabs = null/);
+  assert.match(docSharing, /allSubTabs\.filter\(\(t\) => onlySubTabs\.includes\(t\.id\)\)/);
+  assert.doesNotMatch(docSharing, /showWhatsAppConnection/);
   const setting = readSrc('resources/js/pages/Setting.jsx');
   assert.doesNotMatch(setting, /id: "sharing"/);
-  assert.match(setting, /activeTab === "printer"[\s\S]*?<DocumentSharingSetting/);
+  assert.match(setting, /activeTabMeta\.id === "printing"[\s\S]*?<DocumentSharingSetting[\s\S]*?onlySubTabs=\{\["pdf_design"\]\}/);
   const wizard = readSrc('resources/js/pages/SetupWizard.jsx');
-  assert.match(wizard, /showWhatsAppConnection/);
+  assert.match(wizard, /onlySubTabs=\{\["pdf_design", "whatsapp", "smtp"\]\}/);
+  assert.doesNotMatch(wizard, /showWhatsAppConnection/);
 });
 
 test('phone sync panel: sync old messages action with progress, stop, honest limits', () => {

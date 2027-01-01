@@ -92,7 +92,7 @@ test('retail / no-add-on sidebar is the untouched menu (same reference)', () => 
     })),
     NAV_SECTIONS);
   assert.ok(names(NAV_SECTIONS).includes('Wholesale Invoices'));
-  assert.ok(!names(NAV_SECTIONS).includes('Towns & Areas'));
+  assert.ok(!names(NAV_SECTIONS).includes('Towns, Blocks & Zones'));
 });
 
 test('Both mode: retail first, DISTRIBUTION section, renamed invoices', () => {
@@ -112,13 +112,27 @@ test('Both mode: retail first, DISTRIBUTION section, renamed invoices', () => {
   const dist = sections.find((s) => s.key === 'distribution');
   assert.deepEqual(dist.items.map((i) => [i.name, i.path, i.perm]), [
     ['Customers', '/parties?tab=customers', 'customer.view'],
-    ['Towns & Areas', '/distribution/towns', 'distribution.view'],
+    ['Towns, Blocks & Zones', '/distribution/towns', 'distribution.view'],
     ['Salesmen & Routes', '/distribution/salesmen', 'distribution.view'],
     ['Supply / Gatepass', '/distribution/supply', 'gatepass.view'],
     ['Schemes & Rates', '/distribution/schemes', 'schemes.view'],
     ['Recovery', '/distribution/recovery', 'recovery.view'],
     ['Company Claims', '/distribution/claims', 'claims.view'],
+    ['Company Ledger', '/distribution/company-ledger', 'distribution.company_ledger'],
+    ['Med Reps & Doctors', '/distribution/med-reps', 'distribution.medrep.view'],
+    ['SPO Orders', '/distribution/med-reps?tab=spo', 'distribution.medrep.view'],
     ['Group Reports', '/distribution/reports', 'distribution.reports.view'],
+    ['Sales Matrix', '/distribution/reports/matrix', 'reports.matrix'],
+    ['Bonus & Hidden Discount', '/distribution/reports/scheme-cost', 'reports.scheme_cost'],
+    ['Period Comparison', '/distribution/reports/compare', 'reports.compare'],
+    ['Retail vs Wholesale', '/distribution/reports/mode-picture', 'reports.mode_picture'],
+    ['Urdu Reports', '/distribution/urdu-reports', 'printing.urdu_reports'],
+    ['Company Excel Formats', '/distribution/excel-formats', 'distribution.excel_formats'],
+    ['Warranty Splitting', '/distribution/warranty', 'sales.warranty'],
+    ['Cheque Register', '/distribution/cheques', 'money.cheques'],
+    ['Samples Register', '/distribution/samples', 'distribution.samples'],
+    ['Shift Sales', '/distribution/shifts', 'money.shifts'],
+    ['Invoice Book Serials', '/distribution/invoice-books', 'sales.invoice_books'],
     ['Start Empty', '/distribution/start-empty', 'distribution.view'],
   ]);
   // Companies (Principals) sits in Inventory, right after Suppliers.
@@ -149,7 +163,7 @@ test('Distribution-only: counter retail screens hide, supply screens stay', () =
     assert.ok(!all.includes(gone), `${gone} hidden in distribution-only`);
   }
   for (const kept of ['Distribution Invoices', 'Sale Returns', 'Customers',
-    'Towns & Areas', 'Salesmen & Routes', 'Companies (Principals)', 'WhatsApp']) {
+    'Towns, Blocks & Zones', 'Salesmen & Routes', 'Companies (Principals)', 'WhatsApp']) {
     assert.ok(all.includes(kept), `${kept} visible in distribution-only`);
   }
   assert.equal(all.filter((n) => n === 'Customers').length, 1);
@@ -166,18 +180,24 @@ test('master field helpers: areas comma list, supply days, customer types', () =
     ['Doctor', 'Wholesale']);
 });
 
-test('settings catalog: 40 distribution fields exactly once, search finds all', () => {
+test('settings catalog: 57 distribution fields exactly once, search finds all', () => {
   const grouped = Object.values(SETTINGS_FIELD_GROUPS).flat();
-  assert.equal(grouped.length, 199); // 185 + 11 Module 4 + 3 Module 5 + 1 evening halo
+  assert.equal(grouped.length, 217); // 216 + 1 whatsapp automation toggle (fail-safe OFF)
   assert.deepEqual(SETTINGS_FIELD_GROUPS.distribution,
     [...DISTRIBUTION_SETTINGS_FIELDS, ...DISTRIBUTION_MODULE2_SETTINGS_FIELDS,
      ...DISTRIBUTION_MODULE3_SETTINGS_FIELDS,
      // Module 4 close/excel fields (Urdu fields live in sale/Printing).
      ...DISTRIBUTION_MODULE4_SETTINGS_FIELDS.slice(0, 7),
+     'distribution_require_company_on_purchase',
+     'distribution_require_route_mode',
+     'distribution_medrep_commission_percent',
+     'distribution_require_medrep_mode',
+     // Modules 8-14 fields.
+     'store_urdu_name', 'store_urdu_address', 'urdu_reports_paper_default', 'excel_formats_reminder_enabled', 'excel_formats_reminder_day', 'warranty_split_enabled', 'warranty_terms_text', 'cheque_bounce_charge', 'cheque_due_alert_days', 'samples_expiry_alert_days', 'shift_require_mode', 'shift_variance_approval_required', 'invoice_book_mode',
      ...DISTRIBUTION_MODULE5_SETTINGS_FIELDS]);
   const tabbed = SETTINGS_TABS.flatMap((t) => t.fields);
-  assert.equal(tabbed.length, 199);
-  assert.equal(new Set(tabbed).size, 199, 'field in two tabs');
+  assert.equal(tabbed.length, 217);
+  assert.equal(new Set(tabbed).size, 217, 'field in two tabs');
   assert.deepEqual([...tabbed].sort(), [...grouped].sort());
   const byId = Object.fromEntries(SETTINGS_TABS.map((t) => [t.id, t]));
   assert.deepEqual(byId['business-mode'].fields, ['business_mode']);
@@ -186,7 +206,7 @@ test('settings catalog: 40 distribution fields exactly once, search finds all', 
     assert.ok(byId.sales.fields.includes(field), `${field} in Sales tab`);
   }
   const index = buildSettingsSearchIndex();
-  assert.equal(index.filter((e) => e.oldHome).length, 199);
+  assert.equal(index.filter((e) => e.oldHome).length, 217);
   for (const [query, key] of [
     ['business mode', 'business_mode'],
     ['licence warn', 'distribution_licence_warn_days'],
@@ -250,7 +270,7 @@ test('wiring: context, guard, routes, chip, keyboard, masters endpoints', () => 
   assert.match(sidebar, /@tabler\/icons-react/);
   const layout = read('resources/js/layouts/DashboardLayout.jsx');
   assert.match(layout, /ctrlKey && e\.altKey/);
-  assert.match(layout, /Towns & Areas/);
+  assert.match(layout, /Towns, Blocks & Zones/);
   const master = read('resources/js/pages/Distribution/DistributionMaster.jsx');
   for (const ep of ['/api/distribution/towns', '/api/distribution/salesmen',
     '/api/distribution/companies']) {

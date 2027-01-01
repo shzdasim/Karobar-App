@@ -66,8 +66,13 @@ test('7 departments, every page exactly once, familiar names kept', () => {
   assert.ok(both.stock.includes('Products') && both.stock.includes('Purchase Invoices'));
   assert.ok(both.stock.includes('Companies (Principals)'));
   assert.deepEqual(both.distribution, [
-    'Customers', 'Towns & Areas', 'Salesmen & Routes', 'Supply / Gatepass',
-    'Schemes & Rates', 'Recovery', 'Company Claims', 'Group Reports', 'Start Empty',
+    'Customers', 'Towns, Blocks & Zones', 'Salesmen & Routes', 'Supply / Gatepass',
+    'Schemes & Rates', 'Recovery', 'Company Claims', 'Company Ledger',
+    'Med Reps & Doctors', 'SPO Orders', 'Group Reports', 'Sales Matrix',
+    'Bonus & Hidden Discount', 'Period Comparison', 'Retail vs Wholesale',
+    'Urdu Reports', 'Company Excel Formats', 'Warranty Splitting',
+    'Cheque Register', 'Samples Register', 'Shift Sales',
+    'Invoice Book Serials', 'Start Empty',
   ]);
   assert.ok(both.money.includes('Customer Ledger') && both.money.includes('Principal Excel Pack'));
   assert.ok(both.people.includes('Employees, Salary & Advance Money'));

@@ -145,7 +145,9 @@ test("picker component renders a window, never the whole list", () => {
 
 test("invoice grids merge through the capped identity-preserving helper", () => {
   for (const rel of [
-    "resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx",
+    // PurchaseInvoiceForm.jsx is a wrapper; both real forms merge.
+    "resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormTax.jsx",
+    "resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormLegacy.jsx",
     "resources/js/pages/SaleInvoice/SaleInvoiceRetailForm.jsx",
     "resources/js/pages/SaleInvoice/SaleInvoiceWholesaleForm.jsx",
     "resources/js/pages/PurchaseOrders.jsx",

@@ -269,7 +269,10 @@ test('shared tabs and form-arrow rollout are wired to named surfaces', () => {
     'resources/js/pages/Bookers/index.jsx',
     'resources/js/pages/SaleInvoice/SaleInvoiceRetailForm.jsx',
     'resources/js/pages/SaleInvoice/SaleInvoiceWholesaleForm.jsx',
-    'resources/js/pages/PurchaseInvoice/PurchaseInvoiceForm.jsx',
+    // PurchaseInvoiceForm.jsx is now a wrapper; both real forms
+    // (Tax + Legacy) carry the arrow navigation (full-test A-10).
+    'resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormTax.jsx',
+    'resources/js/pages/PurchaseInvoice/PurchaseInvoiceFormLegacy.jsx',
   ]) {
     assert.match(readSrc(f), /useFormArrowNavigation/, f);
   }

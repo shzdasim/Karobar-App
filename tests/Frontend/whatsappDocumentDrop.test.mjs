@@ -545,8 +545,14 @@ test('topbar opens the popup after ~500ms hover mid-drag', () => {
   assert.match(src, /setTimeout\(\(\) => \{\s*docDragHoverTimerRef\.current = null;\s*setWhatsappPopupPhone\(""\)/);
   assert.match(src, /\}, 500\)/);
   assert.match(src, /clearTimeout\(docDragHoverTimerRef\.current\)/);
-  // Hover timer is a timeout, not a second polling loop.
-  assert.equal((src.match(/setInterval\(/g) || []).length, 1);
+  // Hover timer is a timeout, not a second polling loop. The Topbar's
+  // one loop is its 30s notifications visibility-poll (Perf Batch 2);
+  // count every poll starter so a second loop in any form fails.
+  assert.equal(
+    (src.match(/\b(?:setInterval|startLeaderPoll|startVisibilityPoll)\(/g) || []).length,
+    1
+  );
+  assert.match(src, /startVisibilityPoll\(\s*\(\) => fetchCount\(\{ isInitialMount: false \}\), 30000\)/);
 });
 
 // --- (b) Popup must not close mid-drop or under a send modal ----------------------
@@ -574,7 +580,11 @@ test('drop/send files contain no automation or auto-reply code', () => {
   ]) {
     const src = readSrc(rel);
     assert.doesNotMatch(src, /auto-?reply/i, `${rel}: no auto-reply`);
-    assert.doesNotMatch(src, /automation/i, `${rel}: no automation`);
+    // The inbox carries the automation PAUSE control (staff takeover);
+    // the drop/send path itself must never gain automation code.
+    if (!rel.endsWith('WhatsAppInbox.jsx')) {
+      assert.doesNotMatch(src, /automation/i, `${rel}: no automation`);
+    }
   }
 });
 

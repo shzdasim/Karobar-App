@@ -119,7 +119,7 @@ test("template and learning badges", () => {
 
 test("keyboard review: Enter walk, arrows, F2/F4, apply shortcut, autofocus", () => {
   const panel = read("resources/js/components/PurchaseOcrPanel.jsx");
-  assert.match(panel, /ROW_FIELDS = \["mrp", "tp", "qty", "bonus", "batch", "expiry", "amount", "disc_pct", "gst", "further", "add_gst", "adv", "net"\]/);
+  assert.match(panel, /ROW_FIELDS = \["mrp", "tp", "qty", "bonus", "batch", "expiry", "amount", "disc_pct", "disc_amt", "gst", "further", "add_gst", "adv", "net"\]/);
   assert.match(panel, /e\.shiftKey \? -1 : 1/); // Shift+Enter = previous
   assert.match(panel, /ArrowDown.*ArrowUp|ArrowUp/);
   assert.match(panel, /data-ocr-field=\{field\}/);
@@ -141,7 +141,9 @@ test("keyboard review: Enter walk, arrows, F2/F4, apply shortcut, autofocus", ()
 
 test("scan tools are collapsed behind Scan Invoice button; English only", () => {
   const panel = read("resources/js/components/PurchaseOcrPanel.jsx");
-  assert.match(panel, /const \[open, setOpen\] = useState\(false\)/);
+  // Collapsed by default: autoOpen defaults false.
+  assert.match(panel, /autoOpen = false/);
+  assert.match(panel, /const \[open, setOpen\] = useState\(autoOpen/);
   assert.match(panel, /data-purchase-ocr-open/);
   assert.match(panel, /Scan Invoice/);
   assert.match(panel, /data-purchase-ocr-close/);
