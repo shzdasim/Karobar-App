@@ -666,7 +666,7 @@ test('recovery: town totals = Aging exactly; FIFO, manual override, advance, che
   r = await api(adminToken, '/api/distribution/recovery/collect', {
     method: 'POST',
     body: { customer_id: customerB, amount: 460, date: TODAY, method: 'cheque',
-      salesman_id: salesmanB, cheque_no: 'CHQ-77', allocation_mode: 'manual',
+      salesman_id: salesmanB, cheque_no: 'CHQ-77', bank_name: 'M2 Bank', cheque_date: TODAY, allocation_mode: 'manual',
       allocations: [{ sale_invoice_id: saleB1.id, amount: 460 }] },
   });
   assert.equal(r.status, 201, r.text);
@@ -1131,13 +1131,17 @@ test('recovery: zone filter keeps no-town dues visible; block-only customer + pu
   // Zone-filtered recovery: the 461 must appear as unassigned, not vanish.
   r = await api(adminToken, `/api/distribution/recovery?zone_id=${zoneId}`);
   assert.equal(r.status, 200, r.text);
-  const row = r.json.rows.find((x) => x.customer_id === noTown);
-  assert.ok(row, `no-town due visible in zone view: ${JSON.stringify(r.json.totals)}`);
+  // Unassigned is separate from the filtered route rows/totals.
+  assert.ok(!r.json.rows.some((x) => x.customer_id === noTown),
+    'no-town due not mixed into filtered rows');
+  const row = (r.json.unassigned_rows || []).find((x) => x.customer_id === noTown);
+  assert.ok(row, `no-town due visible as unassigned: ${JSON.stringify(r.json.totals)}`);
   assert.equal(row.total_due, 461);
   assert.equal(row.unassigned, true);
-  assert.match(row.town_name, /assign town/);
+  assert.match(row.assignment_issue, /assign town/);
   assert.ok(r.json.totals.unassigned_due >= 461);
-  assert.equal(r.json.totals.total_due,
+  assert.equal(r.json.totals.total_due, r.json.totals.filtered_due);
+  assert.equal(r.json.totals.grand_total_due,
     Math.round((r.json.totals.filtered_due + r.json.totals.unassigned_due) * 100) / 100);
 
   // Purchase batch_number/expiry_date aliases create the batch row.

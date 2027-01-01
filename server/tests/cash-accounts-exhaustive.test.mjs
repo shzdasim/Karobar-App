@@ -242,15 +242,15 @@ after(async () => {
 });
 
 test('sales purchases returns: cash/bank/split/credit, edit Yes/No, reverse/delete, exact paisa', async () => {
-  // Sale bill totals are integer-rupee by POS design: a 123.45 line
-  // bills and deposits exactly 123.00 (no drawer/bill mismatch).
+  // Sale bill totals are paisa-exact: a 123.45 line bills and
+  // deposits exactly 123.45 (no integer rounding, no drawer mismatch).
   const roundedSale = await makeSale(12345);
-  assert.equal(cents(dbq(`SELECT total FROM sale_invoices WHERE id=${roundedSale.id};`)), 12300);
-  await move('cash sale integer-rounded bill', { cash: 12300 });
+  assert.equal(cents(dbq(`SELECT total FROM sale_invoices WHERE id=${roundedSale.id};`)), 12345);
+  await move('cash sale paisa-exact bill', { cash: 12345 });
   await expectStatus(api(`/api/sale-invoices/${roundedSale.id}/reverse`, {
     method: 'POST', body: { reason: 'exhaustive rounding' },
   }), [200, 201], 'rounded sale reverse');
-  await move('rounded sale reverse', { cash: -12300 });
+  await move('rounded sale reverse', { cash: -12345 });
 
   const sale = await makeSale(12300);
   await move('cash sale 123.00', { cash: 12300 });
@@ -287,7 +287,7 @@ test('sales purchases returns: cash/bank/split/credit, edit Yes/No, reverse/dele
   await expectStatus(api(`/api/sale-invoices/${split.id}`, { method: 'DELETE' }), [200, 204], 'split sale delete');
   await move('split sale delete reverses every leg', { cash: -3333, bank: -3333, wallet: -3334 });
 
-  const creditSale = await makeSale(30000, { invoice_type: 'credit', total_receive: money(10001) });
+  const creditSale = await makeSale(30015, { invoice_type: 'credit', total_receive: money(10001), items: [saleLine(30015, 15)] });
   await move('credit sale partial cash', { cash: 10001 });
   const saleReturn = await expectStatus(api('/api/sale-returns', {
     method: 'POST',
@@ -307,9 +307,9 @@ test('sales purchases returns: cash/bank/split/credit, edit Yes/No, reverse/dele
       items: [{ product_id: productId, unit_return_quantity: 1, unit_sale_price: 25.02 }],
     },
   }), [200], 'sale return edit cash->bank');
-  await move('sale return edit method switch', { cash: 2001, bank: -2502 });
+  await move('sale return edit method switch', { cash: 2001, bank: -2001 });
   await expectStatus(api(`/api/sale-returns/${saleReturn.json.id}`, { method: 'DELETE' }), [200], 'sale return delete');
-  await move('sale return delete', { bank: 2502 });
+  await move('sale return delete', { bank: 2001 });
   await expectStatus(api(`/api/sale-invoices/${creditSale.id}/reverse`, {
     method: 'POST', body: { reason: 'exhaustive test' },
   }), [200, 201], 'credit sale reverse');
@@ -335,9 +335,9 @@ test('sales purchases returns: cash/bank/split/credit, edit Yes/No, reverse/dele
       }],
     },
   }), [201], 'cash purchase return');
-  await move('cash purchase return', { cash: 1002 });
+  await move('cash purchase return', { cash: 1800 });
   await expectStatus(api(`/api/purchase-returns/${purchaseReturn.json.id}`, { method: 'DELETE' }), [200, 204], 'purchase return delete');
-  await move('purchase return delete', { cash: -1002 });
+  await move('purchase return delete', { cash: -1800 });
   await expectStatus(api(`/api/purchase-invoices/${purchase.id}/reverse`, {
     method: 'POST', body: { reason: 'exhaustive test' },
   }), [200, 201], 'purchase reverse');

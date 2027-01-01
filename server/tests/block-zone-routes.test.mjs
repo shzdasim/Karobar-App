@@ -291,17 +291,20 @@ test('invoice snapshot + recovery/group reconcile exact, filters', async () => {
   assert.equal(rec.unassigned.total_due, 500);
 
   r = await api(adminToken, `/api/distribution/recovery?zone_id=${zoneNorth}`);
-  // B2: a filtered Recovery sheet must never hide no-town dues —
-  // filtered_due is the zone, unassigned_due rides along visibly,
-  // total_due is everything shown (1500 + 500).
+  // A filtered Recovery sheet must never hide no-town dues, but
+  // unassigned is separate: total_due is the filtered zone only,
+  // grand_total_due = filtered + unassigned (1500 + 500).
   assert.equal(r.json.totals.filtered_due, 1500);
   assert.equal(r.json.totals.unassigned_due, 500);
-  assert.equal(r.json.totals.total_due, 2000);
-  assert.ok(r.json.rows.some((row) => row.unassigned), 'no-town row visible in filtered sheet');
+  assert.equal(r.json.totals.total_due, 1500);
+  assert.equal(r.json.totals.grand_total_due, 2000);
+  assert.ok(!r.json.rows.some((row) => row.unassigned), 'unassigned not in filtered rows');
+  assert.ok(r.json.unassigned_rows.some((row) => row.unassigned), 'no-town row visible as unassigned');
   assert.equal(r.json.route_reconcile.total_due, 2400); // reconcile stays whole-shop
   r = await api(adminToken, `/api/distribution/recovery?block_id=${blockA}`);
   assert.equal(r.json.totals.filtered_due, 1000);
-  assert.equal(r.json.totals.total_due, 1000 + r.json.totals.unassigned_due);
+  assert.equal(r.json.totals.total_due, 1000);
+  assert.equal(r.json.totals.grand_total_due, 1000 + r.json.totals.unassigned_due);
   assert.ok(r.json.rows.some((row) => row.block_name === 'Block A'), 'Block A rows shown');
 
   for (const groupBy of ['zone', 'block']) {
