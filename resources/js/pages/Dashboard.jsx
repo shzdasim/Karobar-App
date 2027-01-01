@@ -456,6 +456,10 @@ export default function Dashboard() {
     salesCredit: 0,
     purchasesDebit: 0,
     purchasesCredit: 0,
+    salesReceived: 0,
+    salesDue: 0,
+    purchasesPaid: 0,
+    purchasesDue: 0,
   });
 
   const [prevCards, setPrevCards] = useState({
@@ -467,6 +471,10 @@ export default function Dashboard() {
     salesCredit: 0,
     purchasesDebit: 0,
     purchasesCredit: 0,
+    salesReceived: 0,
+    salesDue: 0,
+    purchasesPaid: 0,
+    purchasesDue: 0,
   });
 
   const [series, setSeries] = useState({
@@ -653,6 +661,10 @@ export default function Dashboard() {
           salesCredit: Number(summary?.totals?.sales_credit || 0),
           purchasesDebit: Number(summary?.totals?.purchases_debit ?? (summary?.totals?.purchases || 0)),
           purchasesCredit: Number(summary?.totals?.purchases_credit || 0),
+          salesReceived: Number(summary?.totals?.sales_received ?? summary?.totals?.sales_debit ?? 0),
+          salesDue: Number(summary?.totals?.sales_due ?? summary?.totals?.sales_credit ?? 0),
+          purchasesPaid: Number(summary?.totals?.purchases_paid ?? summary?.totals?.purchases_debit ?? 0),
+          purchasesDue: Number(summary?.totals?.purchases_due ?? summary?.totals?.purchases_credit ?? 0),
           advanceTaxCollected: Number(summary?.totals?.advance_tax_collected || 0),
           advanceTaxAbsorbed: Number(summary?.totals?.advance_tax_absorbed || 0),
           advanceTaxPaid: Number(summary?.totals?.advance_tax_paid || 0),
@@ -676,6 +688,10 @@ export default function Dashboard() {
           salesCredit: Number(prev.sales_credit || 0),
           purchasesDebit: Number(prev.purchases_debit ?? (prev.purchases || 0)),
           purchasesCredit: Number(prev.purchases_credit || 0),
+          salesReceived: Number(prev.sales_received ?? prev.sales_debit ?? 0),
+          salesDue: Number(prev.sales_due ?? prev.sales_credit ?? 0),
+          purchasesPaid: Number(prev.purchases_paid ?? prev.purchases_debit ?? 0),
+          purchasesDue: Number(prev.purchases_due ?? prev.purchases_credit ?? 0),
           advanceTaxCollected: Number(prev.advance_tax_collected || 0),
           advanceTaxAbsorbed: Number(prev.advance_tax_absorbed || 0),
           advanceTaxPaid: Number(prev.advance_tax_paid || 0),
@@ -887,12 +903,19 @@ export default function Dashboard() {
               <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[var(--workspace-ink)]">
                 Dashboard
               </h1>
-              <span className="dashboard-live">
+              {/* Truthful label: "Live Store" only after real data has
+                  loaded (booted) — never while still loading/testing
+                  the connection, and never on a failed load. */}
+              <span className="dashboard-live" data-dashboard-live-label>
                 <span className="relative flex h-2 w-2">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                  <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+                  {booted && !loadError && (
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                  )}
+                  <span className={`relative inline-flex h-2 w-2 rounded-full ${
+                    loadError ? "bg-rose-500" : booted ? "bg-emerald-500" : "bg-amber-500"
+                  }`} />
                 </span>
-                {loadError ? "Connection issue" : "Live Store"}
+                {loadError ? "Connection issue" : booted ? "Live Store" : "Loading store…"}
               </span>
             </div>
             <p className="text-xs text-[var(--workspace-muted)] flex items-center gap-1.5 mt-0.5">
@@ -1095,8 +1118,8 @@ export default function Dashboard() {
                   {booted ? `Rs ${fmtCurrency(netSalesShown)}` : "—"}
                 </div>
                 <div className="text-xs text-[var(--workspace-muted)] mt-1.5 flex items-center justify-between gap-2 flex-wrap font-medium">
-                  <span>Cash: <strong className="text-[var(--workspace-ink)] font-mono font-semibold">{money(cards.salesDebit)}</strong></span>
-                  <span>Credit: <strong className="text-[var(--workspace-ink)] font-mono font-semibold">{money(cards.salesCredit)}</strong></span>
+                  <span>Received: <strong className="text-[var(--workspace-ink)] font-mono font-semibold">{money(cards.salesReceived)}</strong></span>
+                  <span>Dues: <strong className="text-[var(--workspace-ink)] font-mono font-semibold">{money(cards.salesDue)}</strong></span>
                 </div>
               </div>
               <div className="mt-3 pt-2 border-t border-[var(--workspace-border)]">
@@ -1130,8 +1153,8 @@ export default function Dashboard() {
                   {booted ? `Rs ${fmtCurrency(purchasesShown)}` : "—"}
                 </div>
                 <div className="text-xs text-[var(--workspace-muted)] mt-1.5 flex items-center justify-between gap-2 flex-wrap font-medium">
-                  <span>Paid: <strong className="text-[var(--workspace-ink)] font-mono font-semibold">{money(cards.purchasesDebit)}</strong></span>
-                  <span>Dues: <strong className="text-[var(--workspace-ink)] font-mono font-semibold">{money(cards.purchasesCredit)}</strong></span>
+                  <span>Paid: <strong className="text-[var(--workspace-ink)] font-mono font-semibold">{money(cards.purchasesPaid)}</strong></span>
+                  <span>Dues: <strong className="text-[var(--workspace-ink)] font-mono font-semibold">{money(cards.purchasesDue)}</strong></span>
                 </div>
               </div>
               <div className="mt-3 pt-2 border-t border-[var(--workspace-border)]">
@@ -1713,9 +1736,9 @@ export default function Dashboard() {
                 Customer Receivables (Credit)
               </span>
               <div className="text-2xl font-bold font-mono text-[var(--workspace-ink)] mt-2">
-                {money(cards.salesCredit)}
+                {money(cards.salesDue)}
               </div>
-              <p className="text-xs text-[var(--workspace-muted)] mt-1">Credit sales in this period</p>
+              <p className="text-xs text-[var(--workspace-muted)] mt-1">Still owed on sales in this period</p>
             </div>
 
             <div className="g-card p-4 border-l-4 border-l-purple-500 flex flex-col justify-between">
@@ -1723,9 +1746,9 @@ export default function Dashboard() {
                 Supplier Payables (Dues)
               </span>
               <div className="text-2xl font-bold font-mono text-[var(--workspace-ink)] mt-2">
-                {money(cards.purchasesCredit)}
+                {money(cards.purchasesDue)}
               </div>
-              <p className="text-xs text-[var(--workspace-muted)] mt-1">Outstanding supplier payables</p>
+              <p className="text-xs text-[var(--workspace-muted)] mt-1">Still owed on purchases in this period</p>
             </div>
 
             <div className="g-card p-4 border-l-4 border-l-rose-500 flex flex-col justify-between">

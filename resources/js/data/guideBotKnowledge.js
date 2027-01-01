@@ -2704,8 +2704,8 @@ export const SCREEN_GUIDES = {
     ],
   },
 
-  "/reports/overdue-work-queue": {
-    key: "/reports/overdue-work-queue",
+  "/reports/outstanding-aging-work-queue": {
+    key: "/reports/outstanding-aging-work-queue",
     category: "reports",
     title: { en: "Overdue Collections Work Queue", ur: "واجب الادا وصولیوں کی فہرست (Overdue Queue)" },
     section: { en: "Reports — Financial & Tax", ur: "رپورٹس — مالیاتی اور ٹیکس" },
