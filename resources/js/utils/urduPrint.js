@@ -40,31 +40,43 @@ function heading(ur, en, language) {
 function shell({ title, paper, language, fontScale = 100, body }) {
   const thermal = paper === "thermal80" || paper === "thermal58";
   const widthMm = paper === "thermal58" ? 58 : thermal ? 80 : 210;
-  const base = (thermal ? 12 : 14) * (Number(fontScale) || 100) / 100;
+  // Content sits INSIDE the printable head span, same geometry as the
+  // English print contract (printGeometry.js): 68mm on an 80mm roll,
+  // 48mm on 58mm, 190mm on A4. The old widthMm-4 sheet (76/54mm)
+  // printed past the head and clipped both edges on the shop printer.
+  const contentMm = paper === "thermal58" ? 48 : thermal ? 68 : 190;
+  const base = (thermal ? 11 : 14) * (Number(fontScale) || 100) / 100;
+  const cellPad = thermal ? "3px 2px" : "5px 6px";
   return `<!DOCTYPE html>
 <html lang="ur" dir="rtl"><head><meta charset="utf-8">
 <title>${esc(title)}</title>
 <style>
-  @page { size: ${thermal ? `${widthMm}mm auto` : "A4"}; margin: ${thermal ? "2mm" : "10mm"}; }
+  @page { size: ${thermal ? `${widthMm}mm auto` : "A4"}; margin: ${thermal ? "0" : "10mm"}; }
+  * { box-sizing: border-box; }
   body { font-family: ${URDU_FONT_BODY}; direction: rtl; text-align: right;
-    color: #111; background: #fff; margin: 0; font-size: ${base}px; line-height: 1.9; }
-  .sheet { width: ${thermal ? `${widthMm - 4}mm` : "auto"}; margin: 0 auto; }
-  h1 { font-size: ${base * 1.5}px; margin: 0; line-height: 1.8; }
-  h2 { font-size: ${base * 1.15}px; margin: 4px 0; }
-  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+    color: #111; background: #fff; margin: 0; font-size: ${base}px; line-height: 2.05; }
+  .sheet { width: ${contentMm}mm; max-width: 100%; margin: 0 auto;
+    padding: ${thermal ? "2mm 0 4mm" : "0"}; overflow: visible; }
+  h1 { font-size: ${base * 1.5}px; margin: 0; line-height: 2; overflow-wrap: anywhere; }
+  h2 { font-size: ${base * 1.15}px; margin: 4px 0; line-height: 1.95; }
+  table { width: 100%; max-width: 100%; border-collapse: collapse; margin-top: 8px;
+    table-layout: fixed; }
   th { font-family: ${URDU_FONT_HEADING}; font-weight: 700; text-align: right;
-    border-bottom: 2px solid #111; padding: 4px 6px; line-height: 1.6; }
-  td { padding: 4px 6px; border-bottom: 1px solid #ddd; vertical-align: top; }
+    border-bottom: 2px solid #111; padding: ${cellPad}; line-height: 1.9;
+    overflow-wrap: anywhere; }
+  td { padding: ${cellPad}; border-bottom: 1px solid #ddd; vertical-align: top;
+    line-height: 1.95; overflow-wrap: anywhere; }
   th .en, td .en { font-family: Arial, sans-serif; font-size: 0.78em; color: #444; }
   .num { direction: ltr; unicode-bidi: embed; text-align: left;
-    font-family: Arial, sans-serif; white-space: nowrap; }
-  .prod { direction: ltr; text-align: left; font-family: Arial, sans-serif; }
+    font-family: Arial, sans-serif; white-space: nowrap; font-size: 0.94em; }
+  .prod { direction: ltr; text-align: left; font-family: Arial, sans-serif;
+    overflow-wrap: anywhere; word-break: break-word; }
   .totals { margin-top: 10px; margin-right: auto; width: ${thermal ? "100%" : "55%"}; }
-  .totals td { border-bottom: none; padding: 2px 6px; }
+  .totals td { border-bottom: none; padding: ${thermal ? "2px" : "3px 6px"}; }
   .grand { font-weight: 700; border-top: 2px solid #111; font-size: 1.12em; }
   .collect { font-weight: 700; font-size: 1.15em; }
   .meta { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-  .sign { display: flex; justify-content: space-between; margin-top: 36px; }
+  .sign { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 36px; }
   .sign div { border-top: 1px solid #111; padding-top: 4px; min-width: 32%; text-align: center; }
   .scheme-note { margin-top: 6px; }
   .muted { color: #555; font-size: 0.9em; }
@@ -118,7 +130,7 @@ export function urduInvoiceHtml(data = {}) {
     ${cust.town ? `<div>${heading("شہر / علاقہ", "Town / Area", language)}: ${esc(cust.town)}</div>` : ""}
     ${cust.salesman ? `<div>${heading("سیلز مین", "Salesman", language)}: ${esc(cust.salesman)}</div>` : ""}
   </div>
-  <table><thead><tr>
+  <table class="items"><colgroup><col style="width:6%"><col style="width:33%"><col style="width:10%"><col style="width:10%"><col style="width:13%"><col style="width:12%"><col style="width:16%"></colgroup><thead><tr>
     <th>${heading("نمبر", "No.", language)}</th>
     <th>${heading("دوائی کا نام", "Product", language)}</th>
     <th>${heading("مقدار", "Qty", language)}</th>
@@ -227,7 +239,7 @@ export function urduStockHtml(data = {}) {
   const body = `${shopHeader(data, language)}
   <h2 style="text-align:center">${heading("اسٹاک رپورٹ", "Stock Report", language)}</h2>
   ${data.date ? `<div>${heading("تاریخ", "Date", language)}: <span class="num">${esc(data.date)}</span></div>` : ""}
-  <table><thead><tr>
+  <table class="items"><colgroup><col style="width:6%"><col style="width:32%"><col style="width:20%"><col style="width:12%"><col style="width:12%"><col style="width:18%"></colgroup><thead><tr>
     <th>${heading("نمبر", "No.", language)}</th>
     <th>${heading("دوائی کا نام", "Product", language)}</th>
     <th>${heading("کمپنی", "Company", language)}</th>

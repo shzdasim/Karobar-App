@@ -18,6 +18,19 @@ function parseRange(req) {
 
 const dashPerms = ['sale-invoice.view', 'purchase-invoice.view', 'report.sale-detail.view', 'report.purchase-detail.view', 'report.cost-of-sale.view'];
 const NOT_REVERSED = `(status IS NULL OR status != 'reversed')`;
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+// Day-mimic fix: Paid/Dues (and Received/Dues) are money actually
+// settled vs still owed on the period's invoices, NOT the full totals
+// of Debit vs Credit invoices. A 648.48 Credit purchase paid 500 is
+// Paid 500 / Dues 148.48 (was Paid 0 / Dues 648.48). Settled is capped
+// at the bill (excess is party credit, not paid-on-this-bill); a legacy
+// Debit invoice with 0 paid/received was settled in full at the counter.
+const SALE_SETTLED = `CASE WHEN COALESCE(invoice_type, 'debit') = 'debit' AND COALESCE(total_receive, 0) <= 0 THEN COALESCE(total, 0)
+  WHEN COALESCE(total_receive, 0) >= COALESCE(total, 0) THEN COALESCE(total, 0)
+  WHEN COALESCE(total_receive, 0) <= 0 THEN 0 ELSE total_receive END`;
+const PURCHASE_SETTLED = `CASE WHEN COALESCE(invoice_type, 'debit') = 'debit' AND COALESCE(total_paid, 0) <= 0 THEN COALESCE(total_amount, 0)
+  WHEN COALESCE(total_paid, 0) >= COALESCE(total_amount, 0) THEN COALESCE(total_amount, 0)
+  WHEN COALESCE(total_paid, 0) <= 0 THEN 0 ELSE total_paid END`;
 
 async function advanceTaxTotals(from, to) {
   await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
@@ -43,13 +56,15 @@ async function buildSummaryPayload(from, to, totalsOnly = false) {
   if (totalsOnly) {
     const [[s]] = await pool.query(
       `SELECT COALESCE(SUM(total),0) AS total,
-              COALESCE(SUM(CASE WHEN invoice_type='credit' THEN total ELSE 0 END),0) AS credit_total
+              COALESCE(SUM(CASE WHEN invoice_type='credit' THEN total ELSE 0 END),0) AS credit_total,
+              COALESCE(SUM(${SALE_SETTLED}),0) AS settled
        FROM sale_invoices WHERE date BETWEEN ? AND ? AND ${NOT_REVERSED}`,
       [from, toEnd]
     );
     const [[p]] = await pool.query(
       `SELECT COALESCE(SUM(total_amount),0) AS total,
-              COALESCE(SUM(CASE WHEN invoice_type='credit' THEN total_amount ELSE 0 END),0) AS credit_total
+              COALESCE(SUM(CASE WHEN invoice_type='credit' THEN total_amount ELSE 0 END),0) AS credit_total,
+              COALESCE(SUM(${PURCHASE_SETTLED}),0) AS settled
        FROM purchase_invoices
        WHERE ((posted_date BETWEEN ? AND ?) OR (posted_date IS NULL AND created_at BETWEEN ? AND ?))
          AND ${NOT_REVERSED}`,
@@ -69,6 +84,8 @@ async function buildSummaryPayload(from, to, totalsOnly = false) {
         net_sales: salesTotal - saleReturnsTotal,
         sales_credit: salesCredit, sales_debit: salesTotal - salesCredit,
         purchases_credit: purchasesCredit, purchases_debit: purchasesTotal - purchasesCredit,
+        sales_received: r2(s.settled), sales_due: r2(salesTotal - Number(s.settled || 0)),
+        purchases_paid: r2(p.settled), purchases_due: r2(purchasesTotal - Number(p.settled || 0)),
         ...advTotals,
       },
       series: { sales: [], purchases: [], sale_returns: [], purchase_returns: [] },
@@ -77,14 +94,16 @@ async function buildSummaryPayload(from, to, totalsOnly = false) {
 
   const [salesRows] = await pool.query(
     `SELECT DATE(date) AS date, COALESCE(SUM(total),0) AS value,
-            COALESCE(SUM(CASE WHEN invoice_type='credit' THEN total ELSE 0 END),0) AS credit_value
+            COALESCE(SUM(CASE WHEN invoice_type='credit' THEN total ELSE 0 END),0) AS credit_value,
+            COALESCE(SUM(${SALE_SETTLED}),0) AS settled_value
      FROM sale_invoices WHERE date BETWEEN ? AND ? AND ${NOT_REVERSED}
      GROUP BY DATE(date) ORDER BY date`,
     [from, toEnd]
   );
   const [purchaseRows] = await pool.query(
     `SELECT DATE(COALESCE(posted_date, created_at)) AS date, COALESCE(SUM(total_amount),0) AS value,
-            COALESCE(SUM(CASE WHEN invoice_type='credit' THEN total_amount ELSE 0 END),0) AS credit_value
+            COALESCE(SUM(CASE WHEN invoice_type='credit' THEN total_amount ELSE 0 END),0) AS credit_value,
+            COALESCE(SUM(${PURCHASE_SETTLED}),0) AS settled_value
      FROM purchase_invoices
      WHERE ((posted_date BETWEEN ? AND ?) OR (posted_date IS NULL AND created_at BETWEEN ? AND ?))
        AND ${NOT_REVERSED}
@@ -101,6 +120,8 @@ async function buildSummaryPayload(from, to, totalsOnly = false) {
   const sum = (rows, k) => rows.reduce((a, r) => a + Number(r[k] || 0), 0);
   const salesTotal = sum(salesRows, 'value'), salesCredit = sum(salesRows, 'credit_value');
   const purchasesTotal = sum(purchaseRows, 'value'), purchasesCredit = sum(purchaseRows, 'credit_value');
+  const salesSettled = sum(salesRows, 'settled_value');
+  const purchasesSettled = sum(purchaseRows, 'settled_value');
   const saleReturnsTotal = sum(saleReturnRows, 'value'), purchaseReturnsTotal = sum(purchaseReturnRows, 'value');
   // Lane A (2026-12-12): DATE(...) comes back as a JS Date on MySQL
   // (mysql2 default) but a 'YYYY-MM-DD' string on SQLite. The old
@@ -124,6 +145,8 @@ async function buildSummaryPayload(from, to, totalsOnly = false) {
       net_sales: salesTotal - saleReturnsTotal,
       sales_credit: salesCredit, sales_debit: salesTotal - salesCredit,
       purchases_credit: purchasesCredit, purchases_debit: purchasesTotal - purchasesCredit,
+      sales_received: r2(salesSettled), sales_due: r2(salesTotal - salesSettled),
+      purchases_paid: r2(purchasesSettled), purchases_due: r2(purchasesTotal - purchasesSettled),
       ...advTotals,
     },
     series: {

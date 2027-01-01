@@ -57,7 +57,21 @@ const DEPT_ORDER = {
     "distribution:/distribution/schemes",
     "distribution:/distribution/recovery",
     "distribution:/distribution/claims",
+    "distribution:/distribution/company-ledger",
+    "distribution:/distribution/med-reps",
+    "distribution:/distribution/med-reps?tab=spo",
     "distribution:/distribution/reports",
+    "distribution:/distribution/reports/matrix",
+    "distribution:/distribution/reports/scheme-cost",
+    "distribution:/distribution/reports/compare",
+    "distribution:/distribution/reports/mode-picture",
+    "distribution:/distribution/urdu-reports",
+    "distribution:/distribution/excel-formats",
+    "distribution:/distribution/warranty",
+    "distribution:/distribution/cheques",
+    "distribution:/distribution/samples",
+    "distribution:/distribution/shifts",
+    "distribution:/distribution/invoice-books",
     "distribution:/distribution/start-empty",
   ],
   money: [
@@ -256,6 +270,17 @@ export const BLOOM_EXTRA_ALIASES = {
   "/hr-payroll": ["tankhwah", "tankha", "tankhwa", "salary", "payroll", "mulazim"],
   "/customer-ledger": ["udhar", "udhaar", "khata", "wasooli", "baqaya"],
   "/distribution/recovery": ["wasooli", "udhar", "udhaar", "collection", "khata"],
+  "/distribution/reports/matrix": ["matrix", "who buys what", "stopped buying", "zero buyer"],
+  "/distribution/reports/scheme-cost": ["bonus cost", "hidden discount", "scheme cost", "net rate"],
+  "/distribution/reports/compare": ["period comparison", "growth", "variance"],
+  "/distribution/reports/mode-picture": ["retail vs wholesale", "mode picture"],
+  "/distribution/urdu-reports": ["urdu report", "اردو رپورٹ", "urdu print"],
+  "/distribution/excel-formats": ["excel format", "company excel", "principal format"],
+  "/distribution/warranty": ["warranty", "warranty split", "guarantee"],
+  "/distribution/cheques": ["cheque", "cheques", "bounce", "deposit slip"],
+  "/distribution/samples": ["samples", "sample stock", "doctor samples"],
+  "/distribution/shifts": ["shift", "z report", "counter shift", "float"],
+  "/distribution/invoice-books": ["invoice book", "book serial", "missing serial"],
   "/distribution/supply": ["challan", "gatepass", "builty", "supply"],
   "/batches": ["expiry", "expire", "expired", "batch"],
   "/distribution/dead-stock": ["maal khatam", "khatam maal", "dead stock", "slow maal"],
@@ -266,6 +291,7 @@ export const BLOOM_EXTRA_ALIASES = {
   "/finance?tab=cash-drawer": ["galla", "drawer", "till"],
   "/sale-invoices": ["bill", "bills", "retail bill"],
   "/purchase-invoices": ["kharid", "purchase bill", "maal aya"],
+  "/distribution/company-ledger": ["company ledger", "principal", "companys", "company balance"],
 };
 
 export function bloomAliasesFor(item) {
@@ -277,24 +303,35 @@ export function searchBloom(items, query, limit = 8) {
   const pool = items || [];
   if (!q) return pool.slice(0, limit);
   const scored = [];
-  for (const item of pool) {
+  pool.forEach((item, poolIndex) => {
     const name = item.name.toLowerCase();
     const aliases = bloomAliasesFor(item).map((a) => a.toLowerCase());
     const dept = (item.deptName || "").toLowerCase();
     let score = -1;
-    if (aliases.includes(q) || name === q) {
+    if (name === q) {
+      // Exact page name always wins ("recovery" -> Recovery page,
+      // never Salesmen & Routes which merely aliases recovery).
+      score = 120;
+    } else if (aliases.includes(q)) {
       // Exact alias: earlier alias = more primary (wasooli ->
       // Recovery before Customer Ledger in Both mode).
       score = 100 + Math.max(0, 10 - aliases.indexOf(q));
     }
+    // Department name itself ("distribution") ranks its pages just
+    // under an exact page/alias hit, in familiar department order —
+    // Recovery/Supply must not fall out of the list behind every
+    // Modules 8-14 page alphabetically (full-test A-03).
+    else if (dept === q) score = 95;
     else if (name.startsWith(q) || aliases.some((a) => a.startsWith(q))) score = 80;
     else if (name.split(/\s+/).some((w) => w.startsWith(q))) score = 60;
     else if (name.includes(q) || aliases.some((a) => a.includes(q))) score = 40;
     else if (dept.includes(q)) score = 20;
-    if (score >= 0) scored.push({ item, score });
-  }
+    if (score >= 0) scored.push({ item, score, poolIndex });
+  });
   return scored
-    .sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name))
+    // Tie-break by pool (department/familiar) order, never A-Z:
+    // "sale" keeps Sale Invoices above Distribution Reports.
+    .sort((a, b) => b.score - a.score || a.poolIndex - b.poolIndex)
     .slice(0, limit)
     .map((s) => s.item);
 }

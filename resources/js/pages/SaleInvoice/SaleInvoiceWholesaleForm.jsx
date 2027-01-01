@@ -129,6 +129,8 @@ const normalizeFormLoaded = (f) => {
   safe.distribution_town_id = safe.distribution_town_id ?? "";
   safe.distribution_area_id = safe.distribution_area_id ?? "";
   safe.distribution_salesman_id = safe.distribution_salesman_id ?? "";
+  safe.distribution_med_rep_id = safe.distribution_med_rep_id ?? "";
+  safe.distribution_doctor_id = safe.distribution_doctor_id ?? "";
   safe.account_id = safe.account_id ?? null;
   safe.items = Array.isArray(safe.items)
     ? safe.items.map((it, idx) => {
@@ -273,6 +275,15 @@ export const WholesaleInvoiceRow = memo(function WholesaleInvoiceRow({
 }) {
   const totalRowStockNeeded = Number(it.quantity || 0) + Number(it.bonus || 0);
   const isOverStock = it.product_id && totalRowStockNeeded > Number(it.current_quantity || 0);
+  // current_quantity is the SELECTED batch's available units (or
+  // unbatched stock), so qty 100 against a 64-unit batch must warn in
+  // plain words at entry time — a red border alone was missed and the
+  // save then failed on the server (day-mimic blocker).
+  const batchStockWarning = isOverStock
+    ? it.batch_number
+      ? `Only ${Number(it.current_quantity || 0)} in this batch — qty ${totalRowStockNeeded} is more. Reduce qty or pick another batch.`
+      : `Only ${Number(it.current_quantity || 0)} in unbatched stock — qty ${totalRowStockNeeded} is more. Reduce qty or pick a batch.`
+    : "";
   return (
                         <tr
                           id={rowId}
@@ -398,8 +409,17 @@ export const WholesaleInvoiceRow = memo(function WholesaleInvoiceRow({
                               }
                               placeholder="—"
                               autoComplete="off"
-                              className="sale-readonly-field w-full h-7 rounded-md px-1 text-center font-mono text-[10px]"
+                              className={`sale-readonly-field w-full h-7 rounded-md px-1 text-center font-mono text-[10px] ${isOverStock ? "!border-red-500 !text-red-700 dark:!text-red-300 font-bold" : ""}`}
                             />
+                            {batchStockWarning && (
+                              <span
+                                data-testid="wholesale-batch-stock-warning"
+                                role="alert"
+                                className="mt-1 block rounded px-1 py-0.5 text-[10px] font-bold leading-tight bg-red-100 text-red-800 dark:bg-red-900/60 dark:text-red-200"
+                              >
+                                {batchStockWarning}
+                              </span>
+                            )}
                           </td>
 
                           {/* Pack Qty */}
@@ -809,6 +829,8 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     distribution_town_id: "",
     distribution_area_id: "",
     distribution_salesman_id: "",
+    distribution_med_rep_id: "",
+    distribution_doctor_id: "",
     items: [createEmptyRow()],
   });
   const invoiceErrors = useInvoiceErrors(form.items);
@@ -882,6 +904,8 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         distribution_town_id: "",
         distribution_area_id: "",
         distribution_salesman_id: "",
+        distribution_med_rep_id: "",
+        distribution_doctor_id: "",
         items: [createEmptyRow()],
       })
     );
@@ -1279,8 +1303,10 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   const { isPharmacy, rxEnforcementMode, loyalty: loyaltySettings, advanceTax: advanceTaxSettings } = useSaleSystem();
   const distribution = useDistributionContext();
   const distributionMode = distribution.hasDistribution;
-  const { towns: distributionTowns, salesmen: distributionSalesmen } =
-    useDistributionMasters(distributionMode);
+  const {
+    towns: distributionTowns, salesmen: distributionSalesmen,
+    medReps: distributionMedReps, doctors: distributionDoctors,
+  } = useDistributionMasters(distributionMode);
   const [loyaltyRedeemPoints, setLoyaltyRedeemPoints] = useState(0);
   // Advance tax u/s 236H: per-bill mode override (null = Settings default).
   const [advanceTaxModeOverride, setAdvanceTaxModeOverride] = useState(null);
@@ -1324,6 +1350,13 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     ? insuranceSplit(billTotal, insuranceSelection.policy)
     : { patient_amount: billTotal, insurer_amount: 0 };
   const patientAmount = insuranceSplitNow.patient_amount;
+  // Money due for a given bill total: patient share minus loyalty
+  // value (retail parity). Every total_receive recalc goes through
+  // this so the insurer share can never leak into money received.
+  const moneyDueForTotal = (totalNum, loyaltyAmt = loyaltyRedeemAmount) =>
+    Math.max(0, (insuranceSelection.policy_id
+      ? insuranceSplit(Math.round(Number(totalNum) || 0), insuranceSelection.policy).patient_amount
+      : Math.round(Number(totalNum) || 0)) - loyaltyAmt);
   const handleInsuranceChange = (selection) => {
     setInsuranceSelection(selection);
     if (form.invoice_type !== "credit") {
@@ -1347,14 +1380,12 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     setLoyaltyRedeemPoints(pts);
     if (form.invoice_type !== "credit") {
       const amt = loyaltyRedeemValue(
-        effectiveLoyaltyRedeemPoints(pts, { billTotal, settings: loyaltySettings }),
+        effectiveLoyaltyRedeemPoints(pts, { billTotal: patientAmount, settings: loyaltySettings }),
         loyaltySettings
       );
       setForm((prev) => ({
         ...prev,
-        total_receive: String(
-          Math.max(0, Math.round(Number(prev.total || 0)) - amt)
-        ),
+        total_receive: String(moneyDueForTotal(prev.total, amt)),
       }));
     }
   };
@@ -1438,7 +1469,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     setForm((prev) => {
       const next = { ...prev, cash_given: val };
       if (prev.invoice_type !== "credit") {
-        next.total_receive = String(Math.max(0, totalNum - loyaltyRedeemAmount));
+        next.total_receive = String(moneyDueForTotal(totalNum));
       } else {
         if (val === "") {
           next.total_receive = "";
@@ -1803,7 +1834,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       });
       if (!changed) return prev;
       let updated = recalcFooter({ ...prev, items: nextItems }, "items");
-      if (prev.invoice_type !== "credit") updated.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(updated.total || 0)) - loyaltyRedeemAmount)) : (updated.total ?? "");
+      if (prev.invoice_type !== "credit") updated.total_receive = String(moneyDueForTotal(updated.total));
       return updated;
     });
   };
@@ -1822,7 +1853,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         setReceiveTouched(true);
       } else {
         setReceiveTouched(false);
-        next.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(next.total || 0)) - loyaltyRedeemAmount)) : (next.total ?? "");
+        next.total_receive = String(moneyDueForTotal(next.total));
       }
       return next;
     });
@@ -1958,7 +1989,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     const tmp = { ...form, [name]: v };
     let next = recalcFooter(tmp, name);
     next[name] = v;
-    if (form.invoice_type !== "credit") next.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(next.total || 0)) - loyaltyRedeemAmount)) : (next.total ?? "");
+    if (form.invoice_type !== "credit") next.total_receive = String(moneyDueForTotal(next.total));
     if (!receiveTouched && form.invoice_type === "credit") next.total_receive = "";
     setForm(next);
   };
@@ -2023,7 +2054,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
 
       items[index] = row;
       let updated = recalcFooter({ ...prev, items }, "items");
-      if (prev.invoice_type !== "credit") updated.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(updated.total || 0)) - loyaltyRedeemAmount)) : (updated.total ?? "");
+      if (prev.invoice_type !== "credit") updated.total_receive = String(moneyDueForTotal(updated.total));
       if (!receiveTouched && prev.invoice_type === "credit") updated.total_receive = "";
       return updated;
     });
@@ -2044,7 +2075,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       if (prev.invoice_type !== "credit" || !receiveTouched) {
         const afterFooter = recalcFooter(next, "items");
         if (prev.invoice_type !== "credit") {
-          afterFooter.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(afterFooter.total || 0)) - loyaltyRedeemAmount)) : (afterFooter.total ?? "");
+          afterFooter.total_receive = String(moneyDueForTotal(afterFooter.total));
         } else {
           afterFooter.total_receive = "";
         }
@@ -2074,7 +2105,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     if (form.items.length <= 1) return;
     const items = form.items.filter((_, idx) => idx !== i);
     let next = recalcFooter({ ...form, items }, "items");
-    if (form.invoice_type !== "credit") next.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(next.total || 0)) - loyaltyRedeemAmount)) : (next.total ?? "");
+    if (form.invoice_type !== "credit") next.total_receive = String(moneyDueForTotal(next.total));
     if (!receiveTouched && form.invoice_type === "credit") next.total_receive = "";
     setForm(next);
   };
@@ -2087,7 +2118,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       const items2 = [...prev.items];
       items2[rowIndex] = createEmptyRow();
       let next = recalcFooter({ ...prev, items: items2 }, "items");
-      if (prev.invoice_type !== "credit") next.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(next.total || 0)) - loyaltyRedeemAmount)) : (next.total ?? "");
+      if (prev.invoice_type !== "credit") next.total_receive = String(moneyDueForTotal(next.total));
       if (!receiveTouched && prev.invoice_type === "credit") next.total_receive = "";
       return next;
     });
@@ -2394,7 +2425,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       );
 
       let next = recalcFooter({ ...prev, items }, "items");
-      if (prev.invoice_type !== "credit") next.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(next.total || 0)) - loyaltyRedeemAmount)) : (next.total ?? "");
+      if (prev.invoice_type !== "credit") next.total_receive = String(moneyDueForTotal(next.total));
       if (!receiveTouched && prev.invoice_type === "credit") next.total_receive = "";
       return next;
     });
@@ -2572,7 +2603,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       };
       items[rowIndex] = recalcWholesaleItem(updated, "batch_select");
       let next = recalcFooter({ ...prev, items }, "items");
-      if (prev.invoice_type !== "credit") next.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(next.total || 0)) - loyaltyRedeemAmount)) : (next.total ?? "");
+      if (prev.invoice_type !== "credit") next.total_receive = String(moneyDueForTotal(next.total));
       if (!receiveTouched && prev.invoice_type === "credit") next.total_receive = "";
       return next;
     });
@@ -2700,8 +2731,12 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       }
       const available = Number(it.current_quantity || 0);
       if (totalStockNeeded > available) {
+        // current_quantity is the selected batch's availability: name
+        // the batch so qty 100 vs batch 64 is plain before saving.
         return invoiceErrors.showMessage(
-          `Row ${i + 1}: total units (${billedUnits}${bonusUnits > 0 ? ` + ${bonusUnits} bonus` : ""}) exceeds available stock (${available} units)`,
+          it.batch_number
+            ? `Row ${i + 1}: total units (${billedUnits}${bonusUnits > 0 ? ` + ${bonusUnits} bonus` : ""}) exceeds batch ${it.batch_number} stock — only ${available} units in this batch. Reduce qty or pick another batch.`
+            : `Row ${i + 1}: total units (${billedUnits}${bonusUnits > 0 ? ` + ${bonusUnits} bonus` : ""}) exceeds available stock (${available} units)`,
           i
         );
       }
@@ -2908,7 +2943,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     };
     delete payload.cash_given;
     if (distributionMode) {
-      for (const field of ["distribution_town_id", "distribution_area_id", "distribution_salesman_id"]) {
+      for (const field of ["distribution_town_id", "distribution_area_id", "distribution_salesman_id", "distribution_med_rep_id", "distribution_doctor_id"]) {
         const v = form[field];
         payload[field] = v === "" || v === null || v === undefined ? null : Number(v);
       }
@@ -2916,6 +2951,8 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       delete payload.distribution_town_id;
       delete payload.distribution_area_id;
       delete payload.distribution_salesman_id;
+      delete payload.distribution_med_rep_id;
+      delete payload.distribution_doctor_id;
     }
     if (!saleId && prescriptionIdsRef.current.length) {
       payload.prescription_upload_ids = [...prescriptionIdsRef.current];
@@ -3662,6 +3699,8 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                       onChange={(patch) => setForm((prev) => ({ ...prev, ...patch }))}
                       towns={distributionTowns}
                       salesmen={distributionSalesmen}
+                      medReps={distributionMedReps}
+                      doctors={distributionDoctors}
                       licenceMode={distribution.licenceMode}
                       warnDays={distribution.warnDays}
                       doctorLabel={distribution.doctorLabel}

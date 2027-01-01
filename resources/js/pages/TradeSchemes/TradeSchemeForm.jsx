@@ -256,6 +256,17 @@ export default function TradeSchemeForm({ initialData = null, onSubmit, saving =
         : `Customer buying ${qty} ${bonusType}s gets 0 free. Minimum qualifying quantity is ${minQ} ${bonusType}s.`;
     }
     const sorted = [...slabs].sort((a, b) => Number(a.min_qty) - Number(b.min_qty));
+    // Single open-ended slab = "10 + 1" repeats per multiple (qty 100
+    // earns 10), same maths as Formula/TradeScheme.js + server.
+    if (sorted.length === 1 && (sorted[0].max_qty === "" || sorted[0].max_qty === null)
+      && Number(sorted[0].min_qty) > 0) {
+      const minQ = Number(sorted[0].min_qty);
+      const mult = Math.floor(qty / minQ);
+      const awarded = mult * Number(sorted[0].bonus_qty || 0);
+      return awarded > 0
+        ? `Customer buying ${qty} ${bonusType}s gets ${awarded} FREE ${bonusType}${awarded === 1 ? "" : "s"} (${mult} × ${Number(sorted[0].bonus_qty || 0)}).`
+        : `Customer buying ${qty} ${bonusType}s gets 0 free. Minimum qualifying quantity is ${minQ} ${bonusType}s.`;
+    }
     for (const s of sorted) {
       const minQ = Number(s.min_qty || 0);
       const maxQ = s.max_qty !== "" && s.max_qty !== null ? Number(s.max_qty) : null;

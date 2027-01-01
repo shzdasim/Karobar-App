@@ -443,11 +443,11 @@ export default function SuppliersIndex() {
                                 : "text-emerald-600 dark:text-emerald-400"
                             } group-hover:underline`}
                           >
-                            Payable: Rs. {Number(s.current_payable || 0).toLocaleString()}
+                            Payable: Rs. {Number(s.current_payable || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </div>
                           <div className="font-mono text-gray-700 dark:text-gray-300">
                             {Number(s.credit_limit) > 0
-                              ? `Limit: Rs. ${Number(s.credit_limit).toLocaleString()}`
+                              ? `Limit: Rs. ${Number(s.credit_limit).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
                               : "Limit: Unlimited"}
                           </div>
                           <div className="text-gray-500 dark:text-gray-400">
@@ -630,7 +630,7 @@ export default function SuppliersIndex() {
                             creditSummary.net_balance ??
                             creditModalSupplier?.current_payable ??
                             0
-                        ).toLocaleString()}
+                        ).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </span>
                     </div>
                     <div className="p-3 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50/70 dark:bg-slate-900/40">
@@ -639,7 +639,7 @@ export default function SuppliersIndex() {
                       </span>
                       <span className="text-base font-bold font-mono text-gray-900 dark:text-gray-100">
                         {Number(creditSummary.credit_limit) > 0
-                          ? `Rs. ${Number(creditSummary.credit_limit).toLocaleString()}`
+                          ? `Rs. ${Number(creditSummary.credit_limit).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
                           : "Unlimited"}
                       </span>
                     </div>
@@ -650,7 +650,7 @@ export default function SuppliersIndex() {
                       <span className="text-base font-bold font-mono text-emerald-600 dark:text-emerald-400">
                         {creditSummary.available_credit !== null &&
                         creditSummary.available_credit !== undefined
-                          ? `Rs. ${Number(creditSummary.available_credit).toLocaleString()}`
+                          ? `Rs. ${Number(creditSummary.available_credit).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
                           : "Unlimited"}
                       </span>
                     </div>
@@ -674,7 +674,7 @@ export default function SuppliersIndex() {
                         {creditSummary.overdue_invoices_count === 1 ? "" : "s"})
                       </span>
                       <span className="text-sm font-bold font-mono text-amber-900 dark:text-amber-200">
-                        Rs. {Number(creditSummary.total_overdue || 0).toLocaleString()}
+                        Rs. {Number(creditSummary.total_overdue || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </span>
                     </div>
                     {creditSummary.oldest_due_date && (

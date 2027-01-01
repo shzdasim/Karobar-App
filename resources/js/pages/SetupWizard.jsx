@@ -796,7 +796,7 @@ export default function SetupWizard() {
             saving={saving}
             disableInputs={saving}
             initialSubTab={sharingSubTab}
-            showWhatsAppConnection
+            onlySubTabs={["pdf_design", "whatsapp", "smtp"]}
             files={files}
             setFiles={setFiles}
           />
