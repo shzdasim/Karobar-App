@@ -129,6 +129,14 @@ async function resolveAutoTradeBonus(product, itemSaleType, invoiceDate, custome
         const times = Math.floor(evalQty / Number(s.min_qty));
         earned = times * Number(s.bonus_qty);
       }
+    } else if (slabs.length === 1 && (slabs[0].max_qty === null || slabs[0].max_qty === undefined)
+      && Number(slabs[0].min_qty) > 0) {
+      // A single open-ended slab is "10 + 1": it repeats per multiple
+      // (qty 100 earns 10), exactly like a ratio. Awarding it once gave
+      // bonus 1 at qty 100 (day-mimic blocker). Multi-tier brackets
+      // below keep single-award semantics.
+      const times = Math.floor(evalQty / Number(slabs[0].min_qty));
+      earned = times * Number(slabs[0].bonus_qty);
     } else {
       const matched = slabs.filter((s) => evalQty >= Number(s.min_qty) && (s.max_qty === null || evalQty <= Number(s.max_qty)));
       if (matched.length) {
@@ -210,7 +218,7 @@ async function calculateAndValidateSale(data, user, discountOverride = false) {
     if (qty < 1) {
       vfail({ [`items.${idx}.quantity`]: ['Quantity must be at least 1.'] });
     }
-    if (bonusQty === 0 && packBonus === 0 && unitBonus === 0 && qty > 0) {
+    if (bonusQty === 0 && packBonus === 0 && unitBonus === 0 && qty > 0 && raw.auto_bonus !== false) {
       const autoBonus = await resolveAutoTradeBonus(product, itemSaleType, data.date, data.customer_id, qty, packSize);
       if (autoBonus > 0) {
         bonusQty = autoBonus;

@@ -371,6 +371,15 @@ async function recognizeBatch(engine, sess, chars, img, boxes, timing) {
 //      left part up to the expiry year so amount digits cannot pose
 //      as the expiry year; the parser then flags a clipped expiry
 //      honestly instead of trusting a wrong year (10-25).
+// True when `fullText` carries a complete MM-YY expiry for the same
+// batch token + month that `clippedText` read with a 1-digit year.
+function preferFullYearRead(fullText, clippedText) {
+  const full = String(fullText || '').match(/^([A-Za-z0-9]{4,})[\/~\-]+(\d{1,2})-(\d{2})[;:]?$/);
+  const clip = String(clippedText || '').match(/^([A-Za-z0-9]{4,})[\/~\-]+(\d{1,2})-(\d)[;:]?$/);
+  return Boolean(full && clip && full[1] === clip[1]
+    && Number(full[2]) === Number(clip[2]) && full[3].startsWith(clip[3]));
+}
+
 async function secondReads(engine, img, lines, timing) {
   const heights = lines.map((l) => l.y1 - l.y).sort((a, b) => a - b);
   const medianH = heights.length ? heights[Math.floor(heights.length / 2)] : 0;
@@ -407,7 +416,9 @@ async function secondReads(engine, img, lines, timing) {
         // crop reads a clipped year and the parser flags it — a
         // flagged clip beats a wrong year passing clean.
         if (medianBatchW) {
-          const tx1 = l.x + Math.round(medianBatchW * 1.05);
+          // 1.15x, not 1.05x: the tighter crop clipped the final
+          // expiry-year digit ("10-27" read "10-2", full-test D4).
+          const tx1 = l.x + Math.round(medianBatchW * 1.15);
           if (tx1 < x1 - 8) {
             jobs.push({ lineIdx: i, kind: 'batchTight', box: { x: l.x, y: l.y, x1: tx1, y1: l.y1 } });
           }
@@ -421,7 +432,7 @@ async function secondReads(engine, img, lines, timing) {
       // typical; true expiry 10-27, 5 is the amount's first digit).
       // Re-read at typical batch width; a clipped year then flags
       // honestly in the parser instead of a wrong year passing clean.
-      const x1 = l.x + Math.round(medianBatchW * 1.05);
+      const x1 = l.x + Math.round(medianBatchW * 1.15);
       jobs.push({ lineIdx: i, kind: 'batchLeft', box: { x: l.x, y: l.y, x1, y1: l.y1 } });
     }
   });
@@ -452,10 +463,13 @@ async function secondReads(engine, img, lines, timing) {
     if (batchOk(r.batchLeft)) {
       cur = { ...cur, text: r.batchLeft.text, conf: Math.round(r.batchLeft.conf * 1000) / 1000 };
     }
-    if (batchOk(r.batchTight) && r.batchTight.text !== cur.text) {
-      // Tight crop disagrees (usually clipped year): trust the tight
-      // crop so the parser flags it instead of a merged amount digit
-      // posing as the expiry year.
+    if (batchOk(r.batchTight) && r.batchTight.text !== cur.text
+      && !preferFullYearRead(cur.text, r.batchTight.text)) {
+      // Tight crop disagrees: trust it so the parser flags a clip
+      // instead of a merged amount digit posing as the expiry year —
+      // UNLESS the left crop already read a full 2-digit year for the
+      // same batch+month and the tight crop merely clipped it
+      // ("10-27" vs "10-2"): the full year wins, never invented.
       cur = { ...cur, text: r.batchTight.text, conf: Math.round(r.batchTight.conf * 1000) / 1000 };
     }
     if (r.top && r.bottom) {
@@ -825,5 +839,5 @@ module.exports = {
   MODELS_DIR, MODEL_FILES, modelsPresent, modelsSource, engineReady, loadSessions, warmup,
   ocrImage, rotateImage, cropTableRegion, extractPdfText, extractPdfImages, detBoxes,
   chooseDetMax, isArabicCandidate,
-  _internals: { bilinearCropToTensor, ctcDecode, recWidth, undoPredictor, recognizeBatch, secondReads, scanPdfStreams, REC_H },
+  _internals: { bilinearCropToTensor, ctcDecode, recWidth, undoPredictor, recognizeBatch, secondReads, preferFullYearRead, scanPdfStreams, REC_H },
 };
