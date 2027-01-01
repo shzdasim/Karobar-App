@@ -1675,6 +1675,10 @@ ipcMain.handle('tabs:nav', (_e, action) => {
   else if (action === 'home' && activePort) askTabCanLeave(active, 'navigate').then((ok) => { if (ok && !wc.isDestroyed()) wc.loadURL(`http://127.0.0.1:${activePort}/`); });
 });
 
+// Settings → Help manual update check (tab preload bridge). Same
+// path as the app-menu "Check for Updates…" item.
+ipcMain.handle('updater:check', () => triggerUpdateCheck(true));
+
 ipcMain.handle('updater:action', (_e, action) => {
   if (action === 'download') {
     startUpdateDownload();

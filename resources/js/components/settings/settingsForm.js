@@ -13,7 +13,13 @@ import {
   DEFAULT_STICKER_CONFIG,
 } from "../../utils/settingsDefaults.js";
 import { parseZakatSettings } from "../../utils/zakat.js";
+import { normalizeCompanyOnPurchaseMode } from "../../utils/companyLedger.js";
+import { normalizeRouteMode } from "../../utils/distributionRoutes.js";
+import {
+  normalizeRequireMedrepMode, normalizeCommissionPercent,
+} from "../../utils/distributionMedRep.js";
 import { parseAdvanceTaxSettings } from "../../utils/advanceTax.js";
+import { normalizeShiftMode, normalizeBookMode } from "../../utils/modules814.js";
 import { DEFAULT_REFILL_TEMPLATE, parseRefillSettings } from "../../utils/refill.js";
 import { DEFAULT_LOYALTY_WHATSAPP_TEMPLATE, parseExcludedCategoryIds, parseLoyaltySettings } from "../../utils/loyalty.js";
 import {
@@ -130,6 +136,15 @@ export const SETTINGS_FIELD_GROUPS = {
     "distribution_period_backup_max_age_days",
     "distribution_excel_reminder_enabled",
     "distribution_excel_auto_send_enabled", "distribution_excel_recovery_sheet_default",
+    // Company Ledger (proposal row 1): require company on purchase.
+    "distribution_require_company_on_purchase",
+    // Block & Zone Routes (proposal row 2): require block/zone, Off default.
+    "distribution_require_route_mode",
+    // Med Rep / Doctor / SPO (proposal row 3).
+    "distribution_medrep_commission_percent",
+    "distribution_require_medrep_mode",
+    // Modules 8-14 settings.
+    "store_urdu_name", "store_urdu_address", "urdu_reports_paper_default", "excel_formats_reminder_enabled", "excel_formats_reminder_day", "warranty_split_enabled", "warranty_terms_text", "cheque_bounce_charge", "cheque_due_alert_days", "samples_expiry_alert_days", "shift_require_mode", "shift_variance_approval_required", "invoice_book_mode",
     // Module 5: blank/configurable WhatsApp request + help language.
     "distribution_request_whatsapp_number",
     "distribution_request_whatsapp_message",
@@ -140,6 +155,7 @@ export const SETTINGS_FIELD_GROUPS = {
     "phone_upload_enabled", "phone_upload_document_approval",
   ],
   whatsapp: [
+    "whatsapp_automation_enabled",
     "wa_bot_enabled", "wa_bot_kill_switch", "wa_bot_mode",
     "wa_bot_model_enabled", "wa_bot_auto_shop_info", "wa_bot_auto_app_offer",
     "wa_bot_auto_product", "wa_bot_auto_order_status", "wa_bot_auto_delivery",
@@ -299,6 +315,7 @@ export function defaultSettingsForm() {
     refill_default_cycle_days: 30,
     refill_reminder_lead_days: 3,
     refill_whatsapp_template: DEFAULT_REFILL_TEMPLATE,
+    whatsapp_automation_enabled: false, // fail-safe OFF
     wa_bot_enabled: false, wa_bot_kill_switch: false, wa_bot_mode: "draft",
     wa_bot_model_enabled: false, wa_bot_auto_shop_info: false,
     wa_bot_auto_app_offer: false, wa_bot_auto_product: false,
@@ -316,6 +333,19 @@ export function defaultSettingsForm() {
     distribution_customer_types: parseCustomerTypes(null),
     distribution_doctor_label: DEFAULT_DOCTOR_LABEL,
     distribution_print_licence_ntn: true,
+    // Company Ledger: Warn by default — remind, never block the counter.
+    distribution_require_company_on_purchase: "warn",
+    distribution_require_route_mode: "off",
+    distribution_medrep_commission_percent: 0,
+    distribution_require_medrep_mode: "off",
+    // Modules 8-14 defaults: old behaviour (shift/book Off).
+    store_urdu_name: "", store_urdu_address: "",
+    urdu_reports_paper_default: "a4",
+    excel_formats_reminder_enabled: true, excel_formats_reminder_day: 1,
+    warranty_split_enabled: true, warranty_terms_text: "",
+    cheque_bounce_charge: 0, cheque_due_alert_days: 3,
+    samples_expiry_alert_days: 30, shift_require_mode: "off",
+    shift_variance_approval_required: true, invoice_book_mode: "off",
     // Module 2 defaults (Malik decisions 2026-12-27).
     distribution_claims_enabled: true,
     distribution_claim_approval_required: false,
@@ -590,6 +620,7 @@ const resolvedNoteUr =
         refill_reminder_lead_days: r.reminderLeadDays,
         refill_whatsapp_template: r.whatsappTemplate,
       }; })(),
+      whatsapp_automation_enabled: Boolean(Number(data.whatsapp_automation_enabled ?? 0)),
       wa_bot_enabled: Boolean(Number(data.wa_bot_enabled ?? 0)),
       wa_bot_kill_switch: Boolean(Number(data.wa_bot_kill_switch ?? 0)),
       wa_bot_mode: data.wa_bot_mode === "auto" ? "auto" : "draft",
@@ -628,6 +659,34 @@ const resolvedNoteUr =
         : data.distribution_print_licence_ntn === true
           || data.distribution_print_licence_ntn === 1
           || data.distribution_print_licence_ntn === "1",
+      distribution_require_company_on_purchase:
+        normalizeCompanyOnPurchaseMode(data.distribution_require_company_on_purchase),
+      distribution_require_route_mode:
+        normalizeRouteMode(data.distribution_require_route_mode),
+      distribution_medrep_commission_percent:
+        normalizeCommissionPercent(data.distribution_medrep_commission_percent),
+      distribution_require_medrep_mode:
+        normalizeRequireMedrepMode(data.distribution_require_medrep_mode),
+      store_urdu_name: data.store_urdu_name ?? "",
+      store_urdu_address: data.store_urdu_address ?? "",
+      urdu_reports_paper_default: ["a4", "thermal80", "thermal58"]
+        .includes(data.urdu_reports_paper_default) ? data.urdu_reports_paper_default : "a4",
+      excel_formats_reminder_enabled: data.excel_formats_reminder_enabled === undefined
+        || data.excel_formats_reminder_enabled === null
+        ? true : Boolean(Number(data.excel_formats_reminder_enabled)),
+      excel_formats_reminder_day: Number(data.excel_formats_reminder_day ?? 1) || 1,
+      warranty_split_enabled: data.warranty_split_enabled === undefined
+        || data.warranty_split_enabled === null
+        ? true : Boolean(Number(data.warranty_split_enabled)),
+      warranty_terms_text: data.warranty_terms_text ?? "",
+      cheque_bounce_charge: Number(data.cheque_bounce_charge ?? 0) || 0,
+      cheque_due_alert_days: Number(data.cheque_due_alert_days ?? 3),
+      samples_expiry_alert_days: Number(data.samples_expiry_alert_days ?? 30),
+      shift_require_mode: normalizeShiftMode(data.shift_require_mode),
+      shift_variance_approval_required: data.shift_variance_approval_required === undefined
+        || data.shift_variance_approval_required === null
+        ? true : Boolean(Number(data.shift_variance_approval_required)),
+      invoice_book_mode: normalizeBookMode(data.invoice_book_mode),
       distribution_claims_enabled: data.distribution_claims_enabled === undefined
         || data.distribution_claims_enabled === null
         ? true : Boolean(Number(data.distribution_claims_enabled)),
@@ -868,6 +927,7 @@ export function buildSettingsFormData(form, fields = null) {
   appendField(fd, fields, "refill_default_cycle_days", String(form.refill_default_cycle_days ?? 30));
   appendField(fd, fields, "refill_reminder_lead_days", String(form.refill_reminder_lead_days ?? 3));
   appendField(fd, fields, "refill_whatsapp_template", form.refill_whatsapp_template ?? "");
+  appendField(fd, fields, "whatsapp_automation_enabled", form.whatsapp_automation_enabled ? "1" : "0");
   appendField(fd, fields, "wa_bot_enabled", form.wa_bot_enabled ? "1" : "0");
   appendField(fd, fields, "wa_bot_kill_switch", form.wa_bot_kill_switch ? "1" : "0");
   appendField(fd, fields, "wa_bot_mode", form.wa_bot_mode === "auto" ? "auto" : "draft");
@@ -896,6 +956,23 @@ export function buildSettingsFormData(form, fields = null) {
   appendField(fd, fields, "distribution_customer_types", JSON.stringify(parseCustomerTypes(form.distribution_customer_types)));
   appendField(fd, fields, "distribution_doctor_label", String(form.distribution_doctor_label || "").trim() || DEFAULT_DOCTOR_LABEL);
   appendField(fd, fields, "distribution_print_licence_ntn", form.distribution_print_licence_ntn ? "1" : "0");
+  appendField(fd, fields, "distribution_require_company_on_purchase", normalizeCompanyOnPurchaseMode(form.distribution_require_company_on_purchase));
+  appendField(fd, fields, "distribution_require_route_mode", normalizeRouteMode(form.distribution_require_route_mode));
+  appendField(fd, fields, "distribution_medrep_commission_percent", String(normalizeCommissionPercent(form.distribution_medrep_commission_percent)));
+  appendField(fd, fields, "distribution_require_medrep_mode", normalizeRequireMedrepMode(form.distribution_require_medrep_mode));
+  appendField(fd, fields, "store_urdu_name", form.store_urdu_name ?? "");
+  appendField(fd, fields, "store_urdu_address", form.store_urdu_address ?? "");
+  appendField(fd, fields, "urdu_reports_paper_default", form.urdu_reports_paper_default || "a4");
+  appendField(fd, fields, "excel_formats_reminder_enabled", form.excel_formats_reminder_enabled ? "1" : "0");
+  appendField(fd, fields, "excel_formats_reminder_day", String(form.excel_formats_reminder_day ?? 1));
+  appendField(fd, fields, "warranty_split_enabled", form.warranty_split_enabled ? "1" : "0");
+  appendField(fd, fields, "warranty_terms_text", form.warranty_terms_text ?? "");
+  appendField(fd, fields, "cheque_bounce_charge", String(form.cheque_bounce_charge ?? 0));
+  appendField(fd, fields, "cheque_due_alert_days", String(form.cheque_due_alert_days ?? 3));
+  appendField(fd, fields, "samples_expiry_alert_days", String(form.samples_expiry_alert_days ?? 30));
+  appendField(fd, fields, "shift_require_mode", normalizeShiftMode(form.shift_require_mode));
+  appendField(fd, fields, "shift_variance_approval_required", form.shift_variance_approval_required ? "1" : "0");
+  appendField(fd, fields, "invoice_book_mode", normalizeBookMode(form.invoice_book_mode));
   appendField(fd, fields, "distribution_claims_enabled", form.distribution_claims_enabled ? "1" : "0");
   appendField(fd, fields, "distribution_claim_approval_required", form.distribution_claim_approval_required ? "1" : "0");
   appendField(fd, fields, "distribution_claim_types", JSON.stringify(parseClaimTypes(form.distribution_claim_types)));

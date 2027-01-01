@@ -23,9 +23,14 @@ const formatAmount = (val, symbol, position, decimals) => {
   const num = typeof val === "number" ? val : parseFloat(String(val).replace(/,/g, ""));
   if (isNaN(num)) return String(val);
 
+  // Money totals are exact to the paisa: never display them rounded
+  // to whole rupees (648.48 must not read 648), even if the stored
+  // currency_decimal_places setting is 0. Settings may add decimals
+  // beyond 2, never remove the paisa.
+  const dec = Math.max(2, Number(decimals) || 0);
   const formattedNum = num.toLocaleString(undefined, {
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals,
+    minimumFractionDigits: dec,
+    maximumFractionDigits: dec,
   });
 
   if (!symbol) return formattedNum;

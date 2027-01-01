@@ -14,6 +14,9 @@ contextBridge.exposeInMainWorld('karobarElectron', {
     url: payload && typeof payload.url === 'string' ? payload.url : '',
     html: payload && typeof payload.html === 'string' ? payload.html : '',
   }),
+  // Settings → Help "Check for updates": same manual check as the
+  // app menu; main shows the up-to-date dialog / update popup.
+  checkForUpdates: () => ipcRenderer.invoke('updater:check'),
 });
 
 // Counter-terminal identity + printer choice (Phase 1D). This preload

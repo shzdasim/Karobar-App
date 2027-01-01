@@ -152,6 +152,27 @@ export default function WhatsAppInbox({
 
   const [conversations, setConversations] = useState([]);
   const [selectedPhone, setSelectedPhone] = useState(null);
+  const [automationPausing, setAutomationPausing] = useState(false);
+  const isAutomationPaused = (conv) => Number(conv?.automation_paused || 0) === 1;
+  const handleToggleAutomationPause = async () => {
+    if (!selectedPhone || automationPausing) return;
+    const current = conversations.find((c) => c.phone === selectedPhone);
+    const nextPaused = !isAutomationPaused(current);
+    setAutomationPausing(true);
+    try {
+      const { data } = await axios.post(`/api/whatsapp/conversations/${encodeURIComponent(selectedPhone)}/automation-pause`, { paused: nextPaused });
+      const paused = data?.automation_paused ?? nextPaused;
+      setConversations((rows) => rows.map((c) =>
+        c.phone === selectedPhone ? { ...c, automation_paused: paused ? 1 : 0 } : c));
+      toast.success(paused
+        ? "Automation paused — staff replies only for this chat."
+        : "Automation resumed for this chat.");
+    } catch {
+      toast.error("Could not change the automation pause.");
+    } finally {
+      setAutomationPausing(false);
+    }
+  };
   // The chat the USER explicitly opened (tapped a conversation/contact,
   // picked a recipient, or arrived via a notification/deep link). The
   // initial auto-select of the first conversation is NOT explicit:
@@ -1512,7 +1533,9 @@ export default function WhatsAppInbox({
                         {c.mute_end_time && Number(c.mute_end_time) * 1000 > Date.now() ? <span aria-label="Muted" title="Muted"><WaIcon name="mute" className="w-4 h-4 text-[#8E8E93]" /></span> : null}
                         {c.last_direction === "outbound" &&
                           c.last_status === "failed" && (
-                          <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-rose-500"><WaIcon name="close" className="w-3 h-3" />Failed</span>
+                          Number(c.last_automation_uncertain || 0) === 1
+                            ? <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-amber-600 dark:text-amber-300">Delivery uncertain</span>
+                            : <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-rose-500">✕ Failed</span>
                         )}
                         {isNew && <span data-testid="whatsapp-unread-badge" className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#25D366] text-white text-[12px] font-semibold inline-flex items-center justify-center">{Number(c.unread_count||0)}</span>}
                       </span>
@@ -1591,6 +1614,14 @@ export default function WhatsAppInbox({
                 </span>
               </button>
               {canReply && (
+                <button type="button" data-testid="whatsapp-automation-pause-toggle"
+                  onClick={handleToggleAutomationPause}
+                  disabled={automationPausing}
+                  className="shrink-0 px-2.5 py-1.5 rounded-full text-[12px] font-semibold text-[#008069] dark:text-[#25D366] hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-50 cursor-pointer">
+                  {isAutomationPaused(selectedConv) ? "Resume automation" : "Pause automation"}
+                </button>
+              )}
+              {canReply && (
                 <span className="relative shrink-0">
                   <button type="button" aria-label="Chat actions" title="Chat actions"
                     onClick={() => setHeaderMenuOpen((v) => !v)}
@@ -1620,6 +1651,11 @@ export default function WhatsAppInbox({
                 </span>
                 <button type="button" onClick={() => { setThreadSearchOpen(false); setThreadSearch(""); }}
                   className="text-[15px] font-medium text-[#008069] dark:text-[#25D366] cursor-pointer shrink-0">Done</button>
+              </div>
+            )}
+            {isAutomationPaused(selectedConv) && (
+              <div data-testid="whatsapp-automation-paused-banner" className="px-4 py-2.5 text-center text-[13px] bg-[#FFF3CD] dark:bg-[#3A2E12] text-[#664D03] dark:text-[#FFD97A] shrink-0">
+                Automation paused — staff replies only
               </div>
             )}
             {selectedConv.blocked && (
@@ -1774,6 +1810,12 @@ export default function WhatsAppInbox({
                             ? <span className={statusToneClass(status.tone)}>{status.label}</span>
                             : <span aria-label={status.label}><WaTicks status={m.status} /></span>)}
                         </span>
+                        {!inbound && Number(m.automated || 0) === 1 && (
+                          <div className="mt-1 text-[11px] font-semibold text-[#008069] dark:text-[#A6F4C5]">Automated</div>
+                        )}
+                        {Number(m.automation_uncertain || 0) === 1 && (
+                          <div className="mt-1 text-[11px] font-semibold text-amber-600 dark:text-amber-300">Delivery uncertain — please check</div>
+                        )}
                         {!inbound && m.status === "failed" && m.error && (
                           <div className="mt-1 text-[11px] text-rose-600 dark:text-rose-300 break-words">
                             {m.error}

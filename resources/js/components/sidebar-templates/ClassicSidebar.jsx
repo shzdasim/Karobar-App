@@ -158,7 +158,11 @@ export default function ClassicSidebar({
   const [phoneUploadWaiting, setPhoneUploadWaiting] = useState(0);
   const [claimsWaiting, setClaimsWaiting] = useState(0);
   const [gatepassWaiting, setGatepassWaiting] = useState(0);
+  // Badge polls only when the add-on is on this licence: in Retail /
+  // non-buyer these endpoints are licence-gated 403s forever
+  // (full-test A-08). Phone-upload below is mode-neutral, stays.
   useEffect(() => {
+    if (!hasDistribution) { setGatepassWaiting(0); return undefined; }
     let alive = true;
     const load = () => {
       import("axios").then(({ default: axios }) =>
@@ -171,8 +175,9 @@ export default function ClassicSidebar({
     load();
     const id = setInterval(load, 60000);
     return () => { alive = false; clearInterval(id); };
-  }, []);
+  }, [hasDistribution]);
   useEffect(() => {
+    if (!hasDistribution) { setClaimsWaiting(0); return undefined; }
     let alive = true;
     const load = () => {
       import("axios").then(({ default: axios }) =>
@@ -187,7 +192,7 @@ export default function ClassicSidebar({
     load();
     const id = setInterval(load, 60000);
     return () => { alive = false; clearInterval(id); };
-  }, []);
+  }, [hasDistribution]);
   useEffect(() => {
     let alive = true;
     const load = () => {
@@ -430,7 +435,11 @@ export default function ClassicSidebar({
       const el = asideRef.current;
       if (!el || el.closest("[inert]")) return;
       const rect = el.getBoundingClientRect();
-      if (!rect.width || rect.right < 0) return;
+      // Width only: during the dock slide-in (360ms) rect.right is
+      // still < 0 at dispatch time (+90ms) — rejecting on that ate
+      // the whole Alt+K bloom (full-test A-02). A hidden instance
+      // (mobile drawer on desktop / dock on mobile) has width 0.
+      if (!rect.width) return;
       if (bloomOpenRef.current) {
         closeBloom(true);
         return;
@@ -441,10 +450,20 @@ export default function ClassicSidebar({
       setCollapsed(false);
       setBloomOpen(true);
       setBloomIndex(0);
-      window.setTimeout(() => {
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select?.();
-      }, 30);
+      // Focus now and retry while the dock finishes sliding in /
+      // React un-inerts it; stop as soon as focus lands (or the user
+      // deliberately moved focus to a real control elsewhere).
+      const tryFocus = () => {
+        const input = searchInputRef.current;
+        if (!input || document.activeElement === input) return;
+        const active = document.activeElement;
+        if (active && active !== document.body && !el.contains(active)) return;
+        input.focus();
+        input.select?.();
+      };
+      window.setTimeout(tryFocus, 30);
+      window.setTimeout(tryFocus, 200);
+      window.setTimeout(tryFocus, 450);
     };
     window.addEventListener("sidebar-bloom-open", onBloomOpen);
     return () => window.removeEventListener("sidebar-bloom-open", onBloomOpen);

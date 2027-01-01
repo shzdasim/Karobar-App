@@ -22,7 +22,10 @@ export const SETTINGS_TABS = [
     fields: ["business_mode"],
     keywords: "business mode retail distribution both add-on addon paid supply towns salesmen how does your business sell" },
   { id: "distribution", label: "Distribution", group: "Shop", subtitle: "Gatepass, schemes & rates, claims, recovery & group reports", perms: S,
-    fields: ["distribution_claims_enabled", "distribution_claim_approval_required",
+    fields: ["distribution_require_company_on_purchase", "distribution_require_route_mode",
+      "distribution_medrep_commission_percent", "distribution_require_medrep_mode",
+      "store_urdu_name", "store_urdu_address", "urdu_reports_paper_default", "excel_formats_reminder_enabled", "excel_formats_reminder_day", "warranty_split_enabled", "warranty_terms_text", "cheque_bounce_charge", "cheque_due_alert_days", "samples_expiry_alert_days", "shift_require_mode", "shift_variance_approval_required", "invoice_book_mode",
+      "distribution_claims_enabled", "distribution_claim_approval_required",
       "distribution_claim_types", "distribution_claim_expiry_window_days",
       "distribution_claim_settlement_default", "distribution_recovery_print_default",
       "distribution_recovery_urdu_headings", "distribution_recovery_show_zero_balance",
@@ -50,7 +53,7 @@ export const SETTINGS_TABS = [
       "distribution_request_whatsapp_message",
       "distribution_help_language",
     ],
-    keywords: "distribution trial licence license addon add-on renewal expiry whatsapp request help urdu training setup wizard start empty gatepass supply challan builty freight carton packing scheme bonus rate price list rest bonus late discount claim claims expiry claim recovery udhar collection dead stock day book cash book settlement credit note group report compare period close lock month close year close opening balance unlock excel pack principal xlsx monthly pack" },
+    keywords: "distribution trial licence license addon add-on renewal expiry whatsapp request help urdu training setup wizard start empty gatepass supply challan builty freight carton packing scheme bonus rate price list rest bonus late discount claim claims expiry claim recovery udhar collection dead stock day book cash book settlement credit note group report compare period close lock month close year close opening balance unlock excel pack principal xlsx monthly pack company ledger companys require company on purchase allocation parked opening block zone route towns areas pd2010 mapping require block zone urdu reports excel formats warranty cheque bounce samples shift invoice book serial" },
   { id: "sales", label: "Sales", group: "Shop", subtitle: "Retail / wholesale, shop type, loyalty, insurance & Home Use", perms: S,
     fields: ["sale_system", "shop_type", "retail_license_number", "wholesale_license_number",
       "distribution_licence_mode", "distribution_licence_warn_days",
@@ -101,9 +104,9 @@ export const SETTINGS_TABS = [
   { id: "license", label: "License", group: "System", subtitle: "Activation, plan & expiry", perms: S,
     fields: [],
     keywords: "license licence activation key plan expiry modules seats" },
-  { id: "user-manual", label: "Help", group: "System", subtitle: "Manual, guides & keyboard shortcuts", perms: S,
+  { id: "user-manual", label: "Help", group: "System", subtitle: "About, version, updates, manual & keyboard shortcuts", perms: S,
     fields: [],
-    keywords: "help manual guide training documentation how to tutorial shortcuts" },
+    keywords: "help manual guide training documentation how to tutorial shortcuts about version update updates check for updates app version" },
 ];
 
 // City Pharmacy branch only: Customer App configuration. Deals,
@@ -194,6 +197,8 @@ export const EXTRA_SETTINGS = [
   extra("navigation", "bottom_mascot", "Bottom roaming Cube mascot", "cube character animation"),
   extra("license", "license_activation", "License activation & plan", "key activation expiry plan modules"),
   extra("user-manual", "user_manual", "User manual & guides", "help how to training shortcuts"),
+  extra("user-manual", "about_version", "About Karobar-App — version", "about app version build which version"),
+  extra("user-manual", "check_for_updates", "Check for updates", "update updates new version upgrade download latest"),
   extra("security", "operator_pin_codes", "Employee operator PIN codes", "staff passcode 4 digit assign"),
   extra("printing", "print_layout_designer", "Print layout designer", "template design elements receipt layout"),
 ];
@@ -246,6 +251,23 @@ export const FIELD_LABELS = {
   distribution_customer_types: "Distribution customer types (editable list)",
   distribution_doctor_label: "Doctor registration label (PMDC)",
   distribution_print_licence_ntn: "Print customer licence No. + NTN on distribution invoice",
+  distribution_require_company_on_purchase: "Company (Principal) on purchase invoice (Off / Warn / Enforce)",
+  distribution_require_route_mode: "Block / Zone on distribution invoice (Off / Warn / Enforce)",
+  distribution_medrep_commission_percent: "Med rep commission % (default, when a rep has no own %)",
+  distribution_require_medrep_mode: "Med Rep / Doctor on distribution invoice (Off / Warn / Enforce)",
+  store_urdu_name: "Shop name in Urdu (Urdu reports)",
+  store_urdu_address: "Shop address in Urdu (Urdu reports)",
+  urdu_reports_paper_default: "Urdu reports default paper (A4 / thermal)",
+  excel_formats_reminder_enabled: "Company Excel format reminder (never auto-send)",
+  excel_formats_reminder_day: "Company Excel reminder day of month",
+  warranty_split_enabled: "Warranty split printing on/off",
+  warranty_terms_text: "Warranty terms text (default)",
+  cheque_bounce_charge: "Cheque bounce charge (Rs)",
+  cheque_due_alert_days: "Cheque due alert days",
+  samples_expiry_alert_days: "Samples expiry alert days",
+  shift_require_mode: "Require shift on bill (Off / Warn / Enforce)",
+  shift_variance_approval_required: "Shift variance approval before journal",
+  invoice_book_mode: "Invoice book serials (Off / Optional / Required)",
   distribution_claims_enabled: "Company claims on/off",
   distribution_claim_approval_required: "Manager approval before sending a claim",
   distribution_claim_types: "Claim types (editable list)",
@@ -362,6 +384,7 @@ export const FIELD_LABELS = {
   zakat_doubtful_percent: "Zakat doubtful debts percent", zakat_liabilities_mode: "Zakat liabilities mode",
   zakat_include_advance_tax: "Zakat includes advance tax",
   zakat_anniversary_type: "Zakat anniversary type", zakat_anniversary_date: "Zakat anniversary date",
+  whatsapp_automation_enabled: "Automatic product replies on WhatsApp",
   wa_bot_enabled: "WhatsApp AI reply assistant on/off",
   wa_bot_kill_switch: "WhatsApp bot kill switch (stop now)",
   wa_bot_mode: "WhatsApp bot mode (draft / auto-send)",
@@ -403,6 +426,13 @@ export const FIELD_SYNONYMS = {
   distribution_recovery_urdu_headings: "urdu headings recovery sheet print",
   distribution_recovery_show_zero_balance: "zero balance customer recovery udhar",
   distribution_collection_allocation_default: "collection allocation oldest bill first manual fifo recovery",
+  invoice_book_mode: "day book cash book invoice book serials",
+  cheque_bounce_charge: "cheque bounce charge bank",
+  warranty_split_enabled: "warranty split invoice",
+  shift_require_mode: "shift sales counter shift z report",
+  samples_expiry_alert_days: "samples expiry alert doctor samples",
+  excel_formats_reminder_enabled: "excel formats company excel reminder",
+  distribution_gatepass_enabled: "gatepass supply gate pass",
   distribution_dead_stock_days: "dead stock days not sold slow sleeping",
   distribution_report_compare_default: "group report compare previous month period last year",
   distribution_gatepass_enabled: "gatepass supply challan delivery builty freight packing",
@@ -449,6 +479,7 @@ export const FIELD_SYNONYMS = {
   rx_enforcement_mode: "prescription narcotic controlled doctor",
   refill_enabled: "reminder repeat medicine chronic",
   smtp_enabled: "email mail send",
+  whatsapp_automation_enabled: "whatsapp automatic product replies price available automation",
   wa_bot_enabled: "whatsapp bot auto reply automatic",
   cube_ai_enabled: "ai assistant guide cube",
   currency_symbol: "rupee rs money price",
@@ -516,7 +547,8 @@ export function buildSettingsSearchIndex({ includeCity = false } = {}) {
         key, tab: tab.id, tabLabel: tab.label, perms: tab.perms,
         label: FIELD_LABELS[key] || humanize(key),
         oldHome: oldHome[key] || null,
-        searchText: `${FIELD_LABELS[key] || humanize(key)} ${key.replace(/_/g, " ")} ${FIELD_SYNONYMS[key] || ""} ${tab.label} ${tab.keywords}`.toLowerCase(),
+        searchText: `${FIELD_LABELS[key] || humanize(key)} ${key.replace(/_/g, " ")} ${FIELD_SYNONYMS[key] || ""}`.toLowerCase(),
+        tabText: `${tab.label} ${tab.keywords}`.toLowerCase(),
       });
     }
   }
@@ -527,24 +559,31 @@ export function buildSettingsSearchIndex({ includeCity = false } = {}) {
     entries.push({
       key: e.key, tab: e.tab, tabLabel: tab.label,
       perms: e.perms || tab.perms, label: e.label, oldHome: null,
-      searchText: `${e.label} ${e.key.replace(/_/g, " ")} ${e.synonyms} ${tab.label} ${tab.keywords}`.toLowerCase(),
+      searchText: `${e.label} ${e.key.replace(/_/g, " ")} ${e.synonyms}`.toLowerCase(),
+      tabText: `${tab.label} ${tab.keywords}`.toLowerCase(),
     });
   }
   return entries;
 }
 
-// Every word must match somewhere (label, key, synonyms, tab).
+// Every word must match the field's OWN label/key/synonyms. Tab
+// keywords are only a fallback when no field matches on its own —
+// otherwise "cheque" returned all 51 Distribution fields and
+// "licence" 108 rows (full-test A-07); the relevant fields still
+// rank first either way.
 export function searchSettings(query, index) {
   const words = String(query || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return [];
-  return index
+  const rank = (entries) => entries
     .map((e) => {
-      if (!words.every((w) => e.searchText.includes(w))) return null;
       const label = e.label.toLowerCase();
       const score = words.reduce((s, w) =>
         s + (label.startsWith(w) ? 3 : label.includes(w) ? 2 : 1), 0);
       return { ...e, score };
     })
-    .filter(Boolean)
     .sort((a, b) => b.score - a.score || a.label.localeCompare(b.label));
+  const own = index.filter((e) => words.every((w) => e.searchText.includes(w)));
+  if (own.length) return rank(own);
+  return rank(index.filter((e) =>
+    words.every((w) => `${e.searchText} ${e.tabText || ""}`.includes(w))));
 }

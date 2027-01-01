@@ -74,10 +74,12 @@ export function useDistributionContext() {
 const asList = (data) =>
   Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
 
-/** Towns (with areas) + salesmen lists; only fetched when enabled. */
+/** Towns (with areas), salesmen, med reps + doctors; only when enabled. */
 export function useDistributionMasters(enabled) {
   const [towns, setTowns] = useState([]);
   const [salesmen, setSalesmen] = useState([]);
+  const [medReps, setMedReps] = useState([]);
+  const [doctors, setDoctors] = useState([]);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -87,10 +89,14 @@ export function useDistributionMasters(enabled) {
     Promise.allSettled([
       axios.get("/api/distribution/towns"),
       axios.get("/api/distribution/salesmen"),
-    ]).then(([townsRes, salesmenRes]) => {
+      axios.get("/api/distribution/med-reps?active=1"),
+      axios.get("/api/distribution/doctors?active=1"),
+    ]).then(([townsRes, salesmenRes, medRepsRes, doctorsRes]) => {
       if (cancelled) return;
       if (townsRes.status === "fulfilled") setTowns(asList(townsRes.value.data));
       if (salesmenRes.status === "fulfilled") setSalesmen(asList(salesmenRes.value.data));
+      if (medRepsRes.status === "fulfilled") setMedReps(asList(medRepsRes.value.data));
+      if (doctorsRes.status === "fulfilled") setDoctors(asList(doctorsRes.value.data));
       setLoading(false);
     });
     return () => {
@@ -98,7 +104,7 @@ export function useDistributionMasters(enabled) {
     };
   }, [enabled]);
 
-  return { towns, salesmen, loading };
+  return { towns, salesmen, medReps, doctors, loading };
 }
 
 export const townAreas = (town) =>
