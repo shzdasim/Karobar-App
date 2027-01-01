@@ -493,12 +493,13 @@ test('supplier ledger recent window: opening + net identical to full view', asyn
   assert.equal(win.json.window.total_entries, full.json.data.length);
   assert.equal(win.json.summary.net_balance, full.json.summary.net_balance,
     'net balance exact');
-  // Frontend running balance: opening + credit_remaining / -debited.
+  // Frontend running balance: opening + server running_delta per row
+  // (cash basis; credit_remaining is due-after-allocation and would
+  // double-count allocated payments — day-mimic money fix).
   const runningOf = (rows, opening) => {
     let bal = opening;
     return rows.map((r) => {
-      if (r.entry_type === 'invoice' || r.entry_type === 'manual') bal += Number(r.credit_remaining || 0);
-      else if (r.entry_type === 'payment') bal -= Number(r.debited_amount || 0);
+      bal += Number(r.running_delta || 0);
       return r2(bal);
     });
   };

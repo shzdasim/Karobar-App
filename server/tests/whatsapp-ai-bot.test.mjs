@@ -19,8 +19,8 @@ import { DatabaseSync } from 'node:sqlite';
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
-const SERVER_PORT = 3499;
-const STUB_PORT = 3498;
+const SERVER_PORT = 4104;
+const STUB_PORT = 4105;
 const AGENT_KEY = 'wa-bot-test-key-0123456789abcdef';
 const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), `wa-bot-${process.pid}-`));
 const SQLITE_PATH = path.join(scratchDir, 'karobar.sqlite');
@@ -373,7 +373,12 @@ test('ambiguous product asks clarification, unknown product hands off', async ()
   assert.equal(missing.simulated_sent.length, 0);
 });
 
-test('order status only when reference + phone identity match', async () => {
+test('order status only when reference + phone identity match', async (t) => {
+  // Customer-app orders exist only on the City branch; on the public
+  // branch the bot safely hands off (no order system to check).
+  if (!fs.existsSync(path.join(REPO_ROOT, 'server', 'src', 'routes', 'customerAppOrders.js'))) {
+    return t.skip('customer app orders are City-branch only');
+  }
   const ok = await simulate('923001234567', 'What is the status of my order CP-2026-0001?');
   assert.equal(ok.draft.intent, 'order_status');
   assert.match(ok.draft.draft_text, /CP-2026-0001/);

@@ -170,7 +170,7 @@ before(async () => {
   dbq(`INSERT INTO categories (name) VALUES ('M3 CAT');
        INSERT INTO brands (name) VALUES ('M3 BRAND A'), ('M3 BRAND B'), ('M3 BRAND UNLINKED');
        INSERT INTO suppliers (name) VALUES ('M3 SUPPLIER A'), ('M3 SUPPLIER B');
-       INSERT INTO customers (name, phone) VALUES ('Walk-In Customer','03000000000');`);
+       INSERT OR IGNORE INTO customers (name, phone) VALUES ('Walk-In Customer','03000000000');`);
   const catId = Number(dbq("SELECT id FROM categories WHERE name='M3 CAT';"));
   const brandA = Number(dbq("SELECT id FROM brands WHERE name='M3 BRAND A';"));
   const brandB = Number(dbq("SELECT id FROM brands WHERE name='M3 BRAND B';"));

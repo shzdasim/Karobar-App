@@ -14,7 +14,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
-const SERVER_PORT = 3984;
+const SERVER_PORT = 4206;
 const scratchDir = fs.mkdtempSync(
   path.join(os.tmpdir(), `perf-batch3-city-${process.pid}-`));
 const SQLITE_PATH = path.join(scratchDir, 'karobar.sqlite');

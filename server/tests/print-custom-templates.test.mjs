@@ -195,7 +195,7 @@ test('resolution: custom id resolves with base geometry; missing custom is loud'
   };
   const r2 = resolvePrintRequest(compactCustom, { paper: 'thermal', template: 'custom:small' });
   assert.equal(r2.geometry.paperWidthMm, 58);
-  assert.equal(r2.geometry.contentWidthMm, 48);
+  assert.equal(r2.geometry.contentWidthMm, 46); // 58mm left-origin: left 2 + 46 = right 48 (C-1)
   // Selected-but-deleted custom: loud 422, no silent standard fallback.
   assert.throws(
     () => resolvePrintRequest({ ...baseSetting, thermal_template: 'custom:gone' }, { paper: 'thermal' }),

@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
-const PORT = 3497;
+const PORT = 4103;
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), `settings-logo-${process.pid}-`));
 process.env.KAROBAR_STORAGE_DIR = path.join(scratch, 'storage');
 process.env.KAROBAR_UPLOAD_DIR = path.join(scratch, 'storage', 'uploads');

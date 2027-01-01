@@ -19,7 +19,7 @@ import { createRequire } from 'node:module';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
-const SERVER_PORT = 3497;
+const SERVER_PORT = 4106;
 const STUB_PORT = 3496;
 const AGENT_KEY = 'wa-auto-queue-test-key-0123456789abcdef';
 const TEST_RUN = `wa-auto-queue-${process.pid}`;
