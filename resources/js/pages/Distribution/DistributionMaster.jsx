@@ -28,6 +28,7 @@ import {
 import { usePermissions } from "@/api/usePermissions.js";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
+import RouteTreePanel from "@/components/distribution/RouteTreePanel.jsx";
 import {
   SUPPLY_DAYS, SALESMAN_ROLES, salesmanRoleLabel,
   areasToText, parseAreasText, parseSupplyDays, idList,
@@ -54,14 +55,14 @@ const EXPIRY_POLICIES = [
 const CONFIGS = {
   towns: {
     endpoint: "/api/distribution/towns",
-    title: "Towns & Areas",
-    subtitle: "Towns you supply, and areas inside each town. Used on customers, invoices and recovery.",
+    title: "Towns, Blocks & Zones",
+    subtitle: "Zone › Block › Town › Area — every level optional. Used on customers, invoices, recovery and gatepass.",
     icon: MapPinIcon,
     addLabel: "Add Town",
     singular: "town",
-    searchPlaceholder: "Search town or area…",
+    searchPlaceholder: "Search town, block, zone or area…",
     emptyText: "No towns yet. Press Ctrl+Alt+N or Add Town to add your first town.",
-    lookups: { salesmen: "/api/distribution/salesmen" },
+    lookups: { salesmen: "/api/distribution/salesmen", zones: "/api/distribution/zones", blocks: "/api/distribution/blocks" },
     columns: (row, lookups, fmt) => [
       { label: "Town", value: row.code ? `${row.name} (${row.code})` : row.name, strong: true },
       {
@@ -70,6 +71,8 @@ const CONFIGS = {
           ? `${parseAreasText(areasToText(row.areas)).length} areas — ${areasToText(row.areas)}`
           : "—",
       },
+      { label: "Block", value: row.block_name || nameOf(lookups.blocks || [], row.block_id) || "Unassigned" },
+      { label: "Zone", value: row.zone_name || nameOf(lookups.zones || [], row.zone_id) || "Unassigned" },
       { label: "Customers", value: row.customers_count ?? row.customer_count ?? "—" },
       {
         label: "Salesman",
@@ -86,6 +89,7 @@ const CONFIGS = {
     ],
     blank: () => ({
       name: "", code: "", areasText: "", default_salesman_id: "", supply_days: [],
+      zone_id: "", block_id: "", route_sequence: "",
     }),
     toForm: (row) => ({
       name: row.name || "",
@@ -93,6 +97,8 @@ const CONFIGS = {
       areasText: areasToText(row.areas),
       default_salesman_id: row.default_salesman_id ?? "",
       supply_days: parseSupplyDays(row.supply_days),
+      zone_id: row.zone_id ?? "", block_id: row.block_id ?? "",
+      route_sequence: row.route_sequence ?? "",
     }),
     toPayload: (form) => ({
       name: form.name.trim(),
@@ -101,6 +107,9 @@ const CONFIGS = {
       default_salesman_id: form.default_salesman_id === ""
         ? null : Number(form.default_salesman_id),
       supply_days: form.supply_days,
+      zone_id: form.zone_id === "" ? null : Number(form.zone_id),
+      block_id: form.block_id === "" ? null : Number(form.block_id),
+      route_sequence: form.route_sequence === "" ? null : Number(form.route_sequence),
     }),
     fields: (lookups) => [
       { key: "name", label: "Town Name", required: true, placeholder: "e.g. Sillanwali" },
@@ -118,6 +127,25 @@ const CONFIGS = {
         ],
         hint: "New customers in this town get this salesman automatically.",
       },
+      {
+        key: "block_id", label: "Block (optional)", type: "select",
+        options: [
+          { value: "", label: "No block (unassigned)" },
+          ...(lookups.blocks || []).map((b) => ({
+            value: b.id, label: b.zone_name ? `${b.name} (${b.zone_name})` : b.name,
+          })),
+        ],
+        hint: "Picking a block also sets its zone. Add blocks in the tree above.",
+      },
+      {
+        key: "zone_id", label: "Zone (optional)", type: "select",
+        options: [
+          { value: "", label: "No zone (unassigned)" },
+          ...(lookups.zones || []).map((z) => ({ value: z.id, label: z.name })),
+        ],
+        hint: "Must match the block's zone when both are picked.",
+      },
+      { key: "route_sequence", label: "Route Sequence (optional)", type: "number", placeholder: "1, 2, 3…" },
       { key: "supply_days", label: "Supply Days", type: "days" },
     ],
   },
@@ -130,7 +158,7 @@ const CONFIGS = {
     singular: "salesman",
     searchPlaceholder: "Search salesman, mobile or town…",
     emptyText: "No salesmen yet. Press Ctrl+Alt+N or Add Salesman to add your first salesman.",
-    lookups: { towns: "/api/distribution/towns", users: "/api/users?per_page=200" },
+    lookups: { towns: "/api/distribution/towns", zones: "/api/distribution/zones", blocks: "/api/distribution/blocks", users: "/api/users?per_page=200" },
     statusFilter: true,
     columns: (row, lookups) => [
       {
@@ -148,6 +176,13 @@ const CONFIGS = {
             : namesOf(lookups.towns || [], row.town_ids ?? row.towns)
         ).join(", ") || "—",
       },
+      {
+        label: "Route Blocks / Zones",
+        value: [
+          ...(row.blocks?.map((b) => b.name) || namesOf(lookups.blocks || [], row.block_ids)),
+          ...(row.zones?.map((z) => z.name) || namesOf(lookups.zones || [], row.zone_ids)),
+        ].join(", ") || "—",
+      },
       { label: "Customers", value: row.customers_count ?? row.customer_count ?? "—" },
       {
         label: "Commission",
@@ -160,7 +195,7 @@ const CONFIGS = {
     ],
     blank: () => ({
       name: "", mobile: "", role: "salesman", commission_percent: "",
-      user_id: "", is_active: true, town_ids: [],
+      user_id: "", is_active: true, town_ids: [], zone_ids: [], block_ids: [],
     }),
     toForm: (row) => ({
       name: row.name || "",
@@ -170,6 +205,8 @@ const CONFIGS = {
       user_id: row.user_id ?? "",
       is_active: !(row.is_active === false || row.is_active === 0),
       town_ids: idList(row.town_ids ?? row.towns),
+      zone_ids: idList(row.zone_ids ?? row.zones),
+      block_ids: idList(row.block_ids ?? row.blocks),
     }),
     toPayload: (form) => ({
       name: form.name.trim(),
@@ -180,6 +217,8 @@ const CONFIGS = {
       user_id: form.user_id === "" ? null : Number(form.user_id),
       is_active: Boolean(form.is_active),
       town_ids: idList(form.town_ids),
+      zone_ids: idList(form.zone_ids),
+      block_ids: idList(form.block_ids),
     }),
     validate: (form) => {
       const commission = Number(form.commission_percent);
@@ -198,7 +237,17 @@ const CONFIGS = {
       {
         key: "town_ids", label: "Route / Towns Covered", type: "multicheck",
         options: (lookups.towns || []).map((t) => ({ value: t.id, label: t.name })),
-        hint: "Pick one or more towns. Add towns first under Towns & Areas if this list is empty.",
+        hint: "Pick one or more towns. Add towns first under Towns, Blocks & Zones if this list is empty.",
+      },
+      {
+        key: "block_ids", label: "Route / Blocks Covered", type: "multicheck",
+        options: (lookups.blocks || []).map((b) => ({ value: b.id, label: b.name })),
+        hint: "Optional — whole blocks this salesman covers.",
+      },
+      {
+        key: "zone_ids", label: "Route / Zones Covered", type: "multicheck",
+        options: (lookups.zones || []).map((z) => ({ value: z.id, label: z.name })),
+        hint: "Optional — whole zones this salesman covers.",
       },
       {
         key: "role", label: "Role", type: "select",
@@ -773,6 +822,10 @@ export default function DistributionMaster({ kind }) {
   return (
     <div className="directory-page space-y-4" data-distribution-master={kind}>
       {header}
+
+      {kind === "towns" && (
+        <RouteTreePanel canManage={can.create || can.update} onChanged={load} />
+      )}
 
       {view && (
         <div className="rounded-2xl border-2 border-[#0e7490] bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3">

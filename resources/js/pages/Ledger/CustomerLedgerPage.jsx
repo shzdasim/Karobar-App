@@ -683,8 +683,15 @@ const [customers, setCustomers] = useState([]);
     // Running balance over the chronological order (starting from brought-forward opening balance)
     let runningBalance = Number(summary?.opening_balance || 0);
     const withBalance = sorted.map((r) => {
-      if (r.entry_type === "invoice" || r.entry_type === "manual") {
-        runningBalance += Number(r.balance_remaining || 0);
+      // Server running_delta is the cash-basis step for the row.
+      // balance_remaining is the DUE after allocated payments, so
+      // adding it and then subtracting the payment row double-counts
+      // the receipt (180 bill, 100 receipt -> -20 instead of 80).
+      // Unsaved rows have no delta yet: derive it the same way.
+      if (r.running_delta !== undefined && r.running_delta !== null) {
+        runningBalance += Number(r.running_delta || 0);
+      } else if (r.entry_type === "invoice" || r.entry_type === "manual") {
+        runningBalance += Number(r.invoice_total || 0) - Number(r.total_received || 0);
       } else if (r.entry_type === "payment") {
         runningBalance += (r.money_direction === "paid" ? 1 : -1) * Number(r.credited_amount || 0);
       }
@@ -723,7 +730,8 @@ const [customers, setCustomers] = useState([]);
   const overallRunning = useMemo(() => {
     let last = Number(summary?.opening_balance || 0);
     for (const r of derivedRows) {
-      if (r.entry_type === "invoice" || r.entry_type === "manual") last += Number(r.balance_remaining || 0);
+      if (r.running_delta !== undefined && r.running_delta !== null) last += Number(r.running_delta || 0);
+      else if (r.entry_type === "invoice" || r.entry_type === "manual") last += Number(r.invoice_total || 0) - Number(r.total_received || 0);
       else if (r.entry_type === "payment") last += (r.money_direction === "paid" ? 1 : -1) * Number(r.credited_amount || 0);
     }
     return Number(last.toFixed(2));

@@ -53,7 +53,7 @@ const timeLabel = (v) => {
 
 function useLookups() {
   const [lookups, setLookups] = useState({
-    companies: [], suppliers: [], towns: [], salesmen: [],
+    companies: [], suppliers: [], towns: [], zones: [], blocks: [], salesmen: [],
     products: [], accounts: [], settings: null, customers: [],
   });
   useEffect(() => {
@@ -63,13 +63,15 @@ function useLookups() {
       get("/api/distribution/companies"),
       get("/api/suppliers?per_page=1000"),
       get("/api/distribution/towns"),
+      get("/api/distribution/zones"),
+      get("/api/distribution/blocks"),
       get("/api/distribution/salesmen"),
       get("/api/products?per_page=1000"),
       get("/api/accounts"),
       axios.get("/api/settings").then((r) => r.data).catch(() => null),
       get("/api/customers?per_page=1000"),
-    ]).then(([companies, suppliers, towns, salesmen, products, accounts, settings, customers]) => {
-      if (alive) setLookups({ companies, suppliers, towns, salesmen, products, accounts, settings, customers });
+    ]).then(([companies, suppliers, towns, zones, blocks, salesmen, products, accounts, settings, customers]) => {
+      if (alive) setLookups({ companies, suppliers, towns, zones, blocks, salesmen, products, accounts, settings, customers });
     });
     return () => { alive = false; };
   }, []);
@@ -1278,6 +1280,8 @@ export function RecoveryPage() {
   const [daywise, setDaywise] = useState(null);
   const [loading, setLoading] = useState(true);
   const [townId, setTownId] = useState("");
+  const [zoneId, setZoneId] = useState("");
+  const [blockId, setBlockId] = useState("");
   const [salesmanId, setSalesmanId] = useState("");
   const [query, setQuery] = useState("");
   const [collectFor, setCollectFor] = useState(null);
@@ -1293,6 +1297,8 @@ export function RecoveryPage() {
         axios.get("/api/distribution/recovery", {
           params: {
             town_id: townId || undefined,
+            zone_id: zoneId || undefined,
+            block_id: blockId || undefined,
             salesman_id: salesmanId || undefined,
             q: query || undefined,
           },
@@ -1306,7 +1312,7 @@ export function RecoveryPage() {
     } catch (err) {
       toast.error(errMsg(err, "Could not load recovery."));
     } finally { setLoading(false); }
-  }, [townId, salesmanId, query, dayFrom, dayTo]);
+  }, [townId, zoneId, blockId, salesmanId, query, dayFrom, dayTo]);
 
   useEffect(() => { const t = setTimeout(load, 200); return () => clearTimeout(t); }, [load]);
   useEffect(() => {
@@ -1319,6 +1325,8 @@ export function RecoveryPage() {
   const printUrl = (format) => {
     const params = new URLSearchParams({ format, urdu: urdu ? "1" : "0" });
     if (townId) params.set("town_id", townId);
+    if (zoneId) params.set("zone_id", zoneId);
+    if (blockId) params.set("block_id", blockId);
     if (salesmanId) params.set("salesman_id", salesmanId);
     return `/api/distribution/recovery/print?${params.toString()}`;
   };
@@ -1345,7 +1353,7 @@ export function RecoveryPage() {
     <PageShell
       icon={RouteIcon}
       title="Recovery — Udhar Collection"
-      subtitle="Town-wise who owes what, day-wise what came in. Totals match Outstanding Aging exactly."
+      subtitle="Zone / block / town-wise who owes what. Totals match Outstanding Aging exactly; unassigned is never dropped."
       actions={(
         <>
           <select value={printFormat || "a4"} onChange={(e) => setPrintFormat(e.target.value)}
@@ -1372,9 +1380,11 @@ export function RecoveryPage() {
         <StatCard label="Collected today" value={formatCurrency(totals.collected_today)}
           hint="Cash, cheque, bank — all receipts today" />
         <StatCard label="Aging check" value={formatCurrency(totals.aging_total_due)}
-          hint={num(totals.total_due) === num(totals.aging_total_due)
-            ? "Matches Outstanding Aging exactly ✓"
-            : "Filtered view — clear filters to match Aging"} />
+          hint={num(totals.unassigned_due) > 0
+            ? `Includes ${formatCurrency(totals.unassigned_due)} with no town — assign town to place it in a zone/block`
+            : num(totals.total_due) === num(totals.aging_total_due)
+              ? "Matches Outstanding Aging exactly ✓"
+              : "Filtered view — clear filters to match Aging"} />
       </div>
 
       <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Recovery views">
@@ -1389,6 +1399,15 @@ export function RecoveryPage() {
             <select value={townId} onChange={(e) => setTownId(e.target.value)} aria-label="Town filter" className="g-input w-auto py-2 text-sm">
               <option value="">Town: All</option>
               {lookups.towns.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+            <select value={zoneId} onChange={(e) => setZoneId(e.target.value)} aria-label="Zone filter" className="g-input w-auto py-2 text-sm">
+              <option value="">Zone: All</option>
+              {(lookups.zones || []).map((z) => <option key={z.id} value={z.id}>{z.name}</option>)}
+            </select>
+            <select value={blockId} onChange={(e) => setBlockId(e.target.value)} aria-label="Block filter" className="g-input w-auto py-2 text-sm">
+              <option value="">Block: All</option>
+              {(lookups.blocks || []).filter((b) => !zoneId || String(b.zone_id) === String(zoneId))
+                .map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
             </select>
             <select value={salesmanId} onChange={(e) => setSalesmanId(e.target.value)} aria-label="Salesman filter" className="g-input w-auto py-2 text-sm">
               <option value="">Salesman: All</option>
@@ -1410,12 +1429,23 @@ export function RecoveryPage() {
         <p className={`${muted} ml-auto`}><span className="people-shortcut">Ctrl+Alt+P</span> print sheet</p>
       </div>
 
+      {sheet?.route_reconcile && (
+        <p className="text-sm" data-route-reconcile>
+          <strong>Route totals:</strong>{" "}
+          {(sheet.route_reconcile.zones || []).map((z) => `${z.name} ${formatCurrency(z.total_due)}`).join(" · ")}
+          {" "}· Unassigned {formatCurrency(sheet.route_reconcile.unassigned?.total_due)}
+          {" "}· Total {formatCurrency(sheet.route_reconcile.total_due)}
+          {sheet.route_reconcile.reconciles ? " ✓ zone = blocks + unassigned = total" : ""}
+        </p>
+      )}
+
       {loading && <p className={muted}>Loading recovery…</p>}
 
       {!loading && tab === "town" && (sheet?.towns || []).map((town) => (
         <section key={town.town_id || "not-set"} aria-label={`Recovery ${town.town_name}`}>
           <h2 className="font-semibold mb-2">
-            {town.town_name} · {town.customers.length} customer(s) · Due {formatCurrency(town.total_due)}
+            {[town.zone_name, town.block_name, town.town_name].filter(Boolean).join(" › ")}
+            {" "}· {town.customers.length} customer(s) · Due {formatCurrency(town.total_due)}
             {num(town.total_overdue) > 0 && (
               <span className="text-red-600 dark:text-red-400"> · Overdue {formatCurrency(town.total_overdue)}</span>
             )}
@@ -1772,7 +1802,7 @@ const REPORT_TYPES = [
 ];
 const GROUP_BYS = [
   ["customer", "Customer"], ["company", "Company"], ["salesman", "Salesman"],
-  ["town", "Town"], ["customer_type", "Customer Type"], ["product", "Product"],
+  ["town", "Town"], ["zone", "Zone"], ["block", "Block"], ["customer_type", "Customer Type"], ["product", "Product"],
   ["group", "Group / Category"],
 ];
 const COMPARE_OPTIONS = [
@@ -2075,7 +2105,7 @@ export function GroupReportsPage() {
         </table>
       </div>
       <p className={muted}>
-        Click a row to see bills behind it. Old bills without town/salesman/type sit under “Not Set” — never dropped,
+        Click a row to see bills behind it. Old bills without zone/block/town/salesman/type sit under “Not Set” (unassigned) — never dropped,
         so totals always match. Town, salesman and customer type are as written on the bill that day.
       </p>
 

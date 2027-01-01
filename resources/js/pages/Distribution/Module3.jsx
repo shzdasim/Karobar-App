@@ -29,6 +29,7 @@ import {
 } from "@tabler/icons-react";
 import { usePermissions } from "@/api/usePermissions.js";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
+import ProductSearchInput from "@/components/ProductSearchInput.jsx";
 
 const asList = (data) =>
   Array.isArray(data) ? data : Array.isArray(data?.data) ? data.data : [];
@@ -47,24 +48,29 @@ const dateLabel = (v) => (v ? String(v).slice(0, 10) : "—");
 
 function useLookups() {
   const [lookups, setLookups] = useState({
-    companies: [], towns: [], salesmen: [], products: [], accounts: [],
+    companies: [], towns: [], zones: [], blocks: [], salesmen: [], accounts: [],
     settings: null, customers: [], categories: [], brands: [],
   });
   useEffect(() => {
     let alive = true;
     const get = (url) => axios.get(url).then((r) => asList(r.data)).catch(() => []);
+    // No products lookup: /api/products caps per_page at 100, so a
+    // preloaded list truncated the scheme product picker. The scheme
+    // form reuses the shared ProductSearchInput modal, which searches
+    // the server by typed text (function unchanged).
     Promise.all([
       get("/api/distribution/companies"),
       get("/api/distribution/towns"),
+      get("/api/distribution/zones"),
+      get("/api/distribution/blocks"),
       get("/api/distribution/salesmen"),
-      get("/api/products?per_page=1000"),
       get("/api/accounts"),
       axios.get("/api/settings").then((r) => r.data).catch(() => null),
       get("/api/customers?per_page=1000"),
       get("/api/categories?per_page=1000"),
       get("/api/brands/search?limit=250"),
-    ]).then(([companies, towns, salesmen, products, accounts, settings, customers, categories, brands]) => {
-      if (alive) setLookups({ companies, towns, salesmen, products, accounts, settings, customers, categories, brands });
+    ]).then(([companies, towns, zones, blocks, salesmen, accounts, settings, customers, categories, brands]) => {
+      if (alive) setLookups({ companies, towns, zones, blocks, salesmen, accounts, settings, customers, categories, brands });
     });
     return () => { alive = false; };
   }, []);
@@ -236,6 +242,8 @@ export function SupplyPage() {
   const [board, setBoard] = useState(null);
   const [boardDate, setBoardDate] = useState(todayStr());
   const [groupBy, setGroupBy] = useState("town");
+  const [zoneId, setZoneId] = useState("");
+  const [blockId, setBlockId] = useState("");
   const [rows, setRows] = useState([]);
   const [pendingCount, setPendingCount] = useState(0);
   const [query, setQuery] = useState("");
@@ -249,13 +257,13 @@ export function SupplyPage() {
   const loadBoard = useCallback(async () => {
     try {
       const { data } = await axios.get("/api/distribution/supply/board", {
-        params: { date: boardDate },
+        params: { date: boardDate, zone_id: zoneId || undefined, block_id: blockId || undefined },
       });
       setBoard(data);
     } catch (err) {
       toast.error(errMsg(err, "Could not load supply board."));
     }
-  }, [boardDate]);
+  }, [boardDate, zoneId, blockId]);
 
   const loadList = useCallback(async () => {
     setLoading(true);
@@ -265,6 +273,8 @@ export function SupplyPage() {
           q: query || undefined,
           status: status === "all" ? undefined : status,
           date: listDate || undefined,
+          zone_id: zoneId || undefined,
+          block_id: blockId || undefined,
         },
       });
       setRows(asList(data?.gatepasses));
@@ -274,7 +284,7 @@ export function SupplyPage() {
     } finally {
       setLoading(false);
     }
-  }, [query, status, listDate]);
+  }, [query, status, listDate, zoneId, blockId]);
 
   const loadBackorders = useCallback(async () => {
     try {
@@ -327,7 +337,9 @@ export function SupplyPage() {
 
   const totals = board?.totals || {};
   const groups = groupBy === "vehicle" ? board?.by_vehicle
-    : groupBy === "supply_man" ? board?.by_supply_man : board?.by_town;
+    : groupBy === "supply_man" ? board?.by_supply_man
+      : groupBy === "zone" ? board?.by_zone
+        : groupBy === "block" ? board?.by_block : board?.by_town;
 
   return (
     <PageShell
@@ -376,8 +388,25 @@ export function SupplyPage() {
               <label className={labelCls} htmlFor="board-group">Group by</label>
               <select id="board-group" className={inputCls} value={groupBy} onChange={(e) => setGroupBy(e.target.value)}>
                 <option value="town">Town</option>
+                <option value="zone">Zone</option>
+                <option value="block">Block</option>
                 <option value="vehicle">Vehicle</option>
                 <option value="supply_man">Supply man</option>
+              </select>
+            </div>
+            <div>
+              <label className={labelCls} htmlFor="board-zone">Zone filter</label>
+              <select id="board-zone" className={inputCls} value={zoneId} onChange={(e) => setZoneId(e.target.value)}>
+                <option value="">Zone: All</option>
+                {(lookups.zones || []).map((z) => <option key={z.id} value={z.id}>{z.name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className={labelCls} htmlFor="board-block">Block filter</label>
+              <select id="board-block" className={inputCls} value={blockId} onChange={(e) => setBlockId(e.target.value)}>
+                <option value="">Block: All</option>
+                {(lookups.blocks || []).filter((b) => !zoneId || String(b.zone_id) === String(zoneId))
+                  .map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
               </select>
             </div>
           </div>
@@ -395,7 +424,7 @@ export function SupplyPage() {
                 <table className="w-full">
                   <thead><tr>
                     <th className={thCls}>Gatepass</th><th className={thCls}>Customer</th>
-                    <th className={thCls}>Town</th><th className={thCls}>Supply man</th>
+                    <th className={thCls}>Zone › Block › Town</th><th className={thCls}>Supply man</th>
                     <th className={thCls}>Vehicle</th><th className={thCls}>Cartons</th>
                     <th className={thCls}>Goods value</th><th className={thCls}>To collect</th>
                     <th className={thCls}>Status</th><th className={thCls}>Open</th>
@@ -405,7 +434,7 @@ export function SupplyPage() {
                       <tr key={g.id} className="border-t border-gray-100 dark:border-slate-700">
                         <td className={tdCls + " font-semibold"}>{g.gatepass_number}</td>
                         <td className={tdCls}>{g.customer_name}</td>
-                        <td className={tdCls}>{g.town_name || "—"}</td>
+                        <td className={tdCls}>{[g.zone_name, g.block_name, g.town_name].filter(Boolean).join(" › ") || "Unassigned"}</td>
                         <td className={tdCls}>{g.salesman_name || "—"}</td>
                         <td className={tdCls}>{g.vehicle_no || "—"}</td>
                         <td className={tdCls}>{num(g.cartons)}</td>
@@ -452,7 +481,7 @@ export function SupplyPage() {
             <table className="w-full">
               <thead><tr>
                 <th className={thCls}>Gatepass</th><th className={thCls}>Date</th>
-                <th className={thCls}>Customer</th><th className={thCls}>Town</th>
+                <th className={thCls}>Customer</th><th className={thCls}>Zone › Block › Town</th>
                 <th className={thCls}>Supply man</th><th className={thCls}>Items</th>
                 <th className={thCls}>Cartons</th><th className={thCls}>Goods value</th>
                 <th className={thCls}>To collect</th><th className={thCls}>Freight</th>
@@ -464,7 +493,7 @@ export function SupplyPage() {
                     <td className={tdCls + " font-semibold"}>{g.gatepass_number}</td>
                     <td className={tdCls}>{dateLabel(g.supply_date)}</td>
                     <td className={tdCls}>{g.customer_name}</td>
-                    <td className={tdCls}>{g.town_name || "—"}</td>
+                    <td className={tdCls}>{[g.zone_name, g.block_name, g.town_name].filter(Boolean).join(" › ") || "Unassigned"}</td>
                     <td className={tdCls}>{g.salesman_name || "—"}</td>
                     <td className={tdCls}>{num(g.item_count)}</td>
                     <td className={tdCls}>{num(g.cartons)}</td>
@@ -1425,9 +1454,15 @@ function SchemeForm({ lookups, scheme, onBack, onSaved }) {
   });
   const [saving, setSaving] = useState(false);
   const set = (key, value) => setForm((s) => ({ ...s, [key]: value }));
+  // Product scope uses the shared product search modal (server search
+  // by typed text), never a preloaded list truncated at 100.
+  const [selectedProduct, setSelectedProduct] = useState(
+    scheme?.applies_scope === "product" && scheme?.applies_id
+      ? { id: scheme.applies_id, name: scheme.applies_name || `Product #${scheme.applies_id}` }
+      : null
+  );
 
   const scopeOptions = {
-    product: lookups.products,
     group: lookups.categories,
     brand: lookups.brands,
     company: lookups.companies,
@@ -1494,11 +1529,26 @@ function SchemeForm({ lookups, scheme, onBack, onSaved }) {
         </div>
         <div>
           <label className={labelCls} htmlFor="scheme-scope">Applies to</label>
-          <select id="scheme-scope" className={inputCls} value={form.applies_scope} onChange={(e) => { set("applies_scope", e.target.value); set("applies_id", ""); }}>
+          <select id="scheme-scope" className={inputCls} value={form.applies_scope} onChange={(e) => { set("applies_scope", e.target.value); set("applies_id", ""); setSelectedProduct(null); }}>
             {SCHEME_SCOPES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
           </select>
         </div>
-        {form.applies_scope !== "all" && (
+        {form.applies_scope === "product" && (
+          <div>
+            <label className={labelCls} htmlFor="scheme-applies">
+              {SCHEME_SCOPES.find((s) => s.value === form.applies_scope)?.label}
+            </label>
+            <ProductSearchInput
+              value={selectedProduct}
+              onChange={(prod) => {
+                setSelectedProduct(prod || null);
+                set("applies_id", prod?.id ? String(prod.id) : "");
+              }}
+            />
+            <p className={muted + " mt-1"}>Type to search all products.</p>
+          </div>
+        )}
+        {form.applies_scope !== "all" && form.applies_scope !== "product" && (
           <div>
             <label className={labelCls} htmlFor="scheme-applies">
               {SCHEME_SCOPES.find((s) => s.value === form.applies_scope)?.label}

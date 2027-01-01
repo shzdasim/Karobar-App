@@ -660,8 +660,15 @@ const [suppliers, setSuppliers] = useState([]);
     // Running balance over the chronological order (starting from brought-forward opening balance)
     let runningBalance = Number(summary?.opening_balance || 0);
     const withBalance = sorted.map((r) => {
-      if (r.entry_type === "invoice" || r.entry_type === "manual") {
-        runningBalance += Number(r.credit_remaining || 0);
+      // Server running_delta is the cash-basis step for the row.
+      // credit_remaining is the DUE after allocated payments, so
+      // adding it and then subtracting the payment row double-counts
+      // (648.48 bill, 500 payment -> -351.52 instead of 148.48).
+      // Unsaved rows have no delta yet: derive it the same way.
+      if (r.running_delta !== undefined && r.running_delta !== null) {
+        runningBalance += Number(r.running_delta || 0);
+      } else if (r.entry_type === "invoice" || r.entry_type === "manual") {
+        runningBalance += Number(r.invoice_total || 0) - Number(r.total_paid || 0);
       } else if (r.entry_type === "payment") {
         runningBalance -= Number(r.debited_amount || 0);
       }
@@ -700,7 +707,8 @@ const [suppliers, setSuppliers] = useState([]);
   const overallRunning = useMemo(() => {
     let last = Number(summary?.opening_balance || 0);
     for (const r of derivedRows) {
-      if (r.entry_type === "invoice" || r.entry_type === "manual") last += Number(r.credit_remaining || 0);
+      if (r.running_delta !== undefined && r.running_delta !== null) last += Number(r.running_delta || 0);
+      else if (r.entry_type === "invoice" || r.entry_type === "manual") last += Number(r.invoice_total || 0) - Number(r.total_paid || 0);
       else if (r.entry_type === "payment") last -= Number(r.debited_amount || 0);
     }
     return Number(last.toFixed(2));
@@ -714,7 +722,9 @@ const [suppliers, setSuppliers] = useState([]);
     for (const r of derivedRows) {
       if (r.entry_type !== "payment") {
         init.total_invoiced += Number(r.invoice_total || 0);
-        init.paid_on_invoice += Number(r.total_paid || 0);
+        // Cash paid directly on the invoice; allocated payments are
+        // in payments_debited (counting both double-counts them).
+        init.paid_on_invoice += Number(r.cash_paid_on_invoice ?? r.total_paid ?? 0);
       } else {
         init.payments_debited += Number(r.debited_amount || 0);
       }
