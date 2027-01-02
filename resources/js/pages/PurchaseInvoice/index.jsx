@@ -649,7 +649,6 @@ export default function PurchaseInvoicesIndex() {
                       documentId={inv.id}
                       title={`Purchase Invoice ${inv.posted_number || `#${inv.id}`}`}
                       showHint={false}
-                      surfaceSelector="tr"
                     >
                       {inv.posted_number || "-"}
                     </DraggableDocument>

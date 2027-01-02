@@ -945,7 +945,7 @@ async function invoiceAllocationsSummary(conn, invoiceId) {
 // or a not-yet-inserted purchase described by total/supplier/dates).
 async function validateAllocationSet(conn, {
   invoiceTotal, supplierId, allocations, excludeAllocationId = null,
-  existingAllocatedPaisa = 0,
+  existingAllocatedPaisa = 0, supplierFollowsInvoice = false,
 }) {
   const totalP = toPaisa(invoiceTotal);
   if (totalP === null || totalP < 0) vfail('total_amount', 'Purchase invoice total is invalid.');
@@ -959,10 +959,20 @@ async function validateAllocationSet(conn, {
     }
     seen.add(Number(company.id));
     const amount = moneyField('company_allocations', raw?.amount);
-    const allocSupplier = raw?.supplier_id === undefined || raw?.supplier_id === null
+    let allocSupplier = raw?.supplier_id === undefined || raw?.supplier_id === null
       || raw?.supplier_id === '' ? supplierId : cleanId(raw.supplier_id);
     if (Number.isNaN(allocSupplier)) vfail('supplier_id', 'The supplier id is invalid.');
-    if (allocSupplier && supplierId && Number(allocSupplier) !== Number(supplierId)) {
+    // The allocation supplier is derived from the bill, never an
+    // independent choice: the company is the principal; the supplier
+    // is who the bill came from. On a purchase save, a stale
+    // supplier_id riding along in the payload (e.g. the PO supplier
+    // after the operator changed the invoice supplier in the
+    // converted draft, Malik) follows the invoice supplier instead
+    // of blocking the save. Direct allocation CRUD stays strict.
+    if (supplierFollowsInvoice && supplierId) {
+      allocSupplier = Number(supplierId);
+    } else if (allocSupplier && supplierId
+      && Number(allocSupplier) !== Number(supplierId)) {
       vfail('supplier_id', 'Allocation supplier must be the purchase invoice supplier. '
         + 'The company is the principal; the supplier is who the bill came from.');
     }
@@ -1189,7 +1199,7 @@ async function assertPurchaseCompanyRule(conn, {
   let checked = null;
   if (hasAllocations && allocations.length) {
     checked = await validateAllocationSet(conn, {
-      invoiceTotal, supplierId, allocations,
+      invoiceTotal, supplierId, allocations, supplierFollowsInvoice: true,
     });
   }
   const totalP = toPaisa(invoiceTotal) || 0;
@@ -1265,9 +1275,27 @@ async function applyPurchaseUpdateAllocations(conn, invoiceId, {
         + `more than the new invoice total Rs ${fromPaisa(totalP).toFixed(2)}. `
         + 'Reduce the company allocations first (Company Ledger), then edit the purchase.');
     }
-    if (existing.some((a) => a.supplier_id && Number(a.supplier_id) !== Number(supplierId))) {
-      vfail('supplier_id', 'This purchase has company allocations under the current supplier. '
-        + 'Remove or re-allocate them in the Company Ledger before changing the supplier.');
+    // Supplier changed on the purchase edit (Malik: everything in
+    // the draft is changeable): the allocations follow the bill to
+    // the new supplier, audited — never a block on saving.
+    const moved = existing.filter(
+      (a) => a.supplier_id && Number(a.supplier_id) !== Number(supplierId));
+    if (moved.length && supplierId) {
+      await conn.query(
+        'UPDATE distribution_purchase_company_allocations SET supplier_id = ?, updated_by = ? WHERE purchase_invoice_id = ?',
+        [Number(supplierId), user?.id || null, invoiceId]);
+      for (const a of moved) {
+        // eslint-disable-next-line no-await-in-loop
+        await audit(conn, {
+          companyId: a.company_id, entityType: 'purchase_allocation',
+          entityId: a.id, action: 'allocation_supplier_followed_invoice',
+          amount: a.amount, signedAmount: a.amount,
+          before: { supplier_id: a.supplier_id },
+          after: { supplier_id: Number(supplierId) },
+          userId: user?.id,
+        });
+        a.supplier_id = Number(supplierId);
+      }
     }
   }
   const rule = await assertPurchaseCompanyRule(conn, {

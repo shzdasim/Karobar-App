@@ -12,7 +12,7 @@ const { paginate, pageParams, validationError, serialize, isCalendarDate } = req
 const { authMiddleware, requirePerm } = require('../auth');
 const { signedUrl, requireSignedOrBearer } = require('../services/signedUrls');
 const purchasePrintScope = (id, q) => `print:purchase_invoice:${id}:type=${String(q.type||'a4').toLowerCase()==='thermal'?'thermal':'a4'}:template=${String(q.template||'standard').toLowerCase()}`;
-const { currentTerminalId, emitActorEvent } = require('../services/actorContext');
+const { currentTerminalId, emitActorEvent, emitSupplierChangedFromPo, emitProductPriceUpdates } = require('../services/actorContext');
 const { calculateAndValidatePurchase, vfail, fail, r2 } = require('../services/invoiceCalc');
 const {
   toNum, bulkInsert, applyPurchaseChanges, syncProductSupplierLinks, fulfillUserDemands,
@@ -892,9 +892,11 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
         if (!['ordered', 'partially_received'].includes(order.status)) {
           vfail({ purchase_order_id: ['This Purchase Order cannot be received.'] });
         }
-        if (Number(data.supplier_id) !== Number(order.supplier_id)) {
-          vfail({ supplier_id: ['Supplier must be the Purchase Order supplier.'] });
-        }
+        // Malik: everything in the converted draft is changeable,
+        // supplier included — the invoice may be saved under a
+        // different supplier than the PO's. The PO keeps its own
+        // supplier; the link/status below still follow the receipt,
+        // and the original PO supplier is audited after insert.
         const [poItems] = await conn.query(
           `SELECT poi.*, p.name AS product_name FROM purchase_order_items poi
            JOIN products p ON p.id = poi.product_id WHERE poi.purchase_order_id = ? ORDER BY poi.id`, [poId]);
@@ -1015,6 +1017,13 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
       // Batched stock-in: group by stock key, one product load, one batch
       // load, single CASE UPDATEs (see services/stock.js).
       const groups = groupByStockKey(data.items);
+      const autoUpdatePrices = !(data.update_product_sale_prices === false || data.update_sale_prices === false);
+      const [oldPriceRows] = autoUpdatePrices
+        ? await conn.query(
+          `SELECT id, name, pack_sale_price, unit_sale_price, whole_sale_pack_price, whole_sale_unit_price
+             FROM products WHERE id IN (${[...groups.values()].map(() => '?').join(',') || 'NULL'})`,
+          [...groups.values()].map((g) => g.product_id))
+        : [[]];
       await applyPurchaseChanges(conn, [...groups.values()].map((g) => ({
         product_id: g.product_id,
         delta: g.quantity,
@@ -1028,8 +1037,23 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
       })));
       await syncProductSupplierLinks(conn, Number(data.supplier_id), data.items);
       await fulfillUserDemands(conn, data.items.map((i) => i.product_id));
+      if (autoUpdatePrices) {
+        await emitProductPriceUpdates(conn, {
+          invoiceId, postedNumber: nextCode,
+          source: data.purchase_order_id ? 'purchase_order_receipt' : 'purchase_invoice_create',
+          items: data.items,
+          oldById: new Map(oldPriceRows.map((r) => [Number(r.id), r])),
+        });
+      }
       if (data.purchase_order_id) {
         await syncPurchaseOrderStatus(conn, Number(data.purchase_order_id), req.user?.id);
+        await emitSupplierChangedFromPo(conn, {
+          invoiceId, postedNumber: nextCode,
+          purchaseOrderId: Number(data.purchase_order_id),
+          poSupplierId: order?.supplier_id,
+          invoiceSupplierId: data.supplier_id,
+          source: 'purchase_invoice_create',
+        });
       }
       if (invoiceType === 'credit') {
         await createSupplierInvoiceLedger(conn, {
@@ -1075,6 +1099,9 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
         status: 201,
         body: {
           ...serialize(created),
+          purchase_order_supplier_id: order ? Number(order.supplier_id) : null,
+          supplier_changed_from_po: Boolean(order
+            && Number(order.supplier_id) !== Number(data.supplier_id)),
           company_allocations: companyAllocations,
           company_allocation_warning: companyRule.warning,
           unallocated_amount: companyRule.unallocated_amount,
@@ -1176,15 +1203,17 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
       if (locked.status === 'reversed') {
         return { status: 422, body: { message: 'Invoice has already been reversed.' } };
       }
+      let poSupplierId = null;
       if (locked.purchase_order_id) {
         const [oRows] = await conn.query('SELECT * FROM purchase_orders WHERE id = ? FOR UPDATE', [locked.purchase_order_id]);
         const order = oRows[0];
+        poSupplierId = order ? Number(order.supplier_id) : null;
         if (order && !['ordered', 'partially_received', 'received'].includes(order.status)) {
           vfail({ purchase_order_id: ['This Purchase Order cannot be received.'] });
         }
-        if (order && Number(data.supplier_id) !== Number(order.supplier_id)) {
-          vfail({ supplier_id: ['Supplier must be the Purchase Order supplier.'] });
-        }
+        // Supplier is changeable on a PO-linked invoice too (Malik):
+        // the PO keeps its supplier, the payable/ledger follow the
+        // invoice supplier, and the change is audited below.
         // Extra products added while editing stay unlinked (NULL); a link
         // that is stale or for another product becomes an extra row
         // instead of blocking the save.
@@ -1266,6 +1295,13 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
           rack: source.rack ?? null,
         });
       }
+      const autoUpdatePrices = !(data.update_product_sale_prices === false || data.update_sale_prices === false);
+      const [oldPriceRows] = autoUpdatePrices
+        ? await conn.query(
+          `SELECT id, name, pack_sale_price, unit_sale_price, whole_sale_pack_price, whole_sale_unit_price
+             FROM products WHERE id IN (${[...newGroups.values()].map(() => '?').join(',') || 'NULL'})`,
+          [...newGroups.values()].map((g) => g.product_id))
+        : [[]];
       // Batched: one product load, one batch load, single CASE UPDATEs.
       await applyPurchaseChanges(conn, changes);
       // Pricing + supplier links follow the NEW groups (Laravel syncs them
@@ -1282,6 +1318,10 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
         const upd = { id: p.id };
         let touched = false;
         for (const f of ['pack_purchase_price', 'unit_purchase_price', 'pack_sale_price', 'unit_sale_price', 'whole_sale_pack_price', 'whole_sale_unit_price']) {
+          // Unticked = keep old sale/wholesale prices (purchase
+          // cost still follows the invoice). Default is ticked:
+          // prices auto-update, no popup.
+          if (!autoUpdatePrices && f.includes('sale')) continue;
           if (src[f] !== undefined && src[f] !== null) { upd[f] = src[f]; touched = true; }
         }
         if (touched) pricingUpdates.push(upd);
@@ -1332,6 +1372,14 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
         }
       }
       await syncProductSupplierLinks(conn, Number(data.supplier_id), data.items);
+      if (autoUpdatePrices) {
+        await emitProductPriceUpdates(conn, {
+          invoiceId: id, postedNumber: locked.posted_number,
+          source: 'purchase_invoice_update',
+          items: data.items,
+          oldById: new Map(oldPriceRows.map((r) => [Number(r.id), r])),
+        });
+      }
 
       // SQ11-BUG-01: resolve the NEW account from the PUT body, not the old
       // stored account — and store it. Cash always resolves to the Cash in
@@ -1471,13 +1519,26 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
           await skipMovement(oldPiAccount, oldPiCash);
         }
       }
-      await companyLedger.removeAllocationsForDeletedInvoice(conn, id, req.user);
+      // Company allocations survive an edit: applyPurchaseUpdateAllocations
+      // above already replaced/moved them atomically. (A stray
+      // removeAllocationsForDeletedInvoice call here wiped them on
+      // every edit since Module 1.)
       await conn.query('DELETE FROM purchase_invoice_items WHERE purchase_invoice_id = ?', [id]);
       await bulkInsert(conn, 'purchase_invoice_items',
         data.items.map((it) => purchaseItemRow(id, it)), PURCHASE_ITEM_FIELDS);
       await fulfillUserDemands(conn, data.items.filter((r) => Number(r.quantity || r.unit_quantity || 0) > 0).map((r) => r.product_id));
       if (locked.purchase_order_id) {
         await syncPurchaseOrderStatus(conn, Number(locked.purchase_order_id), req.user?.id);
+        if (Number(data.supplier_id) !== Number(locked.supplier_id)) {
+          await emitSupplierChangedFromPo(conn, {
+            invoiceId: id, postedNumber: locked.posted_number,
+            purchaseOrderId: Number(locked.purchase_order_id),
+            poSupplierId,
+            invoiceSupplierId: data.supplier_id,
+            previousInvoiceSupplierId: locked.supplier_id,
+            source: 'purchase_invoice_update',
+          });
+        }
       }
 
       if (oldType === 'credit' && newType !== 'credit') {
@@ -1505,8 +1566,8 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
              `Purchase invoice ${locked.posted_number}`, req.user.id]);
         }
         await conn.query(
-          "DELETE FROM supplier_ledgers WHERE supplier_id = ? AND payment_ref = ? AND entry_type = 'payment' AND payment_id IS NULL",
-          [data.supplier_id, `Inv #${locked.posted_number}`]);
+          "DELETE FROM supplier_ledgers WHERE payment_ref = ? AND entry_type = 'payment' AND payment_id IS NULL",
+          [`Inv #${locked.posted_number}`]);
         if (excessPaid > 0) {
           await conn.query(
             `INSERT INTO supplier_ledgers (supplier_id, purchase_invoice_id, entry_type, is_manual, entry_date, posted_number, invoice_number, invoice_total, total_paid, debited_amount, credit_remaining, payment_ref, description, created_by)
@@ -1522,6 +1583,9 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
         status: 200,
         body: {
           ...serialize(updated),
+          purchase_order_supplier_id: poSupplierId,
+          supplier_changed_from_po: Boolean(poSupplierId
+            && poSupplierId !== Number(data.supplier_id)),
           company_allocations: companyRule.allocations,
           company_allocation_warning: companyRule.warning || null,
           unallocated_amount: companyRule.unallocated_amount,
@@ -1603,6 +1667,7 @@ router.delete('/:id', requirePerm('purchase-invoice.delete'), async (req, res, n
         action: 'cancel', entityType: 'purchase_invoice', entityId: id,
         detail: { posted_number: locked.posted_number, total_amount: locked.total_amount },
       });
+      await companyLedger.removeAllocationsForDeletedInvoice(conn, id, req.user);
       await conn.query('DELETE FROM purchase_invoice_items WHERE purchase_invoice_id = ?', [id]);
       await conn.query('DELETE FROM purchase_invoices WHERE id = ?', [id]);
       if (locked.purchase_order_id) {

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
+import { withChosenSupplier } from "../utils/purchasePrefill.js";
 import { IconChevronDown as ChevronDownIcon, IconChevronUp as ChevronUpIcon, IconFileSearch as DocumentMagnifyingGlassIcon, IconX as XMarkIcon } from "@tabler/icons-react";
 
 /*
@@ -14,9 +15,9 @@ import { IconChevronDown as ChevronDownIcon, IconChevronUp as ChevronUpIcon, Ico
  * on the Purchase Invoices index, where Import opens Create prefilled.
  */
 
-const NUM_FIELDS = ["mrp", "tp", "qty", "bonus", "amount", "disc_pct", "disc_amt", "gst", "further", "add_gst", "adv", "net"];
+const NUM_FIELDS = ["mrp", "tp", "qty", "bonus", "amount", "disc_pct", "disc_amt", "gst", "further", "add_gst", "adv", "wht", "net"];
 // Enter / Shift+Enter walk these fields in order, then the next row's MRP.
-const ROW_FIELDS = ["mrp", "tp", "qty", "bonus", "batch", "expiry", "amount", "disc_pct", "disc_amt", "gst", "further", "add_gst", "adv", "net"];
+const ROW_FIELDS = ["mrp", "tp", "qty", "bonus", "batch", "expiry", "amount", "disc_pct", "disc_amt", "gst", "further", "add_gst", "adv", "wht", "net"];
 const STATUS_BADGE = {
   alias: "bg-violet-100 text-violet-800 dark:bg-violet-900/40 dark:text-violet-200",
   auto: "bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-200",
@@ -381,8 +382,14 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
         NUM_FIELDS.forEach((f) => { out[f] = numOrNull(r[f]); });
         return out;
       });
+      // The prefill endpoint builds the PO link for the PO's own
+      // supplier; the operator's chosen supplier is then put back
+      // on the form (withChosenSupplier below) — changing the
+      // supplier never removes the Purchase Order link.
+      const prefillSupplierId = receivePoId && selectedPo?.supplier_id
+        ? selectedPo.supplier_id : supplier.id;
       const { data } = await axios.post("/api/purchase-ocr/prefill", {
-        supplier_id: supplier.id,
+        supplier_id: prefillSupplierId,
         purchase_order_id: receivePoId ? Number(receivePoId) : null,
         invoice: {
           ...invoice,
@@ -434,7 +441,7 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
           ? "Form filled, but this review could not be remembered for next time."
           : "Form filled, but learning from this review failed — name matches were still remembered.");
       }
-      onApply(data?.initialData || data?.data || data);
+      onApply(withChosenSupplier(data?.initialData || data?.data || data, supplier));
       toast.success(successMessage || "Invoice filled into the form — check it and press Save. Nothing is saved yet.");
       setFiles([]); discard();
     } catch (e) {
@@ -676,13 +683,7 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
                     className="flex cursor-pointer items-start gap-2 rounded border border-teal-200 dark:border-teal-800 bg-white dark:bg-slate-800 px-2 py-1 text-xs">
                     <input type="radio" name="ocr-po" className="mt-0.5"
                       checked={String(selectedPoId) === String(c.purchase_order_id)}
-                      onChange={() => {
-                        setSelectedPoId(c.purchase_order_id);
-                        if (c.supplier_differs && c.supplier_id) {
-                          setSupplier({ id: c.supplier_id, name: c.supplier_name || "" });
-                          setSupplierQuery(c.supplier_name || "");
-                        }
-                      }} />
+                      onChange={() => setSelectedPoId(c.purchase_order_id)} />
                     <span>
                       <b>{c.number}</b> · {Math.round(Number(c.confidence || 0) * 100)}% match ·
                       {" "}{c.matched_rows}/{c.invoice_rows} invoice rows on PO
@@ -700,6 +701,18 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
                   </label>
                 ))}
               </div>
+              {selectedPo && supplier?.id && String(supplier.id) !== String(selectedPo.supplier_id) && (
+                <p className="mt-1 text-xs font-semibold text-amber-700 dark:text-amber-300" role="note">
+                  Supplier differs from the Purchase Order supplier ({selectedPo.supplier_name || "PO supplier"}).
+                  Your chosen supplier will be saved on the invoice — the Purchase Order link remains.
+                </p>
+              )}
+              {selectedPo && !supplier?.id && (
+                <p className="mt-1 text-xs font-semibold text-amber-700 dark:text-amber-300" role="note">
+                  Pick the supplier below — it can be the Purchase Order supplier
+                  ({selectedPo.supplier_name || "PO supplier"}) or a different one; the Purchase Order link remains either way.
+                </p>
+              )}
             </div>
           )}
           <div className="mb-2 flex flex-wrap items-center gap-1" aria-label="Scan summary">
@@ -739,6 +752,14 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
             <label className="relative col-span-2 text-[11px] font-semibold">
               Supplier{result.supplier?.confidence != null ? ` (scan${confText(result.supplier.confidence)})` : ""}
               <input ref={supplierInputRef} className={inputCls} value={supplierQuery} placeholder="Search supplier…"
+                aria-label="Supplier — search and change"
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && supplierHits.length > 0) {
+                    e.preventDefault(); e.stopPropagation();
+                    const s = supplierHits[0];
+                    setSupplier({ id: s.id, name: s.name }); setSupplierQuery(s.name); setSupplierHits([]);
+                  }
+                }}
                 onChange={(e) => { setSupplier(null); searchSuppliers(e.target.value); }} />
               {supplierHits.length > 0 && (
                 <span className="absolute left-0 right-0 top-full z-20 block max-h-44 overflow-auto rounded border border-gray-300 bg-white shadow dark:border-slate-600 dark:bg-slate-800">
@@ -767,17 +788,17 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
           <div className="mt-2 overflow-x-hidden rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900">
             <table className="w-full table-fixed text-[11px]">
               <colgroup>
-                <col style={{ width: "2.5%" }} /><col style={{ width: "20%" }} /><col style={{ width: "6%" }} />
+                <col style={{ width: "2.5%" }} /><col style={{ width: "17%" }} /><col style={{ width: "6%" }} />
                 <col style={{ width: "5%" }} /><col style={{ width: "5.5%" }} /><col style={{ width: "3.5%" }} />
-                <col style={{ width: "3.5%" }} /><col style={{ width: "7%" }} /><col style={{ width: "7.5%" }} />
-                <col style={{ width: "7%" }} /><col style={{ width: "4%" }} /><col style={{ width: "5%" }} /><col style={{ width: "5%" }} />
-                <col style={{ width: "5%" }} /><col style={{ width: "5%" }} /><col style={{ width: "5%" }} />
-                <col style={{ width: "5.5%" }} />
+                <col style={{ width: "3.5%" }} /><col style={{ width: "6.5%" }} /><col style={{ width: "7%" }} />
+                <col style={{ width: "6.5%" }} /><col style={{ width: "4%" }} /><col style={{ width: "5%" }} /><col style={{ width: "5%" }} />
+                <col style={{ width: "5%" }} /><col style={{ width: "5%" }} /><col style={{ width: "4.5%" }} />
+                <col style={{ width: "4.5%" }} /><col style={{ width: "5%" }} />
               </colgroup>
               <thead>
                 <tr className="bg-gray-50 dark:bg-slate-800 text-left">
                   {["#", "Invoice name → your product", "Match", "MRP", "TP", "Qty", "Bonus", "Batch",
-                    "Expiry", "Amount", "Disc%", "Disc Amt", "GST", "Further", "Add GST", "Adv", "Net"].map((h) => (
+                    "Expiry", "Amount", "Disc%", "Disc Amt", "GST", "Further", "Add GST", "Adv", "WHT", "Net"].map((h) => (
                     <th key={h} className="px-1 py-1 font-semibold">{h}</th>
                   ))}
                 </tr>
@@ -797,7 +818,14 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
                   const mathDiff = rowMathDiff(row, invoice.adv_in_net);
                   return (
                     <tr key={row._key} className={`border-t border-gray-100 dark:border-slate-800 align-top ${row.product_id ? "" : "bg-red-50/70 dark:bg-red-900/10"}`}>
-                      <td className="px-1 py-1">{idx + 1}</td>
+                      <td className="px-1 py-1">
+                        {idx + 1}
+                        <button type="button" aria-label={`Remove row ${idx + 1}`} title="Remove this row"
+                          className="mt-1 block text-red-600 hover:text-red-800"
+                          onClick={() => setRows((prev) => prev.filter((r) => r._key !== row._key))}>
+                          <XMarkIcon className="h-3.5 w-3.5" />
+                        </button>
+                      </td>
                       <td className="px-1 py-1">
                         <input className={inputCls} value={row.invoice_name ?? ""} aria-label={`Invoice name row ${idx + 1}`}
                           onChange={(e) => setRow(row._key, { invoice_name: e.target.value })} />
@@ -826,6 +854,12 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
                           <input className={`${inputCls} mt-1`} value={search.q} placeholder="Search product to change…"
                             data-ocr-search={row._key} data-ocr-row-idx={idx}
                             aria-label={`Search product row ${idx + 1}`}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" && search.hits.length > 0) {
+                                e.preventDefault(); e.stopPropagation();
+                                pickProduct(row, search.hits[0].id, search.hits[0].name);
+                              }
+                            }}
                             onChange={(e) => searchProducts(row, e.target.value)} />
                           {search.hits.length > 0 && (
                             <span className="absolute left-0 right-0 top-full z-20 block max-h-44 overflow-auto rounded border border-gray-300 bg-white shadow dark:border-slate-600 dark:bg-slate-800">
@@ -891,13 +925,29 @@ export default function PurchaseOcrPanel({ onApply, autoOpen = false, onClose = 
                       <td className="px-1 py-1">{cell("further")}</td>
                       <td className="px-1 py-1">{cell("add_gst")}</td>
                       <td className="px-1 py-1">{cell("adv")}</td>
+                      <td className="px-1 py-1">{cell("wht")}</td>
                       <td className="px-1 py-1">{cell("net")}</td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
-            {rows.length === 0 && <p className="p-3 text-sm">No rows could be read from this photo. Try a clearer, straight photo.</p>}
+            {rows.length === 0 && <p className="p-3 text-sm">No rows could be read from this photo. Try a clearer, straight photo — or add a row below and fill it in by hand.</p>}
+            <div className="border-t border-gray-100 dark:border-slate-800 px-2 py-1.5">
+              <button type="button" className="g-btn-secondary"
+                onClick={() => setRows((prev) => [...prev, {
+                  _key: Math.max(-1, ...prev.map((r) => r._key)) + 1,
+                  invoice_name: "", product_id: null, product_name: "", status: "none",
+                  remember: true, pickedChanged: false, _scannedProductId: null, _scanned: {},
+                }])}>
+                Add row
+              </button>
+              <span className="ml-2 text-[11px] text-gray-600 dark:text-slate-300">
+                Every field here is editable. After applying, everything stays editable in the purchase
+                form too — supplier, date, Invoice #, Bill Amt, products, quantities, batch, expiry,
+                prices, discount, tax, payment and remarks.
+              </span>
+            </div>
           </div>
 
           <div className="mt-2 flex flex-wrap items-center gap-2">

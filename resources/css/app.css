@@ -5356,29 +5356,6 @@ button:disabled {
 /* Full-surface document dragging (2026-12-11): the whole invoice row,
    card, modal, or document body is grab-able. Interactive descendants
    keep their normal cursors and never start the surface drag. */
-[data-document-drag-surface="true"] {
-  cursor: grab;
-}
-[data-document-drag-surface="true"]:active {
-  cursor: grabbing;
-}
-[data-document-drag-surface="true"] button,
-[data-document-drag-surface="true"] a[href],
-[data-document-drag-surface="true"] summary,
-[data-document-drag-surface="true"] [role="button"],
-[data-document-drag-surface="true"] [role="link"],
-[data-document-drag-surface="true"] [role="tab"] {
-  cursor: pointer;
-}
-[data-document-drag-surface="true"] input,
-[data-document-drag-surface="true"] textarea,
-[data-document-drag-surface="true"] [contenteditable="true"] {
-  cursor: text;
-}
-[data-document-drag-surface="true"] select,
-[data-document-drag-surface="true"] label {
-  cursor: auto;
-}
 
 /* Custom template builder (2026-12-13): options | live preview | sections */
 .template-builder-card { display: flex; flex-direction: column; width: min(1480px, 96vw); max-width: 1480px; height: min(94dvh, 920px); }
@@ -5444,6 +5421,68 @@ button:disabled {
 }
 .wholesale-invoice-redesign .wholesale-customer-select {
   justify-content: space-between !important; text-align: left;
+}
+
+
+/* Design D — Three Quiet Cards (distribution/wholesale invoice):
+   Customer / Route & People / Payment collapse to a glance line so the
+   product grid dominates; sticky totals bar below. Scoped to the
+   wholesale form; Graphite vars keep light+dark correct. */
+.wholesale-invoice-redesign .dist-card {
+  background: var(--workspace-reading-fill);
+  border-color: var(--workspace-border);
+  box-shadow: none;
+}
+.wholesale-invoice-redesign .dist-card-head {
+  display: flex; align-items: center; justify-content: space-between;
+  width: 100%; padding: 0 0 4px; margin: 0; background: none; border: 0;
+  cursor: pointer; text-align: left;
+  font-size: 11px; font-weight: 800; letter-spacing: .08em;
+  text-transform: uppercase; color: var(--workspace-muted);
+}
+.wholesale-invoice-redesign .dist-card-head svg { width: 16px; height: 16px; flex-shrink: 0; }
+.wholesale-invoice-redesign .dist-card-head:hover { color: var(--workspace-accent); }
+.wholesale-invoice-redesign .dist-card-head:focus-visible {
+  outline: 2px solid var(--workspace-accent); outline-offset: 2px; border-radius: 5px;
+}
+.wholesale-invoice-redesign .dist-card-summary {
+  margin: 4px 0 0; font-size: 12px; line-height: 1.35;
+  color: var(--workspace-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.wholesale-invoice-redesign .dist-card-summary-strong {
+  font-size: 14px; font-weight: 700; color: var(--workspace-ink);
+}
+.wholesale-invoice-redesign .dist-card-body { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+.wholesale-invoice-redesign .dist-card-body[hidden] { display: none; }
+.wholesale-invoice-redesign .dist-licence-warn { margin-top: 6px; }
+.wholesale-invoice-redesign .dist-licence-warn-line {
+  display: flex; align-items: center; gap: 5px; width: 100%;
+  padding: 3px 6px; border-radius: 5px; cursor: pointer; text-align: left;
+  font-size: 12px; font-weight: 600;
+  color: #92400e; background: #fffbeb; border: 1px solid #fcd34d;
+}
+.dark .wholesale-invoice-redesign .dist-licence-warn-line {
+  color: #fde68a; background: rgba(120,53,15,.35); border-color: #92400e;
+}
+.wholesale-invoice-redesign .dist-licence-warn-line svg { width: 15px; height: 15px; flex-shrink: 0; }
+.wholesale-invoice-redesign .dist-licence-warn-full {
+  margin: 4px 0 0; font-size: 12px; line-height: 1.4; color: var(--workspace-ink);
+}
+.wholesale-invoice-redesign .sale-entry-summary.dist-totals-bar { display: flex; flex-wrap: wrap; align-items: center; background: var(--workspace-reading-fill); }
+.wholesale-invoice-redesign .sale-entry-items { min-height: 42dvh; }
+.wholesale-invoice-redesign .dist-total-stat { line-height: 1.15; }
+.wholesale-invoice-redesign .dist-total-stat > span {
+  display: block; font-size: 10px; font-weight: 700;
+  letter-spacing: .06em; text-transform: uppercase; color: var(--workspace-muted);
+}
+.wholesale-invoice-redesign .dist-total-stat > strong {
+  display: block; font-size: 14px; font-weight: 800;
+  font-variant-numeric: tabular-nums; color: var(--workspace-ink);
+}
+.wholesale-invoice-redesign .dist-total-net > strong { font-size: 19px; font-weight: 900; }
+@media screen and (max-width: 1023px) {
+  .wholesale-invoice-redesign .sale-entry-items { max-height: 55dvh; }
 }
 
 /* ============================================================================
@@ -6702,3 +6741,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--color-brand-pr
 
 .workspace-sidebar-collapsed .focus-footer { flex-direction: column; padding: 8px 6px; gap: 4px; }
 .focus-panel:has(.focus-halo) .focus-kids { max-height: min(196px, 26dvh); }
+
+/* Header-only document drag handle (locked): body/grid/rows never draggable. */
+[data-document-drag-handle="header"] { cursor: grab; }
+[data-document-drag-handle="header"]:active { cursor: grabbing; }

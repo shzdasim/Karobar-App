@@ -23,12 +23,13 @@ const { paginate, pageParams, validationError, serialize, todayStr, isCalendarDa
 const { authMiddleware, requirePerm, can } = require('../auth');
 const { signedUrl, requireSignedOrBearer } = require('../services/signedUrls');
 const poPrintScope = (id, q) => `print:purchase_order:${id}:type=${String(q.type||'a4').toLowerCase()==='thermal'?'thermal':'a4'}:template=${String(q.template||'standard').toLowerCase()}`;
-const { currentTerminalId } = require('../services/actorContext');
+const { currentTerminalId, emitSupplierChangedFromPo, emitProductPriceUpdates } = require('../services/actorContext');
 const { vfail, calculateAndValidatePurchase } = require('../services/invoiceCalc');
 const { withdraw, resolvePurchasePaymentAccount, piMethodLabel, SETTLED_NONCASH_METHODS, METHOD_TYPE_MAP } = require('../routes/accounts');
 const advanceTax = require('../services/advanceTax');
 const purchaseTax = require('../services/purchaseTax');
-const { applyPurchaseChanges, syncProductSupplierLinks, fulfillUserDemands, bulkInsert, toNum } = require('../services/stock');
+const { applyPurchaseChanges, syncProductSupplierLinks, fulfillUserDemands, bulkInsert, toNum, createSupplierInvoiceLedger } = require('../services/stock');
+const companyLedger = require('../services/distributionCompanyLedger');
 
 const router = express.Router();
 
@@ -630,11 +631,17 @@ router.get('/supplier-sort-order/:supplier', requirePerm('purchase-order.view'),
 // POST /api/purchase-orders/:id/receive
 // Draft mode (no `items`): Laravel-faithful prefilled invoice draft.
 // Receipt mode (`items` present): validates against remaining ordered
-// quantities, then records the receipt as a real Purchase Invoice (debit,
-// paid in full) linked by purchase_order_id + receipt_key — exactly the
-// flow the Laravel frontend performs after fetching the draft — applies
-// stock via the stock service and syncs the order status per
+// quantities, then records the receipt as a real Purchase Invoice
+// linked by purchase_order_id + receipt_key — exactly the flow the
+// Laravel frontend performs after fetching the draft — applies stock
+// via the stock service and syncs the order status per
 // PurchaseOrderReceiving::sync (received / partially_received).
+// Everything in the draft is changeable (Malik): supplier, date,
+// invoice no, products/qty/batch/expiry/prices, discount, tax,
+// payment (type/method/account/amount paid) and remarks. Absent
+// fields keep the historical defaults (PO supplier, debit paid in
+// full, PO notes); a changed supplier is audited and the PO itself
+// never changes supplier.
 router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res, next) => {
   try {
     const id = Number(req.params.id);
@@ -722,6 +729,8 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
           },
           supplier_id: order.supplier_id,
           supplier: full.supplier,
+          purchase_order_supplier_id: Number(order.supplier_id),
+          supplier_changed_from_po: false,
           posted_date: todayStr(),
           remarks: order.notes,
           items: sorted,
@@ -749,6 +758,30 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
     if (body.account_id !== undefined && body.account_id !== null && body.account_id !== ''
       && (!Number.isInteger(Number(body.account_id)) || Number(body.account_id) <= 0)) {
       return validationError(res, { account_id: ['The selected account id is invalid.'] });
+    }
+    // Malik: everything in the converted draft is changeable on the
+    // direct receive too — supplier, invoice type, amount paid,
+    // remarks, due date. Absent fields keep the historical receipt
+    // defaults (PO supplier, debit paid in full, PO notes).
+    if (body.supplier_id !== undefined && body.supplier_id !== null && body.supplier_id !== ''
+      && (!Number.isInteger(Number(body.supplier_id)) || Number(body.supplier_id) <= 0)) {
+      return validationError(res, { supplier_id: ['The selected supplier id is invalid.'] });
+    }
+    if (body.invoice_type !== undefined && body.invoice_type !== null && body.invoice_type !== ''
+      && !['credit', 'debit'].includes(body.invoice_type)) {
+      return validationError(res, { invoice_type: ['The selected invoice type is invalid.'] });
+    }
+    if (body.total_paid !== undefined && body.total_paid !== null && body.total_paid !== ''
+      && (!Number.isFinite(Number(body.total_paid)) || Number(body.total_paid) < 0)) {
+      return validationError(res, { total_paid: ['The total paid must be at least 0.'] });
+    }
+    if (body.due_date !== undefined && body.due_date !== null && String(body.due_date) !== ''
+      && !isCalendarDate(String(body.due_date).slice(0, 10))) {
+      return validationError(res, { due_date: ['The due date is not a valid date.'] });
+    }
+    if (body.invoice_number !== undefined && body.invoice_number !== null
+      && String(body.invoice_number).length > 255) {
+      return validationError(res, { invoice_number: ['The invoice number must not be greater than 255 characters.'] });
     }
     await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
     await purchaseTax.ensurePurchaseTaxSchema().catch(() => {});
@@ -784,6 +817,12 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
           }
           const got = new Map(dupItems.map((r) => [Number(r.product_id), { qty: Number(r.qty), bonus: Number(r.bonus) }]));
           const tenderMismatch = (dup.payment_method || 'cash') !== receiveMethod
+            || (body.supplier_id !== undefined && body.supplier_id !== null && body.supplier_id !== ''
+              && Number(dup.supplier_id) !== Number(body.supplier_id))
+            || (body.invoice_type && (dup.invoice_type || 'debit') !== body.invoice_type)
+            || (body.total_paid !== undefined && body.total_paid !== null && body.total_paid !== ''
+              && Math.abs(r2(Number(dup.total_paid || 0)) - r2(Number(body.total_paid))) > 0.009)
+            || (body.invoice_number && String(dup.invoice_number || '') !== String(body.invoice_number))
             || (body.account_id !== undefined && body.account_id !== null && body.account_id !== ''
               && Number(dup.account_id || 0) !== Number(body.account_id))
             || (body.advance_tax_amount !== undefined && body.advance_tax_amount !== null
@@ -808,6 +847,25 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
       }
       if (!['ordered', 'partially_received'].includes(order.status)) {
         vfail({ purchase_order: ['This order cannot be received.'] });
+      }
+      // The invoice supplier may differ from the PO supplier (Malik);
+      // the PO row itself never changes supplier.
+      const receiveSupplierId = body.supplier_id !== undefined
+        && body.supplier_id !== null && body.supplier_id !== ''
+        ? Number(body.supplier_id) : Number(order.supplier_id);
+      const [receiveSupRows] = await conn.query(
+        'SELECT * FROM suppliers WHERE id = ? LIMIT 1', [receiveSupplierId]);
+      if (!receiveSupRows.length) {
+        vfail({ supplier_id: ['The selected supplier id is invalid.'] });
+      }
+      const receiveSupplier = receiveSupRows[0];
+      if (body.invoice_number) {
+        const [dupBill] = await conn.query(
+          'SELECT id FROM purchase_invoices WHERE invoice_number = ? AND supplier_id = ? LIMIT 1',
+          [body.invoice_number, receiveSupplierId]);
+        if (dupBill.length) {
+          vfail({ invoice_number: ['The invoice number has already been taken.'] });
+        }
       }
       const full = await loadOrderWithItems(conn, id);
       const lineByProduct = new Map(full.items.map((it) => [Number(it.product_id), it]));
@@ -893,7 +951,7 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
         const autoSettings = await advanceTax.loadAdvanceTaxSettings(conn);
         const [autoSup] = await conn.query(
           'SELECT id, atl_status FROM suppliers WHERE id = ? LIMIT 1',
-          [order.supplier_id]).catch(() => [[]]);
+          [receiveSupplierId]).catch(() => [[]]);
         const autoRate = advanceTax.purchaseAdvRate(autoSettings, autoSup[0] || null);
         if (autoRate !== null && autoRate > 0) {
           for (const it of invoiceItems) it.adv_tax_rate = autoRate;
@@ -924,6 +982,10 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
       // one only when the client did not send one (backwards compatible).
       const receiptKey = clientKey || crypto.randomUUID();
       const paymentMethod = receiveMethod;
+      const invoiceType = body.invoice_type || 'debit';
+      const willPayNow = body.total_paid !== undefined && body.total_paid !== null
+        && body.total_paid !== ''
+        ? Number(body.total_paid) > 0 : invoiceType !== 'credit';
       // Named account must exist, be active and match the method type
       // (cash->cash, bank_transfer/cheque->bank, card->card,
       // mobile_wallet->mobile_wallet, other->other). A settled non-cash
@@ -940,7 +1002,7 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
         if (expectedType && receiveAccount.type !== expectedType) {
           vfail({ account_id: [`A ${piMethodLabel(paymentMethod).toLowerCase()} receipt must move a ${expectedType.replace(/_/g, ' ')} account, not ${receiveAccount.name} (${receiveAccount.type}).`] });
         }
-      } else if (SETTLED_NONCASH_METHODS.includes(paymentMethod)) {
+      } else if (willPayNow && SETTLED_NONCASH_METHODS.includes(paymentMethod)) {
         vfail({ account_id: [`A ${piMethodLabel(paymentMethod).toLowerCase()} receipt must name the account it is paid from. Please select the account.`] });
       }
       // Advance tax 236H: same computation/validation as a direct
@@ -950,7 +1012,7 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
       const advSettings = await advanceTax.loadAdvanceTaxSettings(conn);
       const [supRows] = await conn.query(
         'SELECT id, name, tax_number, atl_status FROM suppliers WHERE id = ? LIMIT 1',
-        [order.supplier_id]).catch(() => [[]]);
+        [receiveSupplierId]).catch(() => [[]]);
       const advSupplier = supRows[0] || null;
       const advBase = r2(Math.max(0,
         calc.items.reduce((s, it) => s + Number(it.sub_total || 0), 0)
@@ -982,18 +1044,46 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
         ? r2(calc.total_amount) : r2(calc.total_amount + advAmount);
       const advCprNo = body.advance_tax_cpr_no !== undefined
         ? (String(body.advance_tax_cpr_no || '').trim().slice(0, 100) || null) : null;
+      let totalPaid = body.total_paid !== undefined && body.total_paid !== null
+        && body.total_paid !== ''
+        ? r2(Number(body.total_paid))
+        : (invoiceType === 'credit' ? 0 : totalAmount);
+      if (invoiceType !== 'credit') {
+        // Same guard as PI create: debit cannot pay past the total
+        // (credit overpay stays supplier credit, as on PI create).
+        if (totalPaid > totalAmount + 0.009) {
+          vfail({ total_paid: ['Total Paid cannot exceed Total Amount'] });
+        }
+        if (totalPaid > totalAmount) totalPaid = totalAmount;
+      }
+      let dueDate = postedDate;
+      if (body.due_date) {
+        dueDate = String(body.due_date).slice(0, 10);
+      } else if (invoiceType === 'credit') {
+        const days = receiveSupplier.credit_days !== null
+          && receiveSupplier.credit_days !== undefined
+          ? Number(receiveSupplier.credit_days) : 30;
+        const base = new Date(postedDate + 'T00:00:00Z');
+        base.setUTCDate(base.getUTCDate() + days);
+        dueDate = base.toISOString().slice(0, 10);
+      }
+      const companyRule = await companyLedger.assertPurchaseCompanyRule(conn, {
+        allocations: body.company_allocations,
+        invoiceTotal: totalAmount, supplierId: receiveSupplierId,
+      });
       const [ins] = await conn.query(
         `INSERT INTO purchase_invoices (supplier_id, user_id, terminal_id, invoice_type, payment_method, posted_number, posted_date, due_date,
            remarks, invoice_number, invoice_amount, tax_percentage, tax_amount, discount_percentage, discount_amount,
            total_amount, total_paid, purchase_order_id, receipt_key, account_id,
            advance_tax_rate, advance_tax_amount, advance_tax_section, advance_tax_cpr_no,
            gst_amount, gst_claimable_amount, further_amount, fed_amount, wht_amount)
-         VALUES (?, ?, ?, 'debit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [order.supplier_id, req.user?.id ?? null, currentTerminalId(), paymentMethod, nextCode, postedDate, postedDate,
-         order.notes ?? null, body.invoice_number ?? nextCode,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [receiveSupplierId, req.user?.id ?? null, currentTerminalId(), invoiceType, paymentMethod, nextCode, postedDate, dueDate,
+         body.remarks !== undefined ? body.remarks : (order.notes ?? null),
+         body.invoice_number ?? nextCode,
          calc.invoice_amount, calc.tax_percentage ?? 0, calc.tax_amount ?? 0,
          calc.discount_percentage ?? 0, calc.discount_amount ?? 0, totalAmount,
-         totalAmount, order.id, receiptKey,
+         totalPaid, order.id, receiptKey,
          receiveAccount ? receiveAccount.id : null,
          adv && adv.amount > 0 ? adv.rate : null, advAmount,
          adv && adv.amount > 0 ? adv.section : null, advCprNo,
@@ -1058,6 +1148,10 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
         g.avg_price = g.quantity > 0 ? r2(g.avg_total / g.quantity) : 0;
         delete g.avg_total;
       }
+      const [oldPriceRows] = await conn.query(
+        `SELECT id, name, pack_sale_price, unit_sale_price, whole_sale_pack_price, whole_sale_unit_price
+           FROM products WHERE id IN (${[...groups.values()].map(() => '?').join(',') || 'NULL'})`,
+        [...groups.values()].map((g) => g.product_id));
       await applyPurchaseChanges(conn, [...groups.values()].map((g) => ({
         product_id: g.product_id,
         delta: g.quantity,
@@ -1069,7 +1163,12 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
         storage_location_id: g.source.storage_location_id ?? null,
         rack: g.source.rack ?? null,
       })));
-      await syncProductSupplierLinks(conn, Number(order.supplier_id), calc.items);
+      await emitProductPriceUpdates(conn, {
+        invoiceId, postedNumber: nextCode, source: 'purchase_order_receive',
+        items: calc.items,
+        oldById: new Map(oldPriceRows.map((r) => [Number(r.id), r])),
+      });
+      await syncProductSupplierLinks(conn, receiveSupplierId, calc.items);
       await fulfillUserDemands(conn, calc.items.map((i) => i.product_id));
       // Sync PO status per PurchaseOrderReceiving::sync. R13-BUG-02: a PO is
       // complete only when units AND bonus are fully received — checking
@@ -1092,14 +1191,34 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
       // account; a cheque receipt moves nothing (cheques move only once
       // cleared). Reverse/delete already read this log
       // (invoiceCashMoved), so reversing the receipt returns the money.
-      if (totalAmount > 0 && (paymentMethod === 'cash' || SETTLED_NONCASH_METHODS.includes(paymentMethod))) {
+      if (totalPaid > 0 && (paymentMethod === 'cash' || SETTLED_NONCASH_METHODS.includes(paymentMethod))) {
         const piAccount = receiveAccount
           || await resolvePurchasePaymentAccount(conn, null, paymentMethod);
-        await withdraw(conn, piAccount, totalAmount, 'purchase_invoice', invoiceId, `${piMethodLabel(paymentMethod)} purchase ${nextCode} paid`, req.user?.id, { allowNegative: piAccount.type === 'cash' });
+        await withdraw(conn, piAccount, totalPaid, 'purchase_invoice', invoiceId, `${piMethodLabel(paymentMethod)} purchase ${nextCode} paid`, req.user?.id, { allowNegative: piAccount.type === 'cash' });
+      }
+      if (invoiceType === 'credit') {
+        await createSupplierInvoiceLedger(conn, {
+          supplierId: receiveSupplierId, invoiceId, entryDate: postedDate,
+          dueDate, postedNumber: nextCode,
+          invoiceNumber: body.invoice_number ?? nextCode,
+          total: totalAmount, paid: totalPaid,
+        });
+      }
+      await emitSupplierChangedFromPo(conn, {
+        invoiceId, postedNumber: nextCode, purchaseOrderId: order.id,
+        poSupplierId: order.supplier_id, invoiceSupplierId: receiveSupplierId,
+        source: 'purchase_order_receive',
+      });
+      let companyAllocations = [];
+      if (companyRule.checked) {
+        companyAllocations = await companyLedger.insertAllocations(conn, {
+          id: invoiceId, supplier_id: receiveSupplierId,
+          posted_date: postedDate, due_date: dueDate, posted_number: nextCode,
+        }, companyRule.checked.allocations, req.user);
       }
       if (adv && adv.amount > 0) {
         await advanceTax.syncAdvanceTaxEntry(conn, {
-          direction: 'paid', partyType: 'supplier', partyId: order.supplier_id,
+          direction: 'paid', partyType: 'supplier', partyId: receiveSupplierId,
           partyName: advSupplier?.name || null,
           partyTaxNumber: advSupplier?.tax_number || null,
           invoiceType: 'purchase_invoice', invoiceId, invoiceNumber: nextCode,
@@ -1112,6 +1231,10 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
       const [invRows] = await conn.query('SELECT * FROM purchase_invoices WHERE id = ? LIMIT 1', [invoiceId]);
       updated.purchase_invoice = invRows[0] || null;
       updated.receipt_key = receiptKey;
+      updated.purchase_order_supplier_id = Number(order.supplier_id);
+      updated.supplier_changed_from_po = Number(order.supplier_id) !== receiveSupplierId;
+      updated.company_allocations = companyAllocations;
+      updated.company_allocation_warning = companyRule.warning;
       return updated;
     });
     if (!result) return res.status(404).json({ message: 'Not found' });

@@ -769,3 +769,48 @@ test('export xlsx, print data, PD2010 preview, period lock', async () => {
   dbq(`UPDATE settings SET distribution_period_lock_policy='off' WHERE id=1;
        DELETE FROM distribution_periods WHERE period='${prevPeriod}';`);
 });
+
+test('allocations follow a changed invoice supplier on purchase save/edit (Malik draft rule)', async () => {
+  // Draft saved under supplier2 while the allocation payload still
+  // carries the old (PO) supplier: the allocation follows the bill
+  // instead of blocking the save. Direct allocation CRUD above stays
+  // strict (supplier mismatch 422).
+  let r = await makePurchase({
+    total: 500, supplier: supplier2Id,
+    allocations: [{ company_id: companyA, amount: 500, supplier_id: supplierId }],
+  });
+  assert.equal(r.status, 201, r.text);
+  const invId = r.json.id;
+  assert.equal(dbNum(
+    `SELECT supplier_id FROM distribution_purchase_company_allocations
+      WHERE purchase_invoice_id=${invId};`), supplier2Id,
+  'allocation supplier follows the invoice supplier on create');
+  // Edit changes the supplier again, no allocation set resent: the
+  // existing allocation moves with the bill, audited.
+  purchaseSeq += 1;
+  r = await api(adminToken, `/api/purchase-invoices/${invId}`, {
+    method: 'PUT',
+    body: {
+      supplier_id: supplierId, invoice_type: 'credit', payment_method: 'cash',
+      posted_date: TODAY, invoice_number: `CL-PI-CHG-${purchaseSeq}`,
+      invoice_amount: 500, total_amount: 500, total_paid: 0,
+      items: [{
+        product_id: productId, pack_size: 10, pack_quantity: 1, unit_quantity: 10,
+        pack_purchase_price: 500, unit_purchase_price: 50, sub_total: 500,
+        pack_sale_price: 1000, unit_sale_price: 100, margin: 50,
+        avg_price: 50, quantity: 10,
+      }],
+    },
+  });
+  assert.equal(r.status, 200, r.text);
+  assert.equal(Number(r.json.supplier_id), supplierId);
+  assert.equal(dbNum(
+    `SELECT supplier_id FROM distribution_purchase_company_allocations
+      WHERE purchase_invoice_id=${invId};`), supplierId,
+  'allocation supplier follows the invoice supplier on edit');
+  assert.equal(dbNum(
+    `SELECT COUNT(*) FROM distribution_company_ledger_audit
+      WHERE action='allocation_supplier_followed_invoice'
+        AND entity_type='purchase_allocation';`), 1,
+  'allocation supplier move audited');
+});

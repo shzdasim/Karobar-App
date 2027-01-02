@@ -16,6 +16,7 @@ import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import SupplierSearch from "../../components/SupplierSearch.jsx";
+import PartyInfoCard from "@/components/PartyInfoCard.jsx";
 import CompanyAllocationSection, { useCompanyOnPurchaseMode } from "@/components/distribution/CompanyAllocationSection.jsx";
 import { companyAllocationGate } from "@/utils/companyLedger.js";
 import useRowDragAndDrop from "./useRowDragAndDrop.jsx";
@@ -29,7 +30,11 @@ import { mergeProducts, productIndex, createProductSearchCache } from "@/utils/p
 import InvoiceDraftIndicator from "@/components/InvoiceDraftIndicator.jsx";
 import PaymentAccountSelector from "../../components/PaymentAccountSelector.jsx";
 import { normalizeAtlStatus, previewPurchaseAdvanceTax } from "@/utils/advanceTax.js";
-import { nonPositiveMarginRows, salePriceChanges, formatQtyDisplay } from "@/utils/invoiceGuards.js";
+import { nonPositiveMarginRows, formatQtyDisplay } from "@/utils/invoiceGuards.js";
+import {
+  prefillBillAmountIsAuto, prefillInvoiceAmount, normalizePrefillDate,
+  purchaseSaveBlocker, effectiveInvoiceAmount,
+} from "../../utils/purchasePrefill.js";
 
 const ProductFormModal = lazy(() => import("../../components/ProductFormModal.jsx"));
 const InvoiceDraftsModal = lazy(() => import("@/components/InvoiceDraftsModal.jsx"));
@@ -504,7 +509,10 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
   const { hasDistribution } = useSaleSystem();
   const companyOnPurchaseMode = useCompanyOnPurchaseMode();
   const [drawerPrompt, setDrawerPrompt] = useState(null);
-  const [updateProductSalePrices, setUpdateProductSalePrices] = useState(false);
+  // Malik: sale/wholesale prices typed on a purchase update the
+  // product automatically on save — ticked by default, no popup.
+  // Untick only to keep the product's old prices for this purchase.
+  const [updateProductSalePrices, setUpdateProductSalePrices] = useState(true);
   const originalInvoiceMetaRef = useRef(null);
   const nextRowKeyRef = useRef(1);
   const getRowKey = (item) => {
@@ -622,28 +630,6 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
   const [supplierSearchOpen, setSupplierSearchOpen] = useState(false);
   const [selectedSupplier, setSelectedSupplier] = useState(null);
   const [advanceTaxTouched, setAdvanceTaxTouched] = useState(false);
-  const [supplierCreditSummary, setSupplierCreditSummary] = useState(null);
-
-  useEffect(() => {
-    const supId = form.supplier_id || selectedSupplier?.id;
-    if (!supId) {
-      setSupplierCreditSummary(null);
-      return;
-    }
-    let cancelled = false;
-    axios
-      .get(`/api/suppliers/${supId}/credit-summary`)
-      .then((res) => {
-        if (!cancelled) setSupplierCreditSummary(res.data || null);
-      })
-      .catch(() => {
-        if (!cancelled) setSupplierCreditSummary(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [form.supplier_id, selectedSupplier?.id]);
-
   const isDraftingEnabled = !invoiceId && !form.purchase_order_id && !initialData?.purchase_order_id;
 
   const handleStartBlank = () => {
@@ -763,6 +749,18 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
   });
 
   const [guardBaseline, setGuardBaseline] = useState(null);
+  // PO-receive / Scan-OCR prefill with no bill amount: Bill Amt
+  // follows the total until the operator types one by hand, so a
+  // prefilled invoice can always be edited and saved. A prefilled
+  // (printed/scanned) bill amount is never overwritten.
+  const autoBillAmountRef = useRef(false);
+  useEffect(() => {
+    if (invoiceId || !autoBillAmountRef.current) return;
+    if (Number(form.invoice_amount || 0) === Number(form.total_amount || 0)) return;
+    setForm((prev) => (autoBillAmountRef.current
+      ? { ...prev, invoice_amount: prev.total_amount ?? "" }
+      : prev));
+  }, [form.total_amount, form.invoice_amount, invoiceId]);
   const guard = useDirtyFormGuard({
     id: invoiceId ? `purchase-edit-${invoiceId}` : "purchase-create",
     label: invoiceId ? "Edit Purchase Invoice" : "Purchase Invoice",
@@ -830,9 +828,13 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
   useEffect(() => {
     fetchSuppliers().catch(showAxiosError);
     if (initialData) {
-      const items = initialData.items.map(item => recalcItem(item));
+      const items = (initialData.items || []).map(item => recalcItem(item));
       const next = recalcFooter({ ...form, ...initialData, items }, "init");
-      next.invoice_amount = initialData.invoice_amount ?? "";
+      // Everything prefilled stays editable, supplier included;
+      // changing it never removes the Purchase Order link.
+      next.posted_date = normalizePrefillDate(next.posted_date);
+      autoBillAmountRef.current = !invoiceId && prefillBillAmountIsAuto(initialData);
+      next.invoice_amount = prefillInvoiceAmount(initialData, next.total_amount);
       if (next.invoice_type === "credit") {
         next.total_paid = initialData.total_paid ?? "";
         setPaidTouched(true);
@@ -1000,6 +1002,7 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
       : value;
 
     if (name === "advance_tax_amount") setAdvanceTaxTouched(true);
+    if (name === "invoice_amount") autoBillAmountRef.current = false;
     // Build a temp form with the raw typed value
     const tempForm = { ...form, [name]: newValue };
 
@@ -1725,27 +1728,33 @@ if (container instanceof HTMLElement) {
       : (!hasAssignedBatches);
 
     const newItems = [...form.items];
+    // Correcting the product on a PO/OCR-prefilled row keeps what
+    // was delivered/printed (qty, bonus, discount, purchase prices,
+    // batch, expiry) — only the product and its sale prices change.
+    // Every kept value stays editable in the row.
+    const keepPrefillRow = Boolean(initialData && !invoiceId && !isSameProduct
+      && (Number(newItems[i]?.pack_quantity || 0) > 0 || Number(newItems[i]?.unit_quantity || 0) > 0));
     const prepared = {
       ...newItems[i],
       purchase_order_item_id: isSameProduct ? (newItems[i]?.purchase_order_item_id ?? null) : null,
       product_id: selectedProduct?.id || "",
       product: selectedProduct,
       pack_size: packSize ?? "",
-      pack_purchase_price: zeroToEmpty(packPurchase),
-      unit_purchase_price: unitPurchase ?? "",
+      pack_purchase_price: keepPrefillRow ? newItems[i]?.pack_purchase_price : zeroToEmpty(packPurchase),
+      unit_purchase_price: keepPrefillRow ? newItems[i]?.unit_purchase_price : (unitPurchase ?? ""),
       pack_sale_price: zeroToEmpty(packSale),
       unit_sale_price: unitSale ?? "",
       whole_sale_pack_price: zeroToEmpty(wholeSalePack),
       whole_sale_unit_price: wholeSaleUnit ?? "",
       whole_sale_margin: "",
-      batch: batch,
-      expiry: expiry,
-      is_unbatched: isUnbatched,
-      pack_quantity: "",
-      unit_quantity: "",
-      pack_bonus: "",
-      unit_bonus: "",
-      item_discount_percentage: "",
+      batch: keepPrefillRow ? (newItems[i]?.batch || "") : batch,
+      expiry: keepPrefillRow ? (newItems[i]?.expiry || "") : expiry,
+      is_unbatched: keepPrefillRow ? Boolean(newItems[i]?.is_unbatched) : isUnbatched,
+      pack_quantity: keepPrefillRow ? newItems[i]?.pack_quantity : "",
+      unit_quantity: keepPrefillRow ? newItems[i]?.unit_quantity : "",
+      pack_bonus: keepPrefillRow ? newItems[i]?.pack_bonus : "",
+      unit_bonus: keepPrefillRow ? newItems[i]?.unit_bonus : "",
+      item_discount_percentage: keepPrefillRow ? newItems[i]?.item_discount_percentage : "",
       margin: margin ?? "",
       sub_total: "",
       avg_price: avg ?? "",
@@ -1782,9 +1791,21 @@ if (container instanceof HTMLElement) {
     invoiceErrors.clear();
     if (savingRef.current) return;
 
-    // Validate supplier selection for credit invoices
-    if (form.invoice_type === "credit" && !form.supplier_id) {
-      return invoiceErrors.showMessage("Please select a supplier for credit purchase");
+    // Header checks first, each naming its editable field:
+    // supplier (changeable even on a PO/OCR prefill), supplier
+    // bill number, date, paid vs total, Bill Amt vs total. A
+    // prefill with no bill amount follows the total and never
+    // blocks; a typed/printed bill amount still must match.
+    const saveBlocker = purchaseSaveBlocker(form, { autoBillAmount: autoBillAmountRef.current });
+    if (saveBlocker) {
+      invoiceErrors.showMessage(saveBlocker.message);
+      const focusRef = {
+        supplier: supplierRef,
+        invoice_number: invoiceNumberRef,
+        invoice_amount: invoiceAmountRef,
+      }[saveBlocker.focus];
+      setTimeout(() => { focusRef?.current?.focus?.(); focusRef?.current?.select?.(); }, 60);
+      return;
     }
 
     const isPurchaseOrderReceipt = Boolean(form.purchase_order_id || initialData?.purchase_order_id);
@@ -1798,31 +1819,8 @@ if (container instanceof HTMLElement) {
       `Warning — sale price at or below cost (margin 0% or less):\n${
         marginRows.map((r) => `Row ${r.index + 1}: "${r.name}"`).join("\n")
       }\n\nSave anyway?`)) return;
-    const priceChanges = salePriceChanges(form.items, (it) =>
-      products.find((pr) => String(pr.id) === String(it.product_id)) || it.product);
-    if (priceChanges.length && !updateProductSalePrices && !window.confirm(
-      `Sale prices changed for:\n${[...new Set(priceChanges.map((c) => c.name))].join(", ")}\n\n` +
-      `Tick "Update product sale prices" to update the products. ` +
-      `Save this purchase WITHOUT updating product sale prices?`)) return;
 
-    // 2) Validate invoice vs total
-    const invoiceAmount = Number(form.invoice_amount || 0);
     const totalAmount = Number(form.total_amount || 0);
-    const totalPaid = Number(form.total_paid || 0);
-    if (totalPaid < 0) {
-      invoiceErrors.showMessage("Total Paid cannot be negative");
-      return;
-    }
-    if (form.invoice_type !== "credit" && totalPaid > totalAmount) {
-      invoiceErrors.showMessage("Total Paid cannot exceed Total Amount");
-      return;
-    }
-    if (Math.abs(invoiceAmount - totalAmount) > 5) {
-      invoiceErrors.showMessage(
-        `Invoice amount (${invoiceAmount}) must be equal to total amount (${totalAmount}), difference > 5`
-      );
-      return;
-    }
 
     // Company (Principal) split — Distribution only. Enforce blocks
     // an incomplete split; Warn reminds and saves; retail never blocks.
@@ -1848,6 +1846,14 @@ if (container instanceof HTMLElement) {
       const product = products.find((p) => String(p.id) === pId);
       const productName = product?.name || `Product #${pId}`;
 
+      // Batch and expiry travel together; both stay editable.
+      if ((!it.batch || String(it.batch).trim() === "") && it.expiry && String(it.expiry).trim() !== "") {
+        invoiceErrors.showMessage(
+          `Row ${i + 1}: Enter the batch for expiry "${it.expiry}" of "${productName}", or clear the expiry.`,
+          i
+        );
+        return;
+      }
       // If batch is entered, expiry is required
       if (it.batch && String(it.batch).trim() !== "" && (!it.expiry || String(it.expiry).trim() === "")) {
         invoiceErrors.showMessage(
@@ -1877,6 +1883,19 @@ if (container instanceof HTMLElement) {
       seenProductBatches.add(uniqueKey);
     }
 
+    // At least one delivered row: PO rows left at zero stay on the
+    // Purchase Order, but an invoice with nothing delivered cannot
+    // save — say so here instead of failing on the server.
+    const productRows = form.items.filter((item) => item.product_id);
+    if (!productRows.length) {
+      return invoiceErrors.showMessage("Add at least one product before saving.");
+    }
+    if (!productRows.some(hasDeliveredRow)) {
+      return invoiceErrors.showMessage(
+        "Enter quantity (or bonus) on at least one row before saving — rows left at zero are not received."
+      );
+    }
+
     savingRef.current = true;
     setSaving(true);
     let submittedRowIndices = null;
@@ -1899,6 +1918,7 @@ if (container instanceof HTMLElement) {
       // Final guard: keep linked if user never changed it (for debit invoices only)
       const payload = {
         ...form,
+        invoice_amount: effectiveInvoiceAmount(form, { autoBillAmount: autoBillAmountRef.current }),
         company_allocations: companyGate.state.rows,
         total_paid: (paidTouched || form.invoice_type === "credit")
           ? (form.total_paid === "" || form.total_paid == null ? 0 : form.total_paid)
@@ -2217,6 +2237,13 @@ if (container instanceof HTMLElement) {
       <DraftRecoveryBanner guard={guard} />
       <InvoiceErrorSummary errors={{ ...invoiceErrors, focusRow: (index, field) => { ensureFormRowMounted(index); setTimeout(() => invoiceErrors.focusRow(index, field), 90); } }} />
       {dnd.ghost}
+      {initialData && !invoiceId && !(initialData?.purchase_order || form.purchase_order) && (
+        <div className="g-toolbar px-3 py-1 text-[11px]">
+          Scanned invoice filled in — everything is editable: supplier, date, Invoice #, Bill Amt,
+          products, quantities, batches, expiry, prices, discount, tax, payment and remarks.
+          Check it, then press Save. Nothing is saved yet.
+        </div>
+      )}
       {(initialData?.purchase_order || form.purchase_order) && (
         <div className="g-toolbar px-3 py-1 text-[11px] flex flex-wrap items-center gap-x-2 gap-y-0.5">
           <span>
@@ -2224,7 +2251,9 @@ if (container instanceof HTMLElement) {
             <a className="underline font-semibold" href={`/purchase-orders/${(initialData?.purchase_order || form.purchase_order).id}`}>
               {(initialData?.purchase_order || form.purchase_order).number}
             </a>
-            . Review quantities, prices, batches and expiry before saving.
+            . Everything is editable — supplier, date, Invoice #, Bill Amt, products, quantities,
+            batches, expiry, prices, discount, tax, payment and remarks. Changing the supplier
+            does not remove the Purchase Order link; this invoice still receives against it.
           </span>
           {!invoiceId && (
             <span className="font-medium opacity-85">
@@ -2341,6 +2370,8 @@ if (container instanceof HTMLElement) {
               <button
                 type="button"
                 ref={supplierRef}
+                aria-label="Supplier — click to search and change"
+                title="Click to search and change the supplier. On a Purchase Order invoice the PO link remains."
                 onClick={() => setSupplierSearchOpen(true)}
                 className={`w-full h-7 px-2 rounded-md border text-left text-[11px] flex items-center justify-between gap-1.5 transition-all duration-200
                   ${selectedSupplier
@@ -2439,49 +2470,22 @@ if (container instanceof HTMLElement) {
             </div>
           </div>
 
-          {(form.invoice_type === "credit" || supplierCreditSummary?.is_limit_exceeded || Number(supplierCreditSummary?.total_overdue || 0) > 0) && (
-            <div className="mt-1 py-0.5 px-2.5 rounded bg-blue-50/90 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <span className="font-semibold text-blue-900 dark:text-blue-200">
-                  Credit Terms: <strong>{(supplierCreditSummary?.credit_days ?? selectedSupplier?.credit_days) ? `${supplierCreditSummary?.credit_days ?? selectedSupplier?.credit_days} days` : 'Immediate'}</strong>
-                </span>
-                <span className="text-gray-600 dark:text-gray-300">
-                  Credit Limit: <strong>{Number(supplierCreditSummary?.credit_limit ?? selectedSupplier?.credit_limit) > 0 ? `Rs. ${Number(supplierCreditSummary?.credit_limit ?? selectedSupplier?.credit_limit).toLocaleString()}` : 'Unlimited'}</strong>
-                </span>
-                {supplierCreditSummary && (
-                  <>
-                    <span className="text-gray-600 dark:text-gray-300">
-                      Current Payable: <strong className="font-mono">Rs. {Number(supplierCreditSummary.current_balance || 0).toLocaleString()}</strong>
-                    </span>
-                    {supplierCreditSummary.available_credit !== null && supplierCreditSummary.available_credit !== undefined && (
-                      <span className="text-emerald-700 dark:text-emerald-400">
-                        Available Credit: <strong className="font-mono">Rs. {Number(supplierCreditSummary.available_credit).toLocaleString()}</strong>
-                      </span>
-                    )}
-                    {Number(supplierCreditSummary.total_overdue || 0) > 0 && (
-                      <span className="px-1.5 py-0.2 rounded bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300 font-semibold">
-                        Overdue: Rs. {Number(supplierCreditSummary.total_overdue).toLocaleString()} ({supplierCreditSummary.overdue_invoices_count} bill{supplierCreditSummary.overdue_invoices_count === 1 ? "" : "s"})
-                      </span>
-                    )}
-                    {(supplierCreditSummary.is_limit_exceeded ||
-                      (Number(supplierCreditSummary.credit_limit || 0) > 0 &&
-                        Number(supplierCreditSummary.current_balance || 0) +
-                          Math.max(0, Number(form.total_amount || 0) - Number(form.total_paid || 0)) >
-                          Number(supplierCreditSummary.credit_limit))) && (
-                      <span className="px-1.5 py-0.2 rounded bg-rose-100 dark:bg-rose-900/50 text-rose-700 dark:text-rose-300 font-bold">
-                        Credit Limit Exceeded
-                      </span>
-                    )}
-                  </>
-                )}
-              </div>
-              {form.invoice_type === "credit" && (
-                <div className="flex items-center gap-1.5">
-                  <label className="text-[9px] font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider">Due Date:</label>
+          {(form.supplier_id || selectedSupplier?.id) && (
+            <PartyInfoCard
+              type="supplier"
+              partyId={form.supplier_id || selectedSupplier?.id}
+              party={selectedSupplier}
+              projectedExtra={!invoiceId && form.invoice_type === "credit"
+                ? Math.max(0, Number(form.total_amount || 0) - Number(form.total_paid || 0))
+                : 0}
+              className="mt-1"
+              rightSlot={form.invoice_type === "credit" ? (
+                <span className="flex items-center gap-1.5 shrink-0">
+                  <label className="text-[9px] font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider whitespace-nowrap">Due Date:</label>
                   <ModernDatePicker size="h6" value={form.due_date || ""} onChange={(v) => setForm((prev) => ({ ...prev, due_date: v }))} />
-                </div>
-              )}
-            </div>
+                </span>
+              ) : null}
+            />
           )}
         </div>
       </div>
@@ -2891,10 +2895,10 @@ if (container instanceof HTMLElement) {
               )}
 
               <label className="flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
-                title="Only ticked purchases overwrite each product's sale/wholesale prices">
+                title="On by default: prices typed here update each product automatically on save. Untick only to keep old product prices.">
                 <input type="checkbox" checked={updateProductSalePrices}
                   onChange={(e) => setUpdateProductSalePrices(e.target.checked)} />
-                Update product sale prices
+                Update product sale prices (auto)
               </label>
               <button
                 ref={saveButtonRef}

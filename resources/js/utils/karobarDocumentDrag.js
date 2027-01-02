@@ -194,3 +194,20 @@ export function notifyDocumentDragEnd(doc) {
     /* no window (tests) — the flag above is still cleared */
   }
 }
+
+// Keyboard/accessible share: Enter/Space on the header handle asks
+// the Topbar to open the WhatsApp popup with this document pending —
+// exactly the state a drop on the WhatsApp icon produces, including
+// its permission/picker/confirmation guards in the inbox.
+export function notifyDocumentShareRequest(doc) {
+  const valid = normalizeDragDoc(doc);
+  if (!valid) return false;
+  try {
+    window.dispatchEvent(
+      new CustomEvent("karobar:document-share-request", { detail: valid })
+    );
+  } catch {
+    return false;
+  }
+  return true;
+}

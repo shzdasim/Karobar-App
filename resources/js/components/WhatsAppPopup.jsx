@@ -226,7 +226,7 @@ export default function WhatsAppPopup({
       // closes exactly as before.
       if (
         target?.closest?.(
-          '[data-testid="draggable-document"], [data-document-drag-surface="true"]'
+          '[data-testid="draggable-document"]'
         )
       ) {
         cancelPendingClose?.();

@@ -25,6 +25,9 @@ export default function DistributionInvoiceHeader({
   licenceMode,
   warnDays,
   doctorLabel,
+  // Design D: the wholesale form shows the licence/NTN warning as a
+  // one-line expandable chip in its Payment card instead of this banner.
+  showLicenceWarning = true,
 }) {
   const selectedTown = (towns || []).find(
     (t) => String(t.id) === String(value.distribution_town_id)
@@ -40,7 +43,7 @@ export default function DistributionInvoiceHeader({
 
   return (
     <div data-distribution-invoice-header className="space-y-2">
-      {warning && (
+      {showLicenceWarning && warning && (
         <div
           role="alert"
           className={`px-3 py-2 rounded-[5px] border text-[11px] leading-snug ${

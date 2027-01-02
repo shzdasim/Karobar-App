@@ -134,7 +134,8 @@ test('wholesale form: no walk-in auto-default, named customer required + focus',
 test('wholesale form redesign: sections + obvious editable pack/unit price fields', () => {
   const src = read('resources/js/pages/SaleInvoice/SaleInvoiceWholesaleForm.jsx');
   assert.match(src, /wholesale-invoice-redesign/);
-  assert.match(src, /1 · Customer &amp; invoice details/);
+  // Design D (Three Quiet Cards) superseded the old section-1 heading.
+  assert.match(src, /data-testid="dist-card-customer"/);
   assert.match(src, /2 · Line items/);
   assert.match(src, /3 · Totals &amp; payment/);
   assert.match(src, /Pack Price ✎ \*/);
