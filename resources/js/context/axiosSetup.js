@@ -53,6 +53,9 @@ const NEVER_CACHE_PATTERNS = [
   /^\/api\/(customer-ledger|supplier-ledger)(\/|\?|$)/,
   /^\/api\/cash-drawer(\/|\?|$)/,
   /^\/api\/customers\/\d+\/credit-summary(\?|$)/,
+  /^\/api\/suppliers\/\d+\/credit-summary(\?|$)/,
+  // Party info card balance on invoice forms (ledger-exact, same rule).
+  /^\/api\/party-info\/(customer|supplier)\/\d+(\?|$)/,
   // Print URLs bake in the Settings-selected template/paper at mint
   // time — a cached print-url prints the previous template after a
   // Settings change.

@@ -14,6 +14,7 @@ import ProductSearchInput from "../../components/ProductSearchInput.jsx";
 import TaxedItemChip from "../../components/TaxedItemChip.jsx";
 import BatchSearchInput from "../../components/BatchSearchInput.jsx";
 import CustomerSearch from "../../components/CustomerSearch.jsx";
+import PartyInfoCard from "@/components/PartyInfoCard.jsx";
 import DoctorSearch from "../../components/DoctorSearch.jsx";
 import { recalcItem, recalcFooter } from "../../Formula/SaleInvoice.js";
 import { useTheme } from "@/context/ThemeContext";
@@ -474,7 +475,6 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
   const [selectedDoctor, setSelectedDoctor] = useState(null);
   const [doctorSearchOpen, setDoctorSearchOpen] = useState(false);
   const [drawerPrompt, setDrawerPrompt] = useState(null);
-  const [customerCreditSummary, setCustomerCreditSummary] = useState(null);
   const [creditOverridePrompt, setCreditOverridePrompt] = useState(null);
   const [discountOverridePrompt, setDiscountOverridePrompt] = useState(null);
   const [expiredOverridePrompt, setExpiredOverridePrompt] = useState(null);
@@ -1508,25 +1508,6 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     }));
     setCustomerSearchOpen(false);
   };
-
-  useEffect(() => {
-    if (form.invoice_type === "credit" && form.customer_id) {
-      let isMounted = true;
-      axios
-        .get(`/api/customers/${form.customer_id}/credit-summary`)
-        .then((res) => {
-          if (isMounted) setCustomerCreditSummary(res.data);
-        })
-        .catch(() => {
-          if (isMounted) setCustomerCreditSummary(null);
-        });
-      return () => {
-        isMounted = false;
-      };
-    } else {
-      setCustomerCreditSummary(null);
-    }
-  }, [form.invoice_type, form.customer_id]);
 
   useEffect(() => {
     if (form.invoice_type === "credit" && form.customer_id && !form.due_date && form.date) {
@@ -2750,48 +2731,27 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
               </div>
 
 
-              {form.invoice_type === "credit" && (
-                <div className="col-span-full py-1.5 px-3 rounded-md bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-3 flex-wrap">
-                    <span className="font-semibold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
-                      <span>Credit Status:</span>
-                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
-                        selectedCustomer?.credit_status === 'blocked'
-                          ? 'bg-red-100 text-red-700 dark:bg-red-900/60 dark:text-red-300'
-                          : selectedCustomer?.credit_status === 'on_hold'
-                          ? 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/60 dark:text-yellow-300'
-                          : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-300'
-                      }`}>
-                        {selectedCustomer?.credit_status || 'active'}
+              {form.customer_id && (
+                <div className="col-span-full">
+                  <PartyInfoCard
+                    type="customer"
+                    channel="retail"
+                    partyId={form.customer_id}
+                    party={selectedCustomer}
+                    projectedExtra={!saleId && form.invoice_type === "credit"
+                      ? Math.max(0, Number(form.total || 0) - Number(form.total_receive || 0))
+                      : 0}
+                    rightSlot={form.invoice_type === "credit" ? (
+                      <span className="flex items-center gap-1.5 shrink-0">
+                        <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider whitespace-nowrap">Due Date:</label>
+                        <ModernDatePicker
+                          size="h6"
+                          value={form.due_date || ""}
+                          onChange={(v) => handleHeaderChange({ target: { name: "due_date", value: v } })}
+                        />
                       </span>
-                    </span>
-                    <span className="text-gray-600 dark:text-gray-300">
-                      Terms: <strong>{selectedCustomer?.credit_days ? `${selectedCustomer.credit_days} days` : 'Immediate'}</strong>
-                    </span>
-                    <span className="text-gray-600 dark:text-gray-300">
-                      Credit Limit: <strong>{Number(selectedCustomer?.credit_limit) > 0 ? `Rs. ${Number(selectedCustomer.credit_limit).toLocaleString()}` : 'Unlimited'}</strong>
-                    </span>
-                    {customerCreditSummary && (
-                      <>
-                        <span className="text-gray-600 dark:text-gray-300">
-                          Ledger Balance: <strong>Rs. {Number(customerCreditSummary.current_balance || 0).toLocaleString()}</strong>
-                        </span>
-                        {Number(selectedCustomer?.credit_limit) > 0 && (
-                          <span className={`font-semibold ${customerCreditSummary.available_credit <= 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                            Available Credit: Rs. {Number(customerCreditSummary.available_credit || 0).toLocaleString()}
-                          </span>
-                        )}
-                      </>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider">Due Date:</label>
-                    <ModernDatePicker
-                      size="h6"
-                      value={form.due_date || ""}
-                      onChange={(v) => handleHeaderChange({ target: { name: "due_date", value: v } })}
-                    />
-                  </div>
+                    ) : null}
+                  />
                 </div>
               )}
 

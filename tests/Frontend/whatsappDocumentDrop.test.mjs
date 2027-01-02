@@ -607,7 +607,7 @@ test('shared drag module is the single source of the contract', () => {
 
 test('popup defers outside-close for a document grab, closes on plain mouseup', () => {
   const src = readSrc('resources/js/components/WhatsAppPopup.jsx');
-  assert.match(src, /data-document-drag-surface="true"/);
+  assert.match(src, /draggable-document/);
   assert.match(src, /karobar:document-drag-start/);
   assert.match(src, /window\.addEventListener\("mouseup", onMouseUp\)/);
   assert.match(src, /const onMouseUp = \(\) => \{\s*cleanup\(\);\s*onClose\(\);/);

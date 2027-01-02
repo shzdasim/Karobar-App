@@ -152,12 +152,84 @@ async function emitActorEvent(conn, { userId, terminalId, action, entityType, en
   }
 }
 
+// Malik: a PO -> Purchase Invoice (or Scan/OCR matched to a PO)
+// converted draft may be saved under a DIFFERENT supplier than the
+// PO's — everything in the draft is changeable. The PO keeps its own
+// supplier and the receipt still drives PO status; this audit row is
+// where the original PO supplier stays on record for that invoice.
+// No-op when the suppliers match. Non-critical: never blocks a save.
+async function emitSupplierChangedFromPo(conn, {
+  invoiceId, postedNumber, purchaseOrderId, poSupplierId,
+  invoiceSupplierId, previousInvoiceSupplierId = null, source = null,
+} = {}) {
+  if (!purchaseOrderId || !poSupplierId || !invoiceSupplierId) return false;
+  if (Number(poSupplierId) === Number(invoiceSupplierId)) return false;
+  await emitActorEvent(conn, {
+    action: 'supplier_changed_from_po',
+    entityType: 'purchase_invoice',
+    entityId: invoiceId,
+    detail: {
+      posted_number: postedNumber || null,
+      purchase_order_id: Number(purchaseOrderId),
+      po_supplier_id: Number(poSupplierId),
+      invoice_supplier_id: Number(invoiceSupplierId),
+      previous_invoice_supplier_id: previousInvoiceSupplierId
+        ? Number(previousInvoiceSupplierId) : null,
+      source: source || null,
+    },
+  });
+  return true;
+}
+
+// Malik: sale/wholesale prices typed on a purchase (manual, PO
+// receipt, Scan/OCR) update the product automatically on save —
+// no popup, no tick needed. This audit row is the record of what
+// changed: old -> new per product, on the purchase invoice.
+// items: purchase rows carrying the typed prices; oldById: Map of
+// product rows BEFORE the save applied them. Non-critical.
+const PRICE_FIELDS = ['pack_sale_price', 'unit_sale_price',
+  'whole_sale_pack_price', 'whole_sale_unit_price'];
+async function emitProductPriceUpdates(conn, {
+  invoiceId, postedNumber, source = null, items = [], oldById = new Map(),
+} = {}) {
+  const changes = [];
+  const seen = new Set();
+  for (const it of items || []) {
+    const pid = Number(it?.product_id || 0);
+    if (!pid || seen.has(pid)) continue;
+    seen.add(pid);
+    const old = oldById.get(pid);
+    if (!old) continue;
+    const diff = {};
+    for (const f of PRICE_FIELDS) {
+      const next = it[f] === undefined || it[f] === null ? null : Number(it[f]);
+      const prev = old[f] === undefined || old[f] === null ? null : Number(old[f]);
+      if (next !== null && next > 0 && Math.abs(next - (prev || 0)) > 0.004) {
+        diff[f] = { old: prev, new: next };
+      }
+    }
+    if (Object.keys(diff).length) {
+      changes.push({ product_id: pid, name: old.name || it.product_name || null, ...diff });
+    }
+  }
+  if (!changes.length) return false;
+  await emitActorEvent(conn, {
+    action: 'product_price_update',
+    entityType: 'purchase_invoice',
+    entityId: invoiceId,
+    detail: { posted_number: postedNumber || null, source, changes },
+  });
+  return true;
+}
+
 module.exports = {
   runWithActor,
   currentActor,
   currentTerminalId,
   terminalIdOf,
   emitActorEvent,
+  emitSupplierChangedFromPo,
+  emitProductPriceUpdates,
   ensureActorEventsTable,
   isCriticalAction,
   CRITICAL_ACTIONS,

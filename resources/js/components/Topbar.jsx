@@ -599,9 +599,19 @@ export default function Topbar({
         docDragHoverTimerRef.current = null;
       }
     };
+    const onShareRequest = (e) => {
+      // Keyboard share from a document header handle: same pending-
+      // document + popup state as dropping on the WhatsApp icon.
+      if (!e.detail) return;
+      setPendingWhatsAppDocument(e.detail);
+      setWhatsappPopupPhone("");
+      setWhatsappPopupOpen(true);
+    };
+    window.addEventListener("karobar:document-share-request", onShareRequest);
     window.addEventListener("karobar:document-drag-start", onDragStart);
     window.addEventListener("karobar:document-drag-end", onDragEnd);
     return () => {
+      window.removeEventListener("karobar:document-share-request", onShareRequest);
       window.removeEventListener("karobar:document-drag-start", onDragStart);
       window.removeEventListener("karobar:document-drag-end", onDragEnd);
       if (docDragHoverTimerRef.current) clearTimeout(docDragHoverTimerRef.current);

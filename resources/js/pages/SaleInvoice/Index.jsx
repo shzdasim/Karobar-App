@@ -757,7 +757,7 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
                   <tr
                     key={invoice.id}
                     onClick={(event) => {
-                      // Full-row drag surface: a no-movement click opens
+                      // Header-only drag: a no-movement row click opens
                       // the invoice; buttons/links keep their own action
                       // and Alt-click is reserved for text selection.
                       if (
@@ -819,7 +819,6 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
                         documentId={invoice.id}
                         title={`Sale Invoice ${invoice.posted_number || `#${invoice.id}`}`}
                         showHint={false}
-                        surfaceSelector="tr"
                       >
                       <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-medium">
                         <ReceiptsIcon className="w-3.5 h-3.5" />

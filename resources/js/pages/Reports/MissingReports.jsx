@@ -693,7 +693,6 @@ export default function MissingReports({ type }) {
                                       : { supplier_id: row.party_id }
                                   }
                                   showHint={false}
-                                  surfaceSelector="tr"
                                 >
                                   {row.party_name}
                                 </DraggableDocument>

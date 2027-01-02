@@ -772,7 +772,10 @@ async function buildPrefill({ supplier_id, invoice = {}, rows = [], purchase_ord
   if (!supRows.length) { const e = new Error('Supplier not found'); e.status = 422; throw e; }
   const supplier = supRows[0];
   // Receive against a PO chosen in scan review: validate it is open
-  // and belongs to this supplier, link matched items to PO lines.
+  // and link matched items to PO lines. The supplier picked in
+  // review may differ from the PO supplier (Malik: everything in
+  // the converted draft is changeable) — the PO keeps its supplier,
+  // the draft carries the picked one, and saving audits the change.
   // Extra invoice products stay unlinked rows (existing PO-receive
   // rule); PO products missing from the invoice are not added.
   let po = null;
@@ -784,9 +787,6 @@ async function buildPrefill({ supplier_id, invoice = {}, rows = [], purchase_ord
     po = poRows[0];
     if (!['ordered', 'partially_received'].includes(po.status)) {
       const e = new Error('This Purchase Order cannot be received.'); e.status = 422; throw e;
-    }
-    if (Number(po.supplier_id) !== Number(supplier_id)) {
-      const e = new Error('Supplier must be the Purchase Order supplier.'); e.status = 422; throw e;
     }
     const [poItems] = await pool.query(
       'SELECT * FROM purchase_order_items WHERE purchase_order_id = ? ORDER BY id', [po.id]);
@@ -881,6 +881,9 @@ async function buildPrefill({ supplier_id, invoice = {}, rows = [], purchase_ord
   return {
     purchase_order_id: po ? Number(po.id) : null,
     purchase_order: po ? { id: Number(po.id), number: po.number || `PO-${po.id}` } : null,
+    purchase_order_supplier_id: po ? Number(po.supplier_id) : null,
+    supplier_changed_from_po: Boolean(po
+      && Number(po.supplier_id) !== Number(supplier.id)),
     receipt_key: po ? crypto.randomUUID() : null,
     supplier_id: Number(supplier.id),
     supplier,

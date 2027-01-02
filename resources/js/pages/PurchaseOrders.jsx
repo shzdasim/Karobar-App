@@ -1324,7 +1324,6 @@ export default function PurchaseOrders() {
                           documentId={po.id}
                           title={`Purchase Order ${poNum}`}
                           showHint={false}
-                          surfaceSelector="tr"
                         >
                         <div className="flex flex-col">
                           <Link
@@ -1573,8 +1572,6 @@ export default function PurchaseOrders() {
           documentId={order?.id ?? null}
           title={`Purchase Order ${formatPoNumber(order?.number || order?.id) || `#${order?.id}`}`}
           enabled={Boolean(order?.id)}
-          surfaceSelector=".purchase-order-documents"
-          surfaceEnabled={!editing}
         >
         <div className="flex items-center gap-3"><div className="purchase-entry-icon p-2.5 rounded-xl"><ClipboardDocumentListIcon className="h-6 w-6" /></div><h1 className="purchase-entry-title text-xl font-semibold">{creating ? 'New Purchase Order' : editing ? `Edit ${formatPoNumber(order?.number || order?.id) || 'Purchase Order'}` : formatPoNumber(order?.number || order?.id) || 'Purchase Orders'}</h1></div>
         </DraggableDocument>

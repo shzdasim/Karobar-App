@@ -397,7 +397,6 @@ export default function StocktakeSession() {
             documentId={session?.id ?? null}
             title={`Stocktake ${session?.reference_no || ""}`}
             showHint={false}
-            surfaceSelector="main"
           >
           <div>
             <h1 className={`text-lg font-bold font-mono ${isDark ? "text-slate-100" : "text-slate-800"}`}>

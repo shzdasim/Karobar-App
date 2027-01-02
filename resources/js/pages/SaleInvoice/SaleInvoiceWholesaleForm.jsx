@@ -7,12 +7,13 @@ import { ensureRowVisible, ensureRowVisibleSoon } from "@/utils/invoiceRowVisibi
 import { lazy, Suspense, memo, useCallback, useEffect, useRef, useState, useMemo } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import axios from "axios";
-import { IconTrash as TrashIcon, IconPlus as PlusIcon, IconCheck as CheckIcon } from "@tabler/icons-react";
+import { IconTrash as TrashIcon, IconPlus as PlusIcon, IconCheck as CheckIcon, IconChevronDown, IconChevronRight, IconAlertTriangle } from "@tabler/icons-react";
 import toast from "react-hot-toast";
 import ProductSearchInput from "../../components/ProductSearchInput.jsx";
 import TaxedItemChip from "../../components/TaxedItemChip.jsx";
 import BatchSearchInput from "../../components/BatchSearchInput.jsx";
 import CustomerSearch from "../../components/CustomerSearch.jsx";
+import PartyInfoCard from "@/components/PartyInfoCard.jsx";
 import DoctorSearch from "../../components/DoctorSearch.jsx";
 import { evaluateTradeScheme } from "@/Formula/TradeScheme.js";
 import { recalcWholesaleItem, recalcFooter } from "../../Formula/SaleInvoice.js";
@@ -22,7 +23,7 @@ import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import DistributionInvoiceHeader from "@/components/distribution/DistributionInvoiceHeader.jsx";
 import ManagerPinModal from "@/components/distribution/ManagerPinModal.jsx";
-import { distributionSnapshotFromCustomer, isLicenceEnforceBlock } from "@/components/distribution/licenceStatus.js";
+import { distributionSnapshotFromCustomer, isLicenceEnforceBlock, licenceWarningText } from "@/components/distribution/licenceStatus.js";
 import { useDistributionContext, useDistributionMasters } from "@/components/distribution/useDistribution.js";
 import { useInvoiceDraft } from "@/hooks/useInvoiceDraft.js";
 import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
@@ -864,7 +865,6 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   const [doctorSearchOpen, setDoctorSearchOpen] = useState(false);
   const [originalInvoiceQuantities, setOriginalInvoiceQuantities] = useState({});
   const [drawerPrompt, setDrawerPrompt] = useState(null);
-  const [customerCreditSummary, setCustomerCreditSummary] = useState(null);
   const [creditOverridePrompt, setCreditOverridePrompt] = useState(null);
   const [discountOverridePrompt, setDiscountOverridePrompt] = useState(null);
   const [expiredOverridePrompt, setExpiredOverridePrompt] = useState(null);
@@ -1944,25 +1944,6 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       return next;
     });
   };
-
-  useEffect(() => {
-    if (form.customer_id) {
-      let isMounted = true;
-      axios
-        .get(`/api/customers/${form.customer_id}/credit-summary`)
-        .then((res) => {
-          if (isMounted) setCustomerCreditSummary(res.data);
-        })
-        .catch(() => {
-          if (isMounted) setCustomerCreditSummary(null);
-        });
-      return () => {
-        isMounted = false;
-      };
-    } else {
-      setCustomerCreditSummary(null);
-    }
-  }, [form.customer_id]);
 
   const distributionEnrichedRef = useRef(new Set());
   useEffect(() => {
@@ -3361,11 +3342,83 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   const usedBatchesByRow = useMemo(() => computeUsedBatchesByRow(form.items), [form.items]);
   const productsById = productIndex(products);
 
+
+  /* Design D (Three Quiet Cards): collapsible Customer / Route & People /
+   * Payment cards above a dominant product grid. Card bodies stay mounted
+   * (hidden) so no field, staged prescription or picker state is lost. */
+  const [openCards, setOpenCards] = useState({ customer: true, route: false, payment: false });
+  const [licenceWarnOpen, setLicenceWarnOpen] = useState(false);
+  const toggleCard = (key) => setOpenCards((p) => ({ ...p, [key]: !p[key] }));
+  // Once a customer is picked the Customer card quiets down to its summary
+  // line so the product grid gets the space; a save-time customer error
+  // re-opens it.
+  useEffect(() => {
+    if (form.customer_id) setOpenCards((p) => (p.customer ? { ...p, customer: false } : p));
+  }, [form.customer_id]);
+  useEffect(() => {
+    if (customerError) setOpenCards((p) => ({ ...p, customer: true }));
+  }, [customerError]);
+
   /* ===================== R E N D E R ===================== */
   const selectedCustomer = (customers || []).find(
     (c) => String(c.id) === String(form.customer_id)
   );
   const customPricesCount = Object.keys(customerWholesalePrices || {}).length;
+  // Design D card summaries (collapsed glance lines).
+  const distTownName = (distributionTowns || []).find((t) => String(t.id) === String(form.distribution_town_id))?.name || "";
+  const distAreaName = (distributionTowns || []).flatMap((t) => t.areas || []).find((a) => String(a.id) === String(form.distribution_area_id))?.name || selectedCustomer?.area_name || "";
+  const distSalesmanName = (distributionSalesmen || []).find((x) => String(x.id) === String(form.distribution_salesman_id))?.name || "";
+  const distMedRepName = (distributionMedReps || []).find((x) => String(x.id) === String(form.distribution_med_rep_id))?.name || "";
+  const distDoctorName = (distributionDoctors || []).find((x) => String(x.id) === String(form.distribution_doctor_id))?.name || "";
+  const routeSummary = [
+    distTownName ? `Town ${distTownName}` : "",
+    distSalesmanName ? `Salesman ${distSalesmanName}` : "",
+  ].filter(Boolean).join(" · ") || (distributionMode ? "Town / salesman not set" : "Remarks");
+  // Always-visible invoice identity (Malik: "Where is invoice number
+  // and other info?") — shown in the slim title bar + card summary
+  // lines that already exist, so the product grid loses no height.
+  // Collapsible card bodies still hold the editable fields.
+  const invoiceNumberLabel = form.posted_number || (saleId ? `#${saleId}` : "Auto on Save");
+  const creditDaysRaw = selectedCustomer?.wholesale_credit_days ?? selectedCustomer?.credit_days;
+  const creditLimitRaw = selectedCustomer?.wholesale_credit_limit ?? selectedCustomer?.credit_limit;
+  const creditTermsLabel = !selectedCustomer
+    ? "—"
+    : Number(creditDaysRaw) > 0 ? `${Number(creditDaysRaw)} days` : "Immediate";
+  const creditLimitLabel = !selectedCustomer
+    ? "—"
+    : Number(creditLimitRaw) > 0
+      ? `Rs ${Number(creditLimitRaw).toLocaleString("en-PK")}`
+      : "Unlimited";
+  const invoiceStatusLabel = [
+    saleId ? "Editing saved invoice" : "New invoice",
+    selectedCustomer?.credit_status
+      ? String(selectedCustomer.credit_status).replace(/_/g, " ")
+      : "",
+  ].filter(Boolean).join(" · ");
+  const customerInfoSummary = [
+    `Date ${form.date || "—"}`,
+    `Due ${form.due_date || "—"}`,
+    `Terms ${creditTermsLabel}`,
+    `Limit ${creditLimitLabel}`,
+    `Status ${invoiceStatusLabel}`,
+  ].join(" · ");
+  const routeSubSummary = [distAreaName, distMedRepName, distDoctorName].filter(Boolean).join(" · ") || (distributionMode ? "Area / Med Rep / Doctor inside" : "Order breakdown inside");
+  const licenceWarn = distributionMode && selectedCustomer && distribution.licenceMode !== "off"
+    ? licenceWarningText(selectedCustomer, { warnDays: distribution.warnDays, doctorLabel: distribution.doctorLabel })
+    : null;
+  const paymentMethodLabel = PAYMENT_METHOD_OPTIONS.find((o) => o.value === form.payment_method)?.label || form.payment_method || "Cash";
+  const cardHead = (key, title) => (
+    <button
+      type="button"
+      className="dist-card-head"
+      aria-expanded={openCards[key]}
+      aria-controls={`dist-card-body-${key}`}
+      onClick={() => toggleCard(key)}
+    >
+      <span>{title}</span>
+      {openCards[key] ? <IconChevronDown aria-hidden="true" /> : <IconChevronRight aria-hidden="true" />}
+    </button>
+  );
 
   return (
     <>
@@ -3391,108 +3444,44 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
             isDark ? "border-slate-700" : "border-gray-200"
           }`}
         >
-          {/* Branded Banner */}
-          <div className="sale-entry-banner px-4 py-2.5 flex items-center justify-between gap-3 flex-wrap">
-            <div className="flex items-center gap-3">
-              <div
-                className="w-9 h-9 rounded-xl flex items-center justify-center shadow-inner"
-                style={{
-                  backgroundColor: "rgba(255,255,255,0.18)",
-                  backdropFilter: "blur(4px)",
-                }}
+          {/* Slim title bar (Design D): Hold/Held stay here; Debit/Credit
+              lives in the Payment card, Create in the sticky totals bar. */}
+          <div className="sale-entry-banner px-3 py-1.5 flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-2 min-w-0">
+              <h2 className="text-base font-extrabold tracking-wide leading-none">
+                {distributionMode ? "Distribution Invoice" : "Wholesale Invoice"}
+              </h2>
+              <span
+                className={`px-2 py-0.5 rounded-md text-[9px] font-bold tracking-widest ${
+                  saleId ? "bg-amber-400/90" : "bg-emerald-400/90"
+                }`}
+                style={{ color: "#1e293b" }}
               >
-                <svg
-                  width="20"
-                  height="20"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="#ffffff"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
-                  <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
-                  <line x1="12" y1="22.08" x2="12" y2="12" />
-                </svg>
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h2 className="text-lg font-extrabold tracking-wide text-white leading-none">
-                    {distributionMode ? "Distribution Invoice" : "Wholesale Invoice"}
-                  </h2>
-                  <span
-                    className="px-2 py-0.5 rounded-md text-[9px] font-bold tracking-widest text-white"
-                    style={{
-                      backgroundColor: "rgba(255,255,255,0.22)",
-                      backdropFilter: "blur(4px)",
-                    }}
-                  >
-                    B2B PACK & UNIT
-                  </span>
-                  <span
-                    className={`px-2 py-0.5 rounded-md text-[9px] font-bold tracking-widest text-white ${
-                      saleId ? "bg-amber-400/90" : "bg-emerald-400/90"
-                    }`}
-                    style={{ color: "#1e293b" }}
-                  >
-                    {saleId ? "EDIT" : "CREATE"}
-                  </span>
-                </div>
-                <p className="text-[11px] text-white/85 mt-0.5">
-                  {distributionMode
-                    ? "Salesman and town remembered on every bill · Products added with the existing product search · Alt+S save"
-                    : "Named customer required · Pack & Unit price editable on every line · Alt+S save · Enter = next field"}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {!saleId && (
-                <InvoiceDraftIndicator
-                  saveStatus={draftHook.saveStatus}
-                  lastSavedAt={draftHook.lastSavedAt}
-                  saveError={draftHook.saveError}
-                  draftsCount={draftHook.draftsList.length}
-                  activeDraftTitle={draftHook.activeDraft?.title}
-                  onOpenDrafts={() => draftHook.setIsDraftsModalOpen(true)}
-                  onSaveDraft={() => draftHook.holdAndNew()}
-                />
-              )}
-
-              {/* Invoice Type Segmented Control */}
-              <div className="sale-type-toggle flex flex-wrap items-center gap-2" role="radiogroup" aria-label="Invoice payment type">
-                {["debit", "credit"].map((type) => {
-                  const active = form.invoice_type === type;
-                  return (
-                    <button
-                      key={type}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      onClick={() => handleInvoiceTypeChange(type)}
-                      className={`karobar-tab sale-type-option text-xs font-semibold ${
-                        active
-                          ? "is-active shadow-sm"
-                          : "hover:bg-black/5 dark:hover:bg-white/5"
-                      }`}
-                      aria-pressed={active}
-                    >
-                      {active && <CheckIcon aria-hidden="true" />}
-                      <span>{type === "debit" ? "Debit (Cash)" : "Credit (Ledger)"}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <button
-                type="submit"
-                className={`px-4 py-2 text-[11px] font-bold transition-all duration-200 ${btnPrimary.className}`}
-                style={btnPrimary.style}
+                {saleId ? "EDIT" : "CREATE"}
+              </span>
+              <span
+                data-testid="dist-invoice-number"
+                className="px-2 py-0.5 rounded-md text-[11px] font-bold font-mono whitespace-nowrap"
+                style={{ background: "color-mix(in srgb, var(--workspace-accent) 14%, transparent)" }}
+                title="Invoice number — assigned automatically when the invoice is saved"
               >
-                {saleId ? "Update (Alt+S)" : "Create (Alt+S)"}
-              </button>
+                Invoice #: {invoiceNumberLabel}
+              </span>
+              <span data-testid="dist-invoice-info" className="hidden xl:inline text-[11px] opacity-75 whitespace-nowrap">
+                {customerInfoSummary}
+              </span>
             </div>
+            {!saleId && (
+              <InvoiceDraftIndicator
+                saveStatus={draftHook.saveStatus}
+                lastSavedAt={draftHook.lastSavedAt}
+                saveError={draftHook.saveError}
+                draftsCount={draftHook.draftsList.length}
+                activeDraftTitle={draftHook.activeDraft?.title}
+                onOpenDrafts={() => draftHook.setIsDraftsModalOpen(true)}
+                onSaveDraft={() => draftHook.holdAndNew()}
+              />
+            )}
           </div>
         </div>
 
@@ -3504,51 +3493,13 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         >
           {/* FULL-WIDTH TOP + ITEMS SECTION */}
           <div className="flex flex-col min-h-0 flex-1 gap-1.5 overflow-hidden">
-            {/* Top Banner Details Card */}
-            <div
-              className={`sale-entry-details px-3 py-2 rounded-xl border shrink-0 ${
-                isDark
-                  ? "bg-slate-800/80 border-slate-700"
-                  : "bg-white border-gray-200 shadow-2xs"
-              }`}
-            >
-              <div className="wholesale-section-heading">
-                <span>1 · Customer &amp; invoice details</span>
-                <span className="wholesale-section-hint">Prices you enter are remembered for this customer</span>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-6 lg:grid-cols-[repeat(14,minmax(0,1fr))] gap-2 items-end">
-                <div className="col-span-1 sm:col-span-2 lg:col-span-2">
-                  <label className="flex items-center justify-between text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5">
-                    <span>Posted #</span>
-                    <span className="text-[11px] font-medium lowercase opacity-75">auto</span>
-                  </label>
-                  <input
-                    type="text"
-                    readOnly
-                    tabIndex={-1}
-                    value={form.posted_number || ""}
-                    placeholder={saleId ? "" : "Auto on Save"}
-                    autoComplete="off"
-                    className="sale-readonly-field w-full h-7 rounded-md px-2 text-xs font-mono"
-                  />
-                </div>
-
-                <div className="col-span-1 sm:col-span-2 lg:col-span-2">
-                  <label className="block text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5">
-                    Date
-                  </label>
-                  <ModernDatePicker
-                    value={form.date ?? ""}
-                    onChange={(v) => handleHeaderChange({ target: { name: "date", value: v } })}
-                    isClearable={false}
-                    size="xs"
-                  />
-                </div>
-
+            {/* Design D — Three Quiet Cards: Customer / Route & People /
+                Payment, each collapsible; product grid dominant below. */}
+            <div className="dist-cards grid grid-cols-1 lg:grid-cols-3 gap-2 items-start shrink-0">
+              <section data-testid="dist-card-customer" data-open={openCards.customer} className="dist-card sale-entry-details rounded-[5px] border px-3 py-2 min-w-0">
+                {cardHead("customer", "Customer")}
                 <div
-                  className={`col-span-2 sm:col-span-2 ${
-                    isPharmacy ? "lg:col-span-4" : "lg:col-span-10"
-                  }`}
+                  className="min-w-0"
                 >
                   <label className="flex items-center justify-between text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5">
                     <span>{distributionMode ? "Distribution Customer * — named (no Walk-In)" : "Wholesale Customer * — named (no Walk-In)"}</span>
@@ -3602,6 +3553,65 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                       {selectedCustomer ? "Change" : "Search / Add"}
                     </span>
                   </button>
+                </div>
+                <p className="dist-card-summary" data-testid="dist-customer-info-summary" title={customerInfoSummary}>
+                  {customerInfoSummary}
+                  {!form.customer_id ? " · Required: named customer (no Walk-In)" : ""}
+                </p>
+                {form.customer_id && (
+                  <PartyInfoCard
+                    type="customer"
+                    channel="wholesale"
+                    balanceWord="Prev balance"
+                    partyId={form.customer_id}
+                    party={selectedCustomer}
+                    projectedExtra={!saleId && form.invoice_type === "credit"
+                      ? Math.max(0, Number(form.total || 0) - Number(form.total_receive || 0))
+                      : 0}
+                    className="mt-1"
+                  />
+                )}
+                <div id="dist-card-body-customer" hidden={!openCards.customer} className="dist-card-body">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 items-end">
+                <div className="min-w-0">
+                  <label className="flex items-center justify-between text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5">
+                    <span>Posted #</span>
+                    <span className="text-[11px] font-medium lowercase opacity-75">auto</span>
+                  </label>
+                  <input
+                    type="text"
+                    readOnly
+                    tabIndex={-1}
+                    value={form.posted_number || ""}
+                    placeholder={saleId ? "" : "Auto on Save"}
+                    autoComplete="off"
+                    className="sale-readonly-field w-full h-7 rounded-md px-2 text-xs font-mono"
+                  />
+                </div>
+
+                <div className="min-w-0">
+                  <label className="block text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5">
+                    Date
+                  </label>
+                  <ModernDatePicker
+                    value={form.date ?? ""}
+                    onChange={(v) => handleHeaderChange({ target: { name: "date", value: v } })}
+                    isClearable={false}
+                    size="xs"
+                  />
+                </div>
+
+                <div className="min-w-0">
+                  <label className="block text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5">
+                    Due Date
+                  </label>
+                  <ModernDatePicker
+                    size="xs"
+                    value={form.due_date || ""}
+                    onChange={(v) => handleHeaderChange({ target: { name: "due_date", value: v } })}
+                  />
+                </div>
+                  </div>
                   {customerError || !form.customer_id ? (
                     <p role="alert" className={`mt-1 text-[11px] font-semibold leading-snug ${customerError ? "text-red-600 dark:text-red-400" : "text-amber-700 dark:text-amber-300"}`}>
                       Required: wholesale cannot be saved for Walk-In, the default customer, or with no customer.
@@ -3620,10 +3630,9 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                       {advanceAtlStatus === "unknown" ? ". Verify ATL status on the customer page." : ""}
                     </p>
                   )}
-                </div>
-
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
                 {isPharmacy && (
-                  <div className="col-span-1 sm:col-span-3 lg:col-span-2">
+                  <div className="min-w-0">
                     <label className="block text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5">
                       Doctor
                     </label>
@@ -3641,7 +3650,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                 )}
 
                 {isPharmacy && (
-                  <div className="col-span-1 sm:col-span-3 lg:col-span-2">
+                  <div className="min-w-0">
                     <label className="block text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5">
                       Patient
                     </label>
@@ -3658,7 +3667,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                 )}
 
                 {/* Prescription: small, right after Doctor/Patient (Malik) */}
-                <div className="col-span-2 sm:col-span-3 lg:col-span-2 min-w-0">
+                <div className="min-w-0">
                   <label className="block text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5" title="Drag from WhatsApp chat or drop image/PDF">Prescription</label>
                   <PrescriptionUploader
                     invoiceId={saleId ? Number(saleId) : null}
@@ -3670,84 +3679,19 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                 </div>
 
 
-                {/* Customer Credit / Balance Strip (always visible when customer has balance or in credit mode) */}
-                {(form.invoice_type === "credit" ||
-                  Number(customerCreditSummary?.current_balance || 0) > 0 ||
-                  selectedCustomer?.credit_status === "on_hold" ||
-                  selectedCustomer?.credit_status === "blocked") && (
-                  <div className="col-span-full py-1.5 px-3 rounded-md bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-3 flex-wrap">
-                      <span className="font-semibold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
-                        <span>Credit Status:</span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
-                            selectedCustomer?.credit_status === "blocked"
-                              ? "bg-red-100 text-red-700 dark:bg-red-900/60 dark:text-red-300"
-                              : selectedCustomer?.credit_status === "on_hold"
-                              ? "bg-yellow-100 text-yellow-800 dark:bg-yellow-900/60 dark:text-yellow-300"
-                              : "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-300"
-                          }`}
-                        >
-                          {selectedCustomer?.credit_status || "active"}
-                        </span>
-                      </span>
-                      <span className="text-gray-600 dark:text-gray-300">
-                        Terms:{" "}
-                        <strong>
-                          {(selectedCustomer?.wholesale_credit_days ?? selectedCustomer?.credit_days)
-                            ? `${selectedCustomer.wholesale_credit_days ?? selectedCustomer.credit_days} days`
-                            : "Immediate"}
-                        </strong>
-                      </span>
-                      <span className="text-gray-600 dark:text-gray-300">
-                        Credit Limit:{" "}
-                        <strong>
-                          {Number(selectedCustomer?.wholesale_credit_limit ?? selectedCustomer?.credit_limit) > 0
-                            ? `Rs. ${Number(selectedCustomer.wholesale_credit_limit ?? selectedCustomer.credit_limit).toLocaleString()}`
-                            : "Unlimited"}
-                        </strong>
-                      </span>
-                      {customerCreditSummary && (
-                        <>
-                          <span className="text-gray-600 dark:text-gray-300">
-                            Prev. Balance:{" "}
-                            <strong className="font-mono">
-                              Rs. {Number(customerCreditSummary.current_balance || 0).toLocaleString()}
-                            </strong>
-                          </span>
-                          {Number(selectedCustomer?.wholesale_credit_limit ?? selectedCustomer?.credit_limit) > 0 && (
-                            <span
-                              className={`font-semibold ${
-                                customerCreditSummary.available_credit <= 0
-                                  ? "text-red-600 dark:text-red-400"
-                                  : "text-emerald-600 dark:text-emerald-400"
-                              }`}
-                            >
-                              Available Credit: Rs.{" "}
-                              {Number(customerCreditSummary.available_credit || 0).toLocaleString()}
-                            </span>
-                          )}
-                        </>
-                      )}
-                    </div>
-                    {form.invoice_type === "credit" && (
-                      <div className="flex items-center gap-2">
-                        <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider">
-                          Due Date:
-                        </label>
-                        <ModernDatePicker
-                          size="h6"
-                          value={form.due_date || ""}
-                          onChange={(v) => handleHeaderChange({ target: { name: "due_date", value: v } })}
-                        />
-                      </div>
-                    )}
                   </div>
-                )}
+                </div>
+              </section>
 
+              <section data-testid="dist-card-route" data-open={openCards.route} className="dist-card sale-entry-details rounded-[5px] border px-3 py-2 min-w-0">
+                {cardHead("route", "Route & People")}
+                <p className="dist-card-summary dist-card-summary-strong">{routeSummary}</p>
+                <p className="dist-card-summary">{routeSubSummary}{form.remarks ? ` · ${form.remarks}` : ""}</p>
+                <div id="dist-card-body-route" hidden={!openCards.route} className="dist-card-body">
                 {distributionMode && (
-                  <div className="col-span-full">
+                  <div className="min-w-0">
                     <DistributionInvoiceHeader
+                      showLicenceWarning={false}
                       customer={selectedCustomer}
                       value={form}
                       onChange={(patch) => setForm((prev) => ({ ...prev, ...patch }))}
@@ -3763,7 +3707,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                 )}
 
                 {/* Row 2: Remarks + Items & Units Counter */}
-                <div className="col-span-2 sm:col-span-4 lg:col-span-10">
+                <div className="min-w-0">
                   <label className="block text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5">
                     Remarks / Delivery Note
                   </label>
@@ -3778,7 +3722,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                   />
                 </div>
 
-                <div className="col-span-2 sm:col-span-2 lg:col-span-4">
+                <div className="min-w-0">
                   <label className="flex items-center justify-between text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5">
                     <span>Order Breakdown</span>
                     <span className="text-[11px] font-medium lowercase opacity-75">live</span>
@@ -3810,7 +3754,381 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                     </span>
                   </div>
                 </div>
+                </div>
+              </section>
+
+              <section data-testid="dist-card-payment" data-open={openCards.payment} className="dist-card sale-entry-details rounded-[5px] border px-3 py-2 min-w-0">
+                {cardHead("payment", "Payment")}
+                <div className="flex items-end gap-2 flex-wrap">
+              {/* Invoice Type Segmented Control */}
+              <div className="sale-type-toggle flex flex-wrap items-center gap-2" role="radiogroup" aria-label="Invoice payment type">
+                {["debit", "credit"].map((type) => {
+                  const active = form.invoice_type === type;
+                  return (
+                    <button
+                      key={type}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => handleInvoiceTypeChange(type)}
+                      className={`karobar-tab sale-type-option text-xs font-semibold ${
+                        active
+                          ? "is-active shadow-sm"
+                          : "hover:bg-black/5 dark:hover:bg-white/5"
+                      }`}
+                      aria-pressed={active}
+                    >
+                      {active && <CheckIcon aria-hidden="true" />}
+                      <span>{type === "debit" ? "Debit (Cash)" : "Credit (Ledger)"}</span>
+                    </button>
+                  );
+                })}
               </div>
+
+                  <div className="w-28">
+                      <div>
+                        <label className="block text-[9px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-400 mb-0.5">
+                          Received
+                        </label>
+                        <input
+                          type="text"
+                          name="total_receive"
+                          inputMode="numeric"
+                          readOnly={form.invoice_type === "debit"}
+                          value={form.total_receive ?? ""}
+                          onChange={(e) => {
+                            if (form.invoice_type === "debit") return;
+                            const v = sanitizeNumberInput(e.target.value, true, false);
+                            setReceiveTouched(true);
+                            setForm((prev) => ({ ...prev, total_receive: v }));
+                          }}
+                          onBlur={() => {
+                            if (form.invoice_type === "debit") return;
+                            setForm((prev) => ({
+                              ...prev,
+                              total_receive: String(Math.round(Number(prev.total_receive || 0))),
+                            }));
+                          }}
+                          autoComplete="off"
+                          className={`w-full h-7 border rounded-md px-1.5 text-right font-mono font-semibold text-xs ${
+                            isDark
+                              ? "border-slate-600 bg-slate-700 text-slate-200"
+                              : "border-gray-300 bg-white text-gray-800"
+                          } ${
+                            form.invoice_type === "debit"
+                              ? isDark
+                                ? "cursor-not-allowed bg-slate-800"
+                                : "bg-gray-100 cursor-not-allowed"
+                              : ""
+                          }`}
+                        />
+                      </div>
+
+                  </div>
+                </div>
+                <p className="dist-card-summary">
+                  {form.invoice_type === "credit" ? "Credit (Ledger)" : "Debit (Cash)"} · {paymentMethodLabel}
+                  {Number(form.discount_amount || 0) > 0 ? ` · Disc −${form.discount_amount}` : ""}
+                  {Number(form.tax_amount || 0) > 0 ? ` · Tax +${form.tax_amount}` : ""}
+                </p>
+                {licenceWarn && (
+                  <div className="dist-licence-warn" role="alert">
+                    <button
+                      type="button"
+                      className="dist-licence-warn-line"
+                      aria-expanded={licenceWarnOpen}
+                      onClick={() => setLicenceWarnOpen((v) => !v)}
+                      title={licenceWarn}
+                    >
+                      <IconAlertTriangle aria-hidden="true" />
+                      <span className="truncate">Licence/NTN: {licenceWarn} — {distribution.licenceMode === "enforce" ? "manager PIN on save" : "not blocked"}</span>
+                      {licenceWarnOpen ? <IconChevronDown aria-hidden="true" /> : <IconChevronRight aria-hidden="true" />}
+                    </button>
+                    {licenceWarnOpen && (
+                      <p className="dist-licence-warn-full">
+                        <strong>Licence warning:</strong> {licenceWarn}{" "}
+                        {distribution.licenceMode === "enforce" ? (
+                          <>Settings → Sales is set to <strong>Enforce</strong> — saving will ask for a manager PIN.</>
+                        ) : (
+                          <>Billing is <strong>not blocked</strong> — Settings → Sales is set to <strong>Warn</strong>. Ask the customer for the renewed licence copy.</>
+                        )}
+                      </p>
+                    )}
+                  </div>
+                )}
+                <div id="dist-card-body-payment" hidden={!openCards.payment} className="dist-card-body">
+                  <div className="wholesale-totals-heading text-[10px] font-bold uppercase tracking-wider text-gray-400 dark:text-slate-400">
+                    3 · Totals &amp; payment
+                  </div>
+                    <InsuranceSplitSelect
+                      compact
+                      customerId={form.customer_id}
+                      customerName={selectedCustomer?.name}
+                      billTotal={billTotal}
+                      value={insuranceSelection}
+                      onChange={handleInsuranceChange}
+                    />
+                    {!saleId && (
+                      <LoyaltyRedeem
+                        compact
+                        customerId={form.customer_id}
+                        customerName={selectedCustomer?.name}
+                        billTotal={patientAmount}
+                        points={loyaltyRedeemPoints}
+                        onChange={handleLoyaltyPointsChange}
+                      />
+                    )}
+                    <PaymentAccountSelector
+                      paymentMethod={effectivePaymentMethod({
+                        invoiceType: form.invoice_type,
+                        totalReceive: form.invoice_type === "credit" ? form.total_receive : 1,
+                        method: form.payment_method,
+                      })}
+                      accountId={form.account_id || null}
+                      onChange={({ payment_method, account_id }) => {
+                        setForm((prev) => ({
+                          ...prev,
+                          payment_method,
+                          account_id,
+                        }));
+                      }}
+                      layout="compact"
+                      showBalance={true}
+                    />
+
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <div className="flex items-center gap-1.5 flex-1 min-w-[140px]">
+                        <label
+                          className={`font-bold text-[10px] uppercase shrink-0 ${
+                            isDark ? "text-slate-300" : "text-gray-600"
+                          }`}
+                        >
+                          Cash Given
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          placeholder={form.invoice_type === "debit" ? String(payableAfterLoyalty) : "0"}
+                          value={form.cash_given ?? ""}
+                          onChange={(e) => handleCashGivenChange(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              handleSubmit(e);
+                            }
+                          }}
+                          autoComplete="off"
+                          className={`w-full h-7 border-2 rounded-md px-2 text-right font-extrabold font-mono text-xs transition-all ${
+                            isDark
+                              ? "border-blue-500/60 bg-slate-700 text-blue-300 focus:border-blue-400"
+                              : "border-blue-400 bg-blue-50/50 text-blue-900 focus:border-blue-600 focus:bg-white"
+                          }`}
+                        onFocus={(e) => e.target.select()}
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleCashGivenChange(String(payableAfterLoyalty))}
+                          className="px-1.5 py-1 rounded text-[9.5px] font-semibold bg-gray-100 hover:bg-gray-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-gray-700 dark:text-gray-200 transition-colors"
+                          title="Exact bill amount"
+                        >
+                          Exact
+                        </button>
+                        {[1000, 5000, 10000].map((note) => (
+                          <button
+                            key={note}
+                            type="button"
+                            onClick={() => handleCashGivenChange(String(note))}
+                            className="px-1.5 py-1 rounded text-[9.5px] font-semibold bg-gray-100 hover:bg-gray-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-gray-700 dark:text-gray-200 transition-colors"
+                          >
+                            {note}
+                          </button>
+                        ))}
+                        {form.cash_given !== "" && form.cash_given !== undefined && (
+                          <button
+                            type="button"
+                            onClick={() => handleCashGivenChange("")}
+                            className="px-1 py-0.5 rounded text-[9.5px] text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors font-bold"
+                            title="Clear cash given"
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                    </div>
+<div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 items-end">
+                      <div>
+                        <label className="block text-[9px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-400 mb-0.5">
+                          Disc %
+                        </label>
+                        <input
+                          type="text"
+                          name="discount_percentage"
+                          inputMode="decimal"
+                          placeholder="0"
+                          value={form.discount_percentage ?? ""}
+                          onChange={handleHeaderChange}
+                          onBlur={(e) => {
+                            const v = e.target.value;
+                            if (v !== "" && v !== "-" && v !== "-.") {
+                              const num = Number(v);
+                              if (Number.isFinite(num)) {
+                                handleHeaderChange({
+                                  target: { name: "discount_percentage", value: num.toFixed(2) },
+                                });
+                              }
+                            }
+                          }}
+                          autoComplete="off"
+                          className={`w-full h-7 border rounded-md px-1.5 text-right font-mono text-xs ${
+                            isDark
+                              ? "border-slate-600 bg-slate-700 text-slate-200"
+                              : "border-gray-300 bg-white text-gray-800"
+                          }`}
+                        onFocus={(e) => e.target.select()}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[9px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-400 mb-0.5">
+                          Disc Amt
+                        </label>
+                        <input
+                          type="text"
+                          name="discount_amount"
+                          inputMode="decimal"
+                          placeholder="0.00"
+                          value={form.discount_amount ?? ""}
+                          onChange={handleHeaderChange}
+                          autoComplete="off"
+                          className={`w-full h-7 border rounded-md px-1.5 text-right font-mono font-semibold text-xs ${
+                            isDark
+                              ? "border-slate-600 bg-slate-700 text-slate-200"
+                              : "border-gray-300 bg-white text-gray-800"
+                          }`}
+                        onFocus={(e) => e.target.select()}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[9px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-400 mb-0.5">
+                          Tax %
+                        </label>
+                        <input
+                          type="text"
+                          name="tax_percentage"
+                          inputMode="decimal"
+                          placeholder="0"
+                          value={form.tax_percentage ?? ""}
+                          onChange={handleHeaderChange}
+                          autoComplete="off"
+                          className={`w-full h-7 border rounded-md px-1.5 text-right font-mono text-xs ${
+                            isDark
+                              ? "border-slate-600 bg-slate-700 text-slate-200"
+                              : "border-gray-300 bg-white text-gray-800"
+                          }`}
+                        onFocus={(e) => e.target.select()}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[9px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-400 mb-0.5">
+                          Tax Amt
+                        </label>
+                        <input
+                          type="text"
+                          name="tax_amount"
+                          inputMode="decimal"
+                          placeholder="0.00"
+                          value={form.tax_amount ?? ""}
+                          onChange={handleHeaderChange}
+                          autoComplete="off"
+                          className={`w-full h-7 border rounded-md px-1.5 text-right font-mono font-semibold text-xs ${
+                            isDark
+                              ? "border-slate-600 bg-slate-700 text-slate-200"
+                              : "border-gray-300 bg-white text-gray-800"
+                          }`}
+                        onFocus={(e) => e.target.select()}
+                        />
+                      </div>
+                    </div>
+                    <div
+                      className="px-3 py-2 rounded-lg border"
+                      style={{
+                        background: `linear-gradient(135deg, ${themeColors.primary}14, ${themeColors.primaryHover}22)`,
+                        borderColor: `${themeColors.primary}33`,
+                      }}
+                    >
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className={isDark ? "text-slate-400" : "text-gray-500"}>
+                          Gross Amount
+                        </span>
+                        <span
+                          className={`font-bold font-mono ${
+                            isDark ? "text-slate-200" : "text-gray-800"
+                          }`}
+                        >
+                          {form.gross_amount ?? 0}
+                        </span>
+                      </div>
+                      {Number(form.advance_tax_amount || 0) > 0 && (
+                        <div className="flex items-center justify-between text-[10px] mt-0.5">
+                          <span className="text-emerald-700 dark:text-emerald-300 font-mono font-bold">
+                            Adv tax 236H @{form.advance_tax_rate}%{form.advance_tax_mode === "absorb" ? " (absorbed)" : ""}: +{Number(form.advance_tax_amount).toFixed(2)}
+                          </span>
+                          <select
+                            aria-label="Advance tax mode for this bill"
+                            value={advanceMode}
+                            onChange={(e) => setAdvanceTaxModeOverride(e.target.value)}
+                            className="ml-2 h-6 rounded border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-[10px] font-bold text-gray-800 dark:text-slate-100 px-1"
+                          >
+                            <option value="charge">Charge customer</option>
+                            <option value="absorb">Absorb</option>
+                            <option value="none">None</option>
+                          </select>
+                        </div>
+                      )}
+                      {(Number(form.discount_amount || 0) > 0 ||
+                        Number(form.tax_amount || 0) > 0) && (
+                        <div className="flex items-center justify-between text-[10px] mt-0.5">
+                          {Number(form.discount_amount || 0) > 0 && (
+                            <span className="text-red-500 dark:text-red-400 font-mono">
+                              Disc: −{form.discount_amount}
+                            </span>
+                          )}
+                          {Number(form.tax_amount || 0) > 0 && (
+                            <span className="text-gray-600 dark:text-slate-300 font-mono">
+                              Tax: +{form.tax_amount}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      <div
+                        className="flex items-center justify-between border-t border-dashed pt-1 mt-1"
+                        style={{ borderColor: `${themeColors.primary}33` }}
+                      >
+                        <span
+                          className={`text-xs font-extrabold uppercase tracking-wide ${
+                            isDark ? "text-slate-200" : "text-gray-800"
+                          }`}
+                        >
+                          Net Total
+                        </span>
+                        <span
+                          className="text-lg font-black leading-none font-mono"
+                          style={{ color: themeColors.primary }}
+                        >
+                          {form.total ?? 0}
+                        </span>
+                      </div>
+                    </div>
+                  <p className="dist-card-summary">
+                    Row Margin %: <strong style={{ color: "#dc2626" }}>{marginPct ? `${marginPct}%` : "—"}</strong>
+                  </p>
+                </div>
+              </section>
             </div>
 
             {/* Items Table Card */}
@@ -3821,11 +4139,11 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                     isDark ? "text-slate-300" : "text-gray-700"
                   }`}
                 >
-                  2 · Line items — packs, loose units &amp; bonus
+                  Products · 2 · Line items — packs, loose units &amp; bonus
                 </div>
                 <div className="flex items-center gap-3 text-[11px]">
                   <span className="font-semibold text-blue-700 dark:text-blue-300">
-                    ✎ Pack Price &amp; Unit Price are editable — type your own rate for this customer
+                    ✎ Pack/Unit Price editable — your rate is saved for this customer
                   </span>
                   <span className="inline-flex items-center gap-1.5 font-medium text-gray-600 dark:text-slate-300">
                     <span className="w-2.5 h-2.5 rounded-xs border border-blue-500 bg-white dark:bg-slate-700 inline-block" />
@@ -3985,436 +4303,73 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
             </div>
           </div>
 
-          {/* BOTTOM: Wholesale Summary Footer */}
-          <div id="wholesale-summary-footer" className="shrink-0 lg:sticky lg:bottom-0 z-10">
+          {/* Sticky totals bar (Design D): always visible under the
+              dominant product grid; Create (Alt+S) lives here. */}
+          <div id="wholesale-summary-footer" className="shrink-0 sticky bottom-0 z-10">
             <div
-              className={`sale-entry-summary rounded-xl overflow-hidden border shadow-[0_-4px_16px_-6px_rgba(0,0,0,0.14)] ${
-                isDark
-                  ? "bg-slate-800 border-slate-700"
-                  : "bg-white border-gray-200"
+              className={`sale-entry-summary dist-totals-bar rounded-[5px] border px-3 py-1.5 flex flex-wrap items-center gap-x-5 gap-y-1 shadow-[0_-4px_16px_-6px_rgba(0,0,0,0.14)] ${
+                isDark ? "bg-slate-800 border-slate-700" : "bg-white border-gray-200"
               }`}
             >
-              <div className="px-3 py-2 text-xs">
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-3 items-center">
-                  {/* Col 1 (lg:4): Adjustments & Focused Row Margin */}
-                  <div className="lg:col-span-4 flex flex-col gap-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="wholesale-totals-heading text-[10px] font-bold uppercase tracking-wider text-gray-400 dark:text-slate-400">
-                        3 · Totals &amp; payment
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <span
-                          className="text-xs font-extrabold uppercase tracking-wide"
-                          style={{ color: "#dc2626" }}
-                        >
-                          Row Margin %:
-                        </span>
-                        <span
-                          className="px-2.5 py-0.5 rounded-md text-base sm:text-lg font-black font-mono border-2 border-red-500 bg-red-50 dark:bg-red-950/60 shadow-2xs"
-                          style={{ color: isDark ? "#f87171" : "#dc2626" }}
-                        >
-                          {marginPct ? `${marginPct}%` : "—"}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 items-end">
-                      <div>
-                        <label className="block text-[9px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-400 mb-0.5">
-                          Disc %
-                        </label>
-                        <input
-                          type="text"
-                          name="discount_percentage"
-                          inputMode="decimal"
-                          placeholder="0"
-                          value={form.discount_percentage ?? ""}
-                          onChange={handleHeaderChange}
-                          onBlur={(e) => {
-                            const v = e.target.value;
-                            if (v !== "" && v !== "-" && v !== "-.") {
-                              const num = Number(v);
-                              if (Number.isFinite(num)) {
-                                handleHeaderChange({
-                                  target: { name: "discount_percentage", value: num.toFixed(2) },
-                                });
-                              }
-                            }
-                          }}
-                          autoComplete="off"
-                          className={`w-full h-7 border rounded-md px-1.5 text-right font-mono text-xs ${
-                            isDark
-                              ? "border-slate-600 bg-slate-700 text-slate-200"
-                              : "border-gray-300 bg-white text-gray-800"
-                          }`}
-                        onFocus={(e) => e.target.select()}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-[9px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-400 mb-0.5">
-                          Disc Amt
-                        </label>
-                        <input
-                          type="text"
-                          name="discount_amount"
-                          inputMode="decimal"
-                          placeholder="0.00"
-                          value={form.discount_amount ?? ""}
-                          onChange={handleHeaderChange}
-                          autoComplete="off"
-                          className={`w-full h-7 border rounded-md px-1.5 text-right font-mono font-semibold text-xs ${
-                            isDark
-                              ? "border-slate-600 bg-slate-700 text-slate-200"
-                              : "border-gray-300 bg-white text-gray-800"
-                          }`}
-                        onFocus={(e) => e.target.select()}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-[9px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-400 mb-0.5">
-                          Tax %
-                        </label>
-                        <input
-                          type="text"
-                          name="tax_percentage"
-                          inputMode="decimal"
-                          placeholder="0"
-                          value={form.tax_percentage ?? ""}
-                          onChange={handleHeaderChange}
-                          autoComplete="off"
-                          className={`w-full h-7 border rounded-md px-1.5 text-right font-mono text-xs ${
-                            isDark
-                              ? "border-slate-600 bg-slate-700 text-slate-200"
-                              : "border-gray-300 bg-white text-gray-800"
-                          }`}
-                        onFocus={(e) => e.target.select()}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-[9px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-400 mb-0.5">
-                          Tax Amt
-                        </label>
-                        <input
-                          type="text"
-                          name="tax_amount"
-                          inputMode="decimal"
-                          placeholder="0.00"
-                          value={form.tax_amount ?? ""}
-                          onChange={handleHeaderChange}
-                          autoComplete="off"
-                          className={`w-full h-7 border rounded-md px-1.5 text-right font-mono font-semibold text-xs ${
-                            isDark
-                              ? "border-slate-600 bg-slate-700 text-slate-200"
-                              : "border-gray-300 bg-white text-gray-800"
-                          }`}
-                        onFocus={(e) => e.target.select()}
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Col 2 (lg:3): Totals Breakdown Banner */}
-                  <div className="lg:col-span-3">
-                    <div
-                      className="px-3 py-2 rounded-lg border"
-                      style={{
-                        background: `linear-gradient(135deg, ${themeColors.primary}14, ${themeColors.primaryHover}22)`,
-                        borderColor: `${themeColors.primary}33`,
-                      }}
-                    >
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className={isDark ? "text-slate-400" : "text-gray-500"}>
-                          Gross Amount
-                        </span>
-                        <span
-                          className={`font-bold font-mono ${
-                            isDark ? "text-slate-200" : "text-gray-800"
-                          }`}
-                        >
-                          {form.gross_amount ?? 0}
-                        </span>
-                      </div>
-                      {Number(form.advance_tax_amount || 0) > 0 && (
-                        <div className="flex items-center justify-between text-[10px] mt-0.5">
-                          <span className="text-emerald-700 dark:text-emerald-300 font-mono font-bold">
-                            Adv tax 236H @{form.advance_tax_rate}%{form.advance_tax_mode === "absorb" ? " (absorbed)" : ""}: +{Number(form.advance_tax_amount).toFixed(2)}
-                          </span>
-                          <select
-                            aria-label="Advance tax mode for this bill"
-                            value={advanceMode}
-                            onChange={(e) => setAdvanceTaxModeOverride(e.target.value)}
-                            className="ml-2 h-6 rounded border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-[10px] font-bold text-gray-800 dark:text-slate-100 px-1"
-                          >
-                            <option value="charge">Charge customer</option>
-                            <option value="absorb">Absorb</option>
-                            <option value="none">None</option>
-                          </select>
-                        </div>
-                      )}
-                      {(Number(form.discount_amount || 0) > 0 ||
-                        Number(form.tax_amount || 0) > 0) && (
-                        <div className="flex items-center justify-between text-[10px] mt-0.5">
-                          {Number(form.discount_amount || 0) > 0 && (
-                            <span className="text-red-500 dark:text-red-400 font-mono">
-                              Disc: −{form.discount_amount}
-                            </span>
-                          )}
-                          {Number(form.tax_amount || 0) > 0 && (
-                            <span className="text-gray-600 dark:text-slate-300 font-mono">
-                              Tax: +{form.tax_amount}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      <div
-                        className="flex items-center justify-between border-t border-dashed pt-1 mt-1"
-                        style={{ borderColor: `${themeColors.primary}33` }}
-                      >
-                        <span
-                          className={`text-xs font-extrabold uppercase tracking-wide ${
-                            isDark ? "text-slate-200" : "text-gray-800"
-                          }`}
-                        >
-                          Net Total
-                        </span>
-                        <span
-                          className="text-lg font-black leading-none font-mono"
-                          style={{ color: themeColors.primary }}
-                        >
-                          {form.total ?? 0}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Col 3 (lg:3): Payment Account & Cash Given */}
-                  <div className="lg:col-span-3 flex flex-col gap-1.5">
-                    <InsuranceSplitSelect
-                      compact
-                      customerId={form.customer_id}
-                      customerName={selectedCustomer?.name}
-                      billTotal={billTotal}
-                      value={insuranceSelection}
-                      onChange={handleInsuranceChange}
-                    />
-                    {!saleId && (
-                      <LoyaltyRedeem
-                        compact
-                        customerId={form.customer_id}
-                        customerName={selectedCustomer?.name}
-                        billTotal={patientAmount}
-                        points={loyaltyRedeemPoints}
-                        onChange={handleLoyaltyPointsChange}
-                      />
-                    )}
-                    <PaymentAccountSelector
-                      paymentMethod={effectivePaymentMethod({
-                        invoiceType: form.invoice_type,
-                        totalReceive: form.invoice_type === "credit" ? form.total_receive : 1,
-                        method: form.payment_method,
-                      })}
-                      accountId={form.account_id || null}
-                      onChange={({ payment_method, account_id }) => {
-                        setForm((prev) => ({
-                          ...prev,
-                          payment_method,
-                          account_id,
-                        }));
-                      }}
-                      layout="compact"
-                      showBalance={true}
-                    />
-
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <div className="flex items-center gap-1.5 flex-1 min-w-[140px]">
-                        <label
-                          className={`font-bold text-[10px] uppercase shrink-0 ${
-                            isDark ? "text-slate-300" : "text-gray-600"
-                          }`}
-                        >
-                          Cash Given
-                        </label>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          placeholder={form.invoice_type === "debit" ? String(payableAfterLoyalty) : "0"}
-                          value={form.cash_given ?? ""}
-                          onChange={(e) => handleCashGivenChange(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              handleSubmit(e);
-                            }
-                          }}
-                          autoComplete="off"
-                          className={`w-full h-7 border-2 rounded-md px-2 text-right font-extrabold font-mono text-xs transition-all ${
-                            isDark
-                              ? "border-blue-500/60 bg-slate-700 text-blue-300 focus:border-blue-400"
-                              : "border-blue-400 bg-blue-50/50 text-blue-900 focus:border-blue-600 focus:bg-white"
-                          }`}
-                        onFocus={(e) => e.target.select()}
-                        />
-                      </div>
-
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => handleCashGivenChange(String(payableAfterLoyalty))}
-                          className="px-1.5 py-1 rounded text-[9.5px] font-semibold bg-gray-100 hover:bg-gray-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-gray-700 dark:text-gray-200 transition-colors"
-                          title="Exact bill amount"
-                        >
-                          Exact
-                        </button>
-                        {[1000, 5000, 10000].map((note) => (
-                          <button
-                            key={note}
-                            type="button"
-                            onClick={() => handleCashGivenChange(String(note))}
-                            className="px-1.5 py-1 rounded text-[9.5px] font-semibold bg-gray-100 hover:bg-gray-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-gray-700 dark:text-gray-200 transition-colors"
-                          >
-                            {note}
-                          </button>
-                        ))}
-                        {form.cash_given !== "" && form.cash_given !== undefined && (
-                          <button
-                            type="button"
-                            onClick={() => handleCashGivenChange("")}
-                            className="px-1 py-0.5 rounded text-[9.5px] text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors font-bold"
-                            title="Clear cash given"
-                          >
-                            ✕
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Col 4 (lg:2): Received, Remaining Due & Submit Button */}
-                  <div className="lg:col-span-2 flex flex-col gap-1.5">
-                    <div className="grid grid-cols-2 gap-1.5 items-end">
-                      <div>
-                        <label className="block text-[9px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-400 mb-0.5">
-                          Received
-                        </label>
-                        <input
-                          type="text"
-                          name="total_receive"
-                          inputMode="numeric"
-                          readOnly={form.invoice_type === "debit"}
-                          value={form.total_receive ?? ""}
-                          onChange={(e) => {
-                            if (form.invoice_type === "debit") return;
-                            const v = sanitizeNumberInput(e.target.value, true, false);
-                            setReceiveTouched(true);
-                            setForm((prev) => ({ ...prev, total_receive: v }));
-                          }}
-                          onBlur={() => {
-                            if (form.invoice_type === "debit") return;
-                            setForm((prev) => ({
-                              ...prev,
-                              total_receive: String(Math.round(Number(prev.total_receive || 0))),
-                            }));
-                          }}
-                          autoComplete="off"
-                          className={`w-full h-7 border rounded-md px-1.5 text-right font-mono font-semibold text-xs ${
-                            isDark
-                              ? "border-slate-600 bg-slate-700 text-slate-200"
-                              : "border-gray-300 bg-white text-gray-800"
-                          } ${
-                            form.invoice_type === "debit"
-                              ? isDark
-                                ? "cursor-not-allowed bg-slate-800"
-                                : "bg-gray-100 cursor-not-allowed"
-                              : ""
-                          }`}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-[9px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-400 mb-0.5">
-                          {cashGivenNum !== null && cashGivenNum > 0 && changeToReturn > 0
-                            ? "Change Return"
-                            : form.invoice_type === "credit" && excessCredit > 0
-                            ? "Ledger Credit"
-                            : "Remaining Due"}
-                        </label>
-                        <div
-                          className={`sale-readonly-field h-7 flex items-center justify-end px-2 rounded-md text-xs font-extrabold font-mono ${
-                            cashGivenNum !== null && cashGivenNum > 0 && changeToReturn > 0
-                              ? "!text-emerald-600 dark:!text-emerald-400"
-                              : remainingDue > 0
-                              ? "!text-amber-600 dark:!text-amber-400"
-                              : "!text-emerald-600 dark:!text-emerald-400"
-                          }`}
-                        >
-                          {cashGivenNum !== null && cashGivenNum > 0 && changeToReturn > 0
-                            ? formatCurrency
-                              ? formatCurrency(changeToReturn)
-                              : changeToReturn
-                            : form.invoice_type === "credit" && excessCredit > 0
-                            ? `+${excessCredit}`
-                            : remainingDue}
-                        </div>
-                      </div>
-                    </div>
-
-                    <button
-                      type="submit"
-                      className={`w-full h-8 text-xs font-bold rounded-lg transition-all duration-200 ${btnPrimary.className}`}
-                      style={btnPrimary.style}
-                    >
-                      {saleId ? "Update Wholesale Sale" : "Create Wholesale Sale"}
-                    </button>
-                  </div>
-                </div>
+              <div className="dist-total-stat">
+                <span>Lines / Units</span>
+                <strong>
+                  {form.items.filter((r) => r.product_id).length || form.items.length} / {invoiceQtySummary.totalBilledUnits}
+                  {invoiceQtySummary.totalBonusUnits > 0 ? ` +${invoiceQtySummary.totalBonusUnits}B` : ""}
+                </strong>
               </div>
-            </div>
-          </div>
-
-          {/* Mobile Sticky Bottom Bar */}
-          <div
-            className={`lg:hidden sticky bottom-0 z-20 px-3 py-2 rounded-xl border flex items-center justify-between gap-2 shadow-lg ${
-              isDark
-                ? "bg-slate-800/95 border-slate-700 text-slate-100 backdrop-blur-md"
-                : "bg-white/95 border-gray-200 text-gray-900 backdrop-blur-md"
-            }`}
-          >
-            <div>
-              <span className="block text-[9px] font-bold uppercase tracking-wider text-gray-400 dark:text-slate-400">
-                Net Payable
-              </span>
-              <span
-                className="text-sm font-black font-mono"
-                style={{ color: themeColors.primary }}
-              >
-                Rs. {form.total ?? 0}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() =>
-                  document
-                    .getElementById("wholesale-summary-footer")
-                    ?.scrollIntoView({ behavior: "smooth" })
-                }
-                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold ${
-                  isDark
-                    ? "border-slate-600 bg-slate-700 text-slate-200"
-                    : "border-gray-300 bg-gray-100 text-gray-700"
-                }`}
-              >
-                Tender
-              </button>
+              <div className="dist-total-stat">
+                <span>Gross</span>
+                <strong>{form.gross_amount ?? 0}</strong>
+              </div>
+              <div className="dist-total-stat">
+                <span>Discount</span>
+                <strong>{Number(form.discount_amount || 0) > 0 ? `−${form.discount_amount}` : "0"}</strong>
+              </div>
+              <div className="dist-total-stat">
+                <span>Tax</span>
+                <strong>{Number(form.tax_amount || 0) > 0 ? `+${form.tax_amount}` : "0"}</strong>
+              </div>
+              <div className="dist-total-stat dist-total-net">
+                <span>Net Total</span>
+                <strong style={{ color: themeColors.primary }}>{form.total ?? 0}</strong>
+              </div>
+              <div className="dist-total-stat">
+                <span>Received</span>
+                <strong>{form.total_receive ?? 0}</strong>
+              </div>
+              <div className="dist-total-stat">
+                <span>
+                  {cashGivenNum !== null && cashGivenNum > 0 && changeToReturn > 0
+                    ? "Change Return"
+                    : form.invoice_type === "credit" && excessCredit > 0
+                    ? "Ledger Credit"
+                    : "Remaining Due"}
+                </span>
+                <strong className={
+                  cashGivenNum !== null && cashGivenNum > 0 && changeToReturn > 0
+                    ? "text-emerald-600 dark:text-emerald-400"
+                    : remainingDue > 0
+                    ? "text-amber-600 dark:text-amber-400"
+                    : "text-emerald-600 dark:text-emerald-400"
+                }>
+                  {cashGivenNum !== null && cashGivenNum > 0 && changeToReturn > 0
+                    ? (formatCurrency ? formatCurrency(changeToReturn) : changeToReturn)
+                    : form.invoice_type === "credit" && excessCredit > 0
+                    ? `+${excessCredit}`
+                    : remainingDue}
+                </strong>
+              </div>
+              <div className="dist-total-stat hidden md:block">
+                <span>Row Margin %</span>
+                <strong style={{ color: "#dc2626" }}>{marginPct ? `${marginPct}%` : "—"}</strong>
+              </div>
               <button
                 type="submit"
-                className={`px-3 py-1.5 text-[11px] font-bold rounded-lg transition-all duration-200 ${btnPrimary.className}`}
+                className={`ml-auto h-9 px-5 text-xs font-bold rounded-[5px] transition-all duration-200 ${btnPrimary.className}`}
                 style={btnPrimary.style}
               >
-                {saleId ? "Update" : "Save"}
+                {saleId ? "Update Invoice (Alt+S)" : "Create Invoice (Alt+S)"}
               </button>
             </div>
           </div>

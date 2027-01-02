@@ -124,8 +124,14 @@ test('source guards: warn-not-block, checkbox, return, whatsapp, trial banner', 
     assert.doesNotMatch(s, /Margin must be greater than 0/);
   }
   for (const s of [tax, legacy]) {
-    assert.match(s, /Update product sale prices/);
+    // Malik 2027-01-02: prices auto-update on save — ticked by
+    // default, visible toggle, NO popup asking to tick it.
+    assert.match(s, /Update product sale prices \(auto\)/);
+    assert.match(s, /useState\(true\).*updateProductSalePrices|updateProductSalePrices.*useState\(true\)/s);
+    assert.match(s, /const \[updateProductSalePrices, setUpdateProductSalePrices\] = useState\(true\);/);
     assert.match(s, /update_product_sale_prices: updateProductSalePrices/);
+    assert.doesNotMatch(s, /WITHOUT updating product sale prices/);
+    assert.doesNotMatch(s, /Tick "Update product sale prices"/);
   }
   assert.match(tax, /GST exempt \(0%\)/);
   assert.match(tax, /Item Disc/);

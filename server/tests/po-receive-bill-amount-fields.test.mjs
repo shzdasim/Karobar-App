@@ -359,11 +359,15 @@ test('direct PO receive endpoint keeps typed Bill Amt; placeholder 0 falls back;
   }
 });
 
-test('PO supplier cannot be changed; same bill number allowed for another supplier', async () => {
+test('PO supplier can be changed in the converted draft; same bill number allowed for another supplier', async () => {
+  // Malik reversed the old lock: everything in the PO -> Purchase
+  // Invoice draft is changeable, supplier included. The PO keeps its
+  // own supplier, the receipt still drives PO status, and the
+  // original PO supplier is audited (po-ocr-changed-supplier.test).
   const sup = makeSupplier(); const other = makeSupplier();
   const po = await makePo(sup, [{ product_id: prodA, qty: 2, price: 100 }]);
   seq += 1;
-  const wrong = await api('/api/purchase-invoices', {
+  const changed = await api('/api/purchase-invoices', {
     method: 'POST',
     body: {
       supplier_id: other, invoice_type: 'debit', payment_method: 'cash', posted_date: DATE,
@@ -372,9 +376,13 @@ test('PO supplier cannot be changed; same bill number allowed for another suppli
       items: [row(prodA, { qty: 2, extra: { adv_tax_rate: 0 } })],
     },
   });
-  assert.equal(wrong.status, 422, JSON.stringify(wrong.json).slice(0, 400));
-  assert.match(JSON.stringify(wrong.json), /Purchase Order supplier/);
-  assert.equal(dbq(`SELECT status FROM purchase_orders WHERE id=${po.id};`), 'ordered', 'PO untouched');
+  assert.equal(changed.status, 201, JSON.stringify(changed.json).slice(0, 400));
+  assert.equal(Number(changed.json.supplier_id), other, 'changed supplier saved');
+  assert.equal(Number(changed.json.purchase_order_id), Number(po.id), 'PO link kept');
+  assert.equal(dbq(`SELECT supplier_id FROM purchase_orders WHERE id=${po.id};`), String(sup),
+    'PO keeps its own supplier');
+  assert.equal(dbq(`SELECT status FROM purchase_orders WHERE id=${po.id};`), 'received',
+    'receipt still completes the PO');
   // Same supplier bill number for two different suppliers = two bills.
   for (const s of [sup, other]) {
     const r = await api('/api/purchase-invoices', {

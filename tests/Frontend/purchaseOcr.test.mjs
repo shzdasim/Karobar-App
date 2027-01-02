@@ -65,7 +65,7 @@ test("panel warms up on mount and learns once on apply (alias only as fallback)"
   assert.match(panel, /_scanned: \{ \.\.\.r \}/); // snapshot kept from scan response
   // learn runs after prefill, before onApply; failure warns, never blocks
   assert.ok(panel.indexOf("/api/purchase-ocr/prefill") < panel.indexOf("/api/purchase-ocr/learn"));
-  assert.ok(panel.indexOf("/api/purchase-ocr/learn") < panel.indexOf("onApply(data"));
+  assert.ok(panel.indexOf("/api/purchase-ocr/learn") < panel.indexOf("onApply(withChosenSupplier(data"));
   assert.match(panel, /fall back to per-row \/alias/);
   assert.match(panel, /never blocks applying/);
   // preselected rows also get the remember checkbox (default checked)
@@ -119,7 +119,7 @@ test("template and learning badges", () => {
 
 test("keyboard review: Enter walk, arrows, F2/F4, apply shortcut, autofocus", () => {
   const panel = read("resources/js/components/PurchaseOcrPanel.jsx");
-  assert.match(panel, /ROW_FIELDS = \["mrp", "tp", "qty", "bonus", "batch", "expiry", "amount", "disc_pct", "disc_amt", "gst", "further", "add_gst", "adv", "net"\]/);
+  assert.match(panel, /ROW_FIELDS = \["mrp", "tp", "qty", "bonus", "batch", "expiry", "amount", "disc_pct", "disc_amt", "gst", "further", "add_gst", "adv", "wht", "net"\]/);
   assert.match(panel, /e\.shiftKey \? -1 : 1/); // Shift+Enter = previous
   assert.match(panel, /ArrowDown.*ArrowUp|ArrowUp/);
   assert.match(panel, /data-ocr-field=\{field\}/);

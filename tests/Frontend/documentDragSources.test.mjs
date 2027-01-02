@@ -185,7 +185,7 @@ test('DraggableDocument: draggable, copy effect, grip + hint, testids', () => {
   assert.match(src, /draggable/);
   assert.match(src, /data-testid="draggable-document"/);
   assert.match(src, /data-document-type=\{documentType\}/);
-  assert.match(src, /title="Drag to WhatsApp to send"/);
+  assert.match(src, /title="Drag to WhatsApp to send \(header only\)/);
   assert.match(src, /Drag to WhatsApp to send/);
   assert.match(src, /effectAllowed = "copy"/);
   assert.match(src, /setDocumentDragPayload\(event, doc\)/);
@@ -366,28 +366,34 @@ test('no wired source touches the forbidden drop-side / modal files', () => {
 });
 
 
-// --- (b) Full-surface dragging (Malik, 2026-12-11) --------------------------
+// --- (b) Header-only dragging (Malik, 2027-01-02, LOCKED) ------------------
+// Only the invoice/document HEADER handle starts a drag. Body, grid
+// and rows are never draggable; no call site may widen the surface.
 
-test('DraggableDocument makes the whole surface draggable with interactive guards', () => {
+test('DraggableDocument is header-only: sole draggable, keyboard share', () => {
   const src = readSrc('resources/js/components/DraggableDocument.jsx');
-  assert.match(src, /surfaceSelector = null/);
-  assert.match(src, /surfaceEnabled = true/);
-  assert.match(src, /wrapper\?\.closest\?\.\(surfaceSelector\)/);
-  assert.match(src, /surface\.draggable = true/);
-  assert.match(src, /data-document-drag-surface/);
-  assert.match(src, /"button"/);
-  assert.match(src, /"a\[href\]"/);
-  assert.match(src, /"input"/);
-  assert.match(src, /"select"/);
-  assert.match(src, /"textarea"/);
-  assert.match(src, /isInteractiveDragTarget\(event\.target, surface\)/);
-  assert.match(src, /setDragImage\(\s*wrapper,/);
-  assert.match(src, /__karobarDocumentDragHandled/);
+  assert.match(src, /data-document-drag-handle="header"/);
+  assert.match(src, /tabIndex=\{0\}/);
+  assert.match(src, /aria-label=\{`Drag \$\{title\} to WhatsApp/);
+  assert.match(src, /notifyDocumentShareRequest\(doc\)/);
+  assert.match(src, /event\.key !== "Enter"/);
+  // No surface widening machinery may return.
+  assert.doesNotMatch(src, /closest\(surfaceSelector\)/);
+  assert.doesNotMatch(src, /surface\.draggable/);
+  assert.doesNotMatch(src, /data-document-drag-surface/);
+  assert.doesNotMatch(src, /addEventListener\("dragstart"/);
   const css = readSrc('resources/css/app.css');
-  assert.match(css, /\[data-document-drag-surface="true"\] \{\s*cursor: grab;/);
+  assert.match(css, /\[data-document-drag-handle="header"\]/);
+  assert.doesNotMatch(css, /data-document-drag-surface/);
+  const util = readSrc('resources/js/utils/karobarDocumentDrag.js');
+  assert.match(util, /export function notifyDocumentShareRequest/);
+  assert.match(util, /karobar:document-share-request/);
+  const topbar = readSrc('resources/js/components/Topbar.jsx');
+  assert.match(topbar, /karobar:document-share-request/);
+  assert.match(topbar, /setPendingWhatsAppDocument\(e\.detail\)/);
 });
 
-test('every document source except the explicit challan button has a full surface', () => {
+test('no invoice/document source passes a drag surface (sale/distribution/purchase/returns locked)', () => {
   const files = [
     'resources/js/components/DisposalCertificateModal.jsx',
     'resources/js/components/InvoiceDraftsModal.jsx',
@@ -411,28 +417,34 @@ test('every document source except the explicit challan button has a full surfac
     'resources/js/pages/PurchaseOrders.jsx',
   ];
   let total = 0;
-  let surfaces = 0;
   for (const file of files) {
-    const tags = readSrc(file).match(/<DraggableDocument[\s\S]*?>/g) || [];
+    const src = readSrc(file);
+    const tags = src.match(/<DraggableDocument[\s\S]*?>/g) || [];
     total += tags.length;
-    surfaces += tags.filter((tag) => tag.includes('surfaceSelector=')).length;
-    for (const tag of tags) {
-      if (tag.includes('documentType="delivery_challan"')) continue;
-      assert.ok(tag.includes('surfaceSelector='), `${file}: full surface missing`);
-    }
+    assert.doesNotMatch(src, /surfaceSelector=/, `${file}: surface drag must stay locked off`);
+    assert.doesNotMatch(src, /surfaceEnabled=/, `${file}: surface drag must stay locked off`);
+    assert.doesNotMatch(src, /data-document-surface/, `${file}: no drag surface marker`);
   }
   assert.equal(total, 25);
-  assert.equal(surfaces, 24);
 });
 
-test('invoice rows open on a no-movement click but not from row actions', () => {
+test('invoice rows: click opens, row itself is not a drag source', () => {
   const sale = readSrc('resources/js/pages/SaleInvoice/Index.jsx');
-  assert.match(sale, /surfaceSelector="tr"/);
-  assert.match(sale, /Full-row drag surface: a no-movement click opens/);
+  assert.doesNotMatch(sale, /surfaceSelector="tr"/);
+  assert.match(sale, /Header-only drag: a no-movement row click opens/);
   assert.match(sale, /event\.target\.closest\(\s*"button, a\[href\]/);
   const purchase = readSrc('resources/js/pages/PurchaseInvoice/index.jsx');
-  assert.match(purchase, /surfaceSelector="tr"/);
+  assert.doesNotMatch(purchase, /surfaceSelector="tr"/);
   assert.match(purchase, /navigate\(`\/purchase-invoices\/\$\{inv\.id\}`\)/);
   const show = readSrc('resources/js/pages/SaleInvoice/Show.jsx');
-  assert.match(show, /surfaceSelector="\.sale-entry"/);
+  assert.doesNotMatch(show, /surfaceSelector="\.sale-entry"/);
+  // Sale + distribution share Show/Index; returns keep header handles.
+  for (const f of [
+    'resources/js/pages/SaleReturn/Index.jsx',
+    'resources/js/pages/PurchaseReturn/index.jsx',
+    'resources/js/pages/PurchaseInvoice/ShowTax.jsx',
+    'resources/js/pages/PurchaseInvoice/ShowLegacy.jsx',
+  ]) {
+    assert.match(readSrc(f), /<DraggableDocument/, `${f}: header handle present`);
+  }
 });

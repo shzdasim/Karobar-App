@@ -210,6 +210,9 @@ app.use('/api', require('./routes/distributionReports47'));
 // Formats, Warranty Splitting, Cheque Register, Samples Register,
 // Shift Sales, Invoice Book Serials.
 app.use('/api', require('./routes/distributionModules814'));
+// Party info card (invoice forms): read-only ledger-exact party
+// balance + identity, own auth/permissions inside.
+app.use('/api', require('./routes/partyInfo'));
 app.use('/api/customers', require('./routes/customers'));
 app.use('/api/suppliers', require('./routes/suppliers'));
 app.use('/api/trade-schemes', require('./routes/tradeSchemes'));
